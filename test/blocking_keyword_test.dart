@@ -192,7 +192,7 @@ void main() {
       'male:yaoi ♀',
       'yaoi | males only',
       'males only | yaoi',
-      'male:danmei|males only',
+      'male:boys love|males only',
     ]) {
       expect(
         isBlocked(
