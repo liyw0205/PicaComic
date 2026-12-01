@@ -1,16 +1,20 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' as io;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:dio/dio.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/pages/webview.dart';
+import 'package:pica_comic/pages/nhentai/login_page.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'login_flow.dart';
+import 'login_api.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart'
     show InAppWebViewController;
 
@@ -189,12 +193,10 @@ Future<void> _saveNhCookies(Map<String, String> cookies) async {
       Uri.parse(NhentaiNetwork().baseUrl), _buildNhCookieList(cookies));
 }
 
-Future<void> _showManualNhCookieLoginDialog(
-  BuildContext context,
-  void Function() onFinished,
-) async {
+Future<bool> _showManualNhCookieLoginDialog(BuildContext context) async {
   final controller = TextEditingController();
   var validating = false;
+  var success = false;
   await showDialog(
     context: context,
     builder: (dialogContext) => StatefulBuilder(
@@ -250,8 +252,7 @@ Future<void> _showManualNhCookieLoginDialog(
                     Navigator.of(dialogContext).pop();
                     debugPrint("$_nhLoginLogTag manual input saved");
                     showToast(message: "Cookie 登录成功".tl);
-                    onFinished();
-                    App.globalBack();
+                    success = true;
                   },
             child: Text(validating ? "验证中".tl : "保存".tl),
           ),
@@ -260,6 +261,7 @@ Future<void> _showManualNhCookieLoginDialog(
     ),
   );
   controller.dispose();
+  return success;
 }
 
 Future<void> _showExtractNhCookieDialog(
@@ -303,25 +305,40 @@ Future<void> _showExtractNhCookieDialog(
 }
 
 Future<void> nhLogin(void Function() onFinished) async {
-  var callbackDelivered = false;
-
-  void finishCallback() {
-    if (callbackDelivered) return;
-    callbackDelivered = true;
+  try {
+    final network = NhentaiNetwork();
+    if (network.cookieJar == null) await network.init();
+    await App.globalTo(() => NhentaiLoginPage(
+          login: (username, password, captcha, cancelToken) =>
+              network.loginWithPassword(
+            username: username,
+            password: password,
+            captchaResponse: captcha,
+            cancelToken: cancelToken,
+          ),
+          verify: (cancelToken) => _verifyNhentaiCaptcha(network, cancelToken),
+          cookieLogin: _showManualNhCookieLoginDialog,
+          webLogin: _nhLoginWebview,
+        ));
+  } catch (error) {
+    debugPrint('nhentai login failed: ${safeNetworkError(error)}');
+  } finally {
     onFinished();
   }
+}
 
+Future<bool> _nhLoginWebview() async {
   final network = NhentaiNetwork();
   if (network.cookieJar == null) {
     await network.init();
   }
   final flow = NhentaiLoginFlow();
   Timer? timer;
+  var manualLogin = false;
 
-  void stop({bool notify = true}) {
+  void stop() {
     timer?.cancel();
     flow.cancel();
-    if (notify) finishCallback();
   }
 
   const storageScript = '''(() => {
@@ -377,7 +394,6 @@ Future<void> nhLogin(void Function() onFinished) async {
               .saveFromResponse(Uri.parse(network.baseUrl), persistable);
           network.logged = true;
           timer?.cancel();
-          finishCallback();
         },
         close: close,
       );
@@ -436,10 +452,13 @@ Future<void> nhLogin(void Function() onFinished) async {
                 unawaited(check?.call() ?? Future.value()),
             onClose: stop,
             onCookieLogin: (context, controller) {
-              unawaited(_showManualNhCookieLoginDialog(context, () {
-                finishCallback();
-                stop(notify: false);
-              }));
+              unawaited(() async {
+                if (await _showManualNhCookieLoginDialog(context)) {
+                  manualLogin = true;
+                  stop();
+                  if (context.mounted) App.globalBack();
+                }
+              }());
             },
             onExtractCookie: (context, controller) {
               _showExtractNhCookieDialog(context, controller);
@@ -455,4 +474,193 @@ Future<void> nhLogin(void Function() onFinished) async {
     stop();
     debugPrint('nhentai login window failed: ${e.runtimeType}');
   }
+  final success = await flow.result;
+  return success || manualLogin;
+}
+
+typedef _NhentaiCaptchaResult = ({
+  String token,
+  Map<String, String> cookies,
+  String? userAgent,
+});
+
+const _nhentaiCaptchaScript = '''(() => {
+  const input = document.querySelector('[name="cf-turnstile-response"]') ||
+      document.querySelector('[name="captcha_response"]');
+  return input?.value || '';
+})();''';
+
+String? _captchaToken(dynamic value) {
+  if (value is! String) return null;
+  if (value.startsWith('"')) {
+    try {
+      value = jsonDecode(value);
+    } on FormatException {
+      return null;
+    }
+    if (value is! String) return null;
+  }
+  final token = value.trim();
+  return token.isEmpty || token == 'null' || token == 'undefined'
+      ? null
+      : token;
+}
+
+Future<String?> _verifyNhentaiCaptcha(
+    NhentaiNetwork network, CancelToken cancelToken) async {
+  final config =
+      await NhentaiLoginApi(dio: network.dio, baseUrl: network.baseUrl)
+          .getCaptchaConfig(cancelToken);
+  if (config.provider != 'turnstile') {
+    throw const FormatException('Unsupported CAPTCHA provider');
+  }
+  if (cancelToken.isCancelled) return null;
+  // Use the official page's widget so its site key and action stay in sync.
+  final result = App.isDesktop
+      ? await _desktopNhentaiCaptcha(network.baseUrl, cancelToken)
+      : await App.globalTo<_NhentaiCaptchaResult>(
+          () => _NhentaiCaptchaPage(baseUrl: network.baseUrl));
+  if (result == null || cancelToken.isCancelled) return null;
+  final ua = result.userAgent;
+  if (ua != null && ua.isNotEmpty) {
+    appdata.implicitData[3] = ua;
+    appdata.writeImplicitData();
+    final clearance = result.cookies['cf_clearance'];
+    if (clearance != null && clearance.isNotEmpty) {
+      network.cookieJar!.saveFromResponse(Uri.parse(network.baseUrl), [
+        io.Cookie('cf_clearance', clearance)
+          ..domain = '.nhentai.net'
+          ..path = '/',
+      ]);
+    }
+  }
+  return result.token;
+}
+
+Future<_NhentaiCaptchaResult?> _desktopNhentaiCaptcha(
+    String baseUrl, CancelToken cancelToken) async {
+  if (!await DesktopWebview.isAvailable()) {
+    throw const FormatException('Unsupported webview');
+  }
+  final result = Completer<_NhentaiCaptchaResult?>();
+  Timer? timer;
+  var probing = false;
+  late DesktopWebview webview;
+
+  Future<void> probe() async {
+    if (result.isCompleted || probing) return;
+    probing = true;
+    try {
+      final url =
+          _captchaToken(await webview.evaluateJavascript('location.href'));
+      if (Uri.tryParse(url ?? '')?.origin != Uri.parse(baseUrl).origin) return;
+      final token = _captchaToken(
+          await webview.evaluateJavascript(_nhentaiCaptchaScript));
+      if (token == null || result.isCompleted) return;
+      final cookies = await webview.getCookies('$baseUrl/');
+      if (result.isCompleted) return;
+      result.complete((
+        token: token,
+        cookies: cookies,
+        userAgent: webview.userAgent,
+      ));
+      timer?.cancel();
+      webview.close();
+    } catch (error) {
+      debugPrint('nhentai CAPTCHA probe failed: ${safeNetworkError(error)}');
+    } finally {
+      probing = false;
+    }
+  }
+
+  webview = DesktopWebview(
+    initialUrl: '$baseUrl/login/?next=/',
+    onTitleChange: (_, __) => unawaited(probe()),
+    onClose: () {
+      timer?.cancel();
+      if (!result.isCompleted) result.complete(null);
+    },
+  );
+  unawaited(cancelToken.whenCancel.then((_) {
+    if (result.isCompleted) return;
+    result.complete(null);
+    timer?.cancel();
+    webview.close();
+  }));
+  try {
+    await webview.open();
+    if (!result.isCompleted) {
+      timer = Timer.periodic(
+          const Duration(milliseconds: 800), (_) => unawaited(probe()));
+    }
+    return await result.future;
+  } finally {
+    timer?.cancel();
+    webview.close();
+  }
+}
+
+class _NhentaiCaptchaPage extends StatefulWidget {
+  const _NhentaiCaptchaPage({required this.baseUrl});
+
+  final String baseUrl;
+
+  @override
+  State<_NhentaiCaptchaPage> createState() => _NhentaiCaptchaPageState();
+}
+
+class _NhentaiCaptchaPageState extends State<_NhentaiCaptchaPage> {
+  InAppWebViewController? _controller;
+  Timer? _timer;
+  bool _probing = false;
+  bool _completed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(
+        const Duration(milliseconds: 800), (_) => unawaited(_probe()));
+  }
+
+  @override
+  void dispose() {
+    _completed = true;
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _probe() async {
+    final controller = _controller;
+    if (controller == null || _probing || _completed || !mounted) return;
+    _probing = true;
+    try {
+      final url = await controller.getUrl();
+      if (url == null || url.origin != Uri.parse(widget.baseUrl).origin) return;
+      final token = _captchaToken(
+          await controller.evaluateJavascript(source: _nhentaiCaptchaScript));
+      if (token == null) return;
+      final cookies = await controller.getCookies('${widget.baseUrl}/');
+      final ua = await controller.getUA();
+      if (!mounted || _completed || ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      _completed = true;
+      _timer?.cancel();
+      Navigator.of(context).pop<_NhentaiCaptchaResult>(
+          (token: token, cookies: cookies ?? {}, userAgent: ua));
+    } catch (error) {
+      debugPrint('nhentai CAPTCHA probe failed: ${safeNetworkError(error)}');
+    } finally {
+      _probing = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AppWebview(
+        initialUrl: '${widget.baseUrl}/login/?next=/',
+        singlePage: true,
+        onStarted: (controller) => _controller = controller,
+        onLoadStop: (_) => unawaited(_probe()),
+        onTitleChange: (_, __) => unawaited(_probe()),
+      );
 }

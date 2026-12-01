@@ -571,6 +571,124 @@ void main() {
     expect(cookieJar.value('access_token'), 'expired-access');
     expect(cookieJar.value('refresh_token'), 'rotated-refresh');
   });
+
+  for (final status in [401, 403]) {
+    test('password login $status does not send old auth or refresh/retry',
+        () async {
+      cookieJar.set('access_token', 'old-access');
+      cookieJar.set('refresh_token', 'old-refresh');
+      final adapter = _Adapter((options) async => _jsonResponse(
+            options.uri.path == '/api/v2/auth/refresh' ? 200 : status,
+            {'error': 'login rejected', 'access_token': 'unexpected-access'},
+          ));
+      network.dio.httpClientAdapter = adapter;
+
+      await expectLater(
+        network.dio.post('https://nhentai.net/api/v2/auth/login'),
+        throwsA(isA<DioException>()),
+      );
+      expect(adapter.snapshots.map((request) => request.path),
+          ['/api/v2/auth/login']);
+      expect(adapter.snapshots.single.authorization, isNull);
+      expect(cookieJar.value('access_token'), 'old-access');
+    });
+  }
+
+  test('password login replaces old auth only after a valid token response',
+      () async {
+    cookieJar.set('api_key', 'old-api-key');
+    cookieJar.set('sessionid', 'old-session');
+    cookieJar.set('refresh_token', 'old-refresh');
+    cookieJar.set('cf_clearance', 'fixture-clearance');
+    final adapter =
+        _Adapter((options) async => options.uri.path == '/api/v2/pow'
+            ? _jsonResponse(200, {'challenge': '', 'difficulty': 0})
+            : _jsonResponse(200, {
+                'access_token': 'new-access',
+                'refresh_token': 'new-refresh',
+              }, headers: {
+                'set-cookie': ['sessionid=must-not-save; Path=/'],
+              }));
+    network.dio.httpClientAdapter = adapter;
+
+    await network.loginWithPassword(
+        username: 'fixture',
+        password: 'fixture',
+        captchaResponse: 'fixture',
+        cancelToken: CancelToken());
+
+    expect(network.logged, isTrue);
+    expect(cookieJar.value('access_token'), 'new-access');
+    expect(cookieJar.value('refresh_token'), 'new-refresh');
+    expect(cookieJar.value('api_key'), isNull);
+    expect(cookieJar.value('sessionid'), isNull);
+    expect(cookieJar.value('cf_clearance'), 'fixture-clearance');
+    expect(adapter.snapshots.last.authorization, isNull);
+  });
+
+  test('malformed password login response preserves the current account',
+      () async {
+    cookieJar.set('access_token', 'old-access');
+    network.logged = true;
+    network.dio.httpClientAdapter =
+        _Adapter((options) async => options.uri.path == '/api/v2/pow'
+            ? _jsonResponse(200, {'challenge': '', 'difficulty': 0})
+            : _jsonResponse(200, {}, headers: {
+                'set-cookie': ['access_token=must-not-save; Path=/'],
+              }));
+    await expectLater(
+        network.loginWithPassword(
+            username: 'fixture',
+            password: 'fixture',
+            captchaResponse: 'fixture',
+            cancelToken: CancelToken()),
+        throwsA(isA<FormatException>()));
+    expect(network.logged, isTrue);
+    expect(cookieJar.value('access_token'), 'old-access');
+  });
+
+  for (final change in ['logout', 'replace', 'cancel']) {
+    test('late password login cannot overwrite $change', () async {
+      final started = Completer<void>();
+      final pending = Completer<ResponseBody>();
+      final cancelToken = CancelToken();
+      network.dio.httpClientAdapter = _Adapter((options) async {
+        if (options.uri.path == '/api/v2/pow') {
+          return _jsonResponse(200, {'challenge': '', 'difficulty': 0});
+        }
+        started.complete();
+        return pending.future;
+      });
+      final login = network.loginWithPassword(
+          username: 'fixture',
+          password: 'fixture',
+          captchaResponse: 'fixture',
+          cancelToken: cancelToken);
+      final check = expectLater(login, throwsA(isA<DioException>()));
+      await started.future;
+      if (change == 'cancel') {
+        cancelToken.cancel();
+      } else {
+        network.logout();
+        if (change == 'replace') {
+          cookieJar.set('access_token', 'other-access');
+          network.logged = true;
+        }
+      }
+      pending.complete(_jsonResponse(200, {
+        'access_token': 'stale-access',
+        'refresh_token': 'stale-refresh',
+      }, headers: {
+        'set-cookie': ['access_token=stale-cookie; Path=/']
+      }));
+      await check;
+      await Future<void>.delayed(Duration.zero);
+      expect(cookieJar.value('access_token'),
+          change == 'replace' ? 'other-access' : isNull);
+      expect(cookieJar.value('refresh_token'), isNull);
+      expect(network.logged, change == 'replace');
+    });
+  }
 }
 
 String? _authorization(RequestOptions options) {

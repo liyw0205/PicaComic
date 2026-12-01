@@ -22,6 +22,7 @@ import 'tag_query.dart';
 import 'tag_settings.dart';
 import 'tag_stack.dart';
 import 'models.dart';
+import 'login_api.dart';
 import 'package:html/parser.dart';
 
 export 'models.dart';
@@ -285,6 +286,43 @@ class NhentaiNetwork {
     }
     logged = res.success;
     return res.success ? const Res(true) : Res.fromErrorRes(res);
+  }
+
+  Future<void> loginWithPassword({
+    required String username,
+    required String password,
+    required String captchaResponse,
+    required CancelToken cancelToken,
+  }) async {
+    await _ensureReady();
+    final state = _authState;
+    final tokens = await NhentaiLoginApi(dio: dio, baseUrl: baseUrl).login(
+      username: username,
+      password: password,
+      captchaResponse: captchaResponse,
+      cancelToken: cancelToken,
+    );
+    if (cancelToken.isCancelled || state != _authState) {
+      throw DioException(
+        requestOptions: RequestOptions(path: '$baseUrl/api/v2/auth/login'),
+        type: DioExceptionType.cancel,
+        message: 'Login session changed',
+      );
+    }
+    final clearance = _cookieValue('cf_clearance');
+    final cookies = [
+      for (final entry in {
+        accessTokenCookie: tokens.accessToken,
+        refreshTokenCookie: tokens.refreshToken,
+        if (clearance != null) 'cf_clearance': clearance,
+      }.entries)
+        Cookie(entry.key, entry.value)
+          ..domain = '.nhentai.net'
+          ..path = '/',
+    ];
+    logout();
+    cookieJar!.saveFromResponse(Uri.parse(baseUrl), cookies);
+    logged = true;
   }
 
   Future<Res<String>> get(String url, [int redirects = 0]) async {
@@ -1455,7 +1493,8 @@ class _NhentaiCookieManager extends CookieManagerSql {
       handler.reject(_sessionChanged(options));
       return;
     }
-    if (options.uri.path.startsWith("/api/v2/auth/refresh")) {
+    if (options.uri.path.startsWith("/api/v2/auth/refresh") ||
+        options.uri.path == "/api/v2/auth/login") {
       handler.next(response);
       return;
     }
@@ -1492,7 +1531,9 @@ class _NhentaiAuthInterceptor extends Interceptor {
     if (_isApiV2(options.uri)) {
       options.headers["Accept"] = "application/json";
       options.headers["User-Agent"] = network._apiUserAgent;
-      if (!_isRefresh(options) && options.headers["Authorization"] == null) {
+      if (options.uri.path == "/api/v2/auth/login") {
+        options.headers.remove("Authorization");
+      } else if (!_isRefresh(options) && options.headers["Authorization"] == null) {
         final authorization = network._authorizationHeader();
         if (authorization != null) {
           options.headers["Authorization"] = authorization;
@@ -1569,6 +1610,7 @@ class _NhentaiAuthInterceptor extends Interceptor {
     final options = response.requestOptions;
     if (!_isApiV2(options.uri) ||
         _isRefresh(options) ||
+        options.uri.path == "/api/v2/auth/login" ||
         (options.extra[NhentaiNetwork._authStateExtra] != network._authState &&
             !network._wasRefreshed(
                 options.extra[NhentaiNetwork._authStateExtra])) ||
