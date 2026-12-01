@@ -15,6 +15,7 @@ import 'package:pica_comic/pages/nhentai/login_page.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'login_flow.dart';
 import 'login_api.dart';
+import 'login_cookies.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart'
     show InAppWebViewController;
 
@@ -73,86 +74,6 @@ String _formatNhCookieHeader(Map<String, String> cookies) {
       .where((e) => e.key.isNotEmpty)
       .map((e) => "${e.key}=${e.value}")
       .join("; ");
-}
-
-Map<String, String> _parseNhCookieInput(String rawCookieData) {
-  final cookies = <String, String>{};
-  for (var line in rawCookieData.replaceAll("\r\n", "\n").split("\n")) {
-    line = line.trim();
-    if (line.isEmpty) {
-      continue;
-    }
-
-    final lowerLine = line.toLowerCase();
-    if (lowerLine.startsWith("cookie:")) {
-      line = line.substring(line.indexOf(":") + 1).trim();
-    } else if (lowerLine.startsWith("set-cookie:")) {
-      line = line.substring(line.indexOf(":") + 1).trim();
-      try {
-        final cookie = io.Cookie.fromSetCookieValue(line);
-        cookies[cookie.name] = cookie.value;
-        continue;
-      } catch (_) {}
-    }
-
-    final colonIndex = line.indexOf(":");
-    final equalsIndex = line.indexOf("=");
-    if (colonIndex > 0 && (equalsIndex == -1 || colonIndex < equalsIndex)) {
-      final key = line.substring(0, colonIndex).trim();
-      final value = line.substring(colonIndex + 1).trim();
-      if (key.isNotEmpty) {
-        cookies[key] = value;
-      }
-      continue;
-    }
-
-    for (var part in line.split(";")) {
-      part = part.trim();
-      final index = part.indexOf("=");
-      if (index <= 0) {
-        continue;
-      }
-      final key = part.substring(0, index).trim();
-      final value = part.substring(index + 1).trim();
-      if (key.isEmpty) {
-        continue;
-      }
-      cookies[key] = value;
-    }
-  }
-  if (cookies.isEmpty && rawCookieData.trim().isNotEmpty) {
-    cookies[NhentaiNetwork.apiKeyCookie] = rawCookieData.trim();
-  }
-  _normalizeNhAuthInput(cookies);
-  return cookies;
-}
-
-void _normalizeNhAuthInput(Map<String, String> cookies) {
-  String? authKey;
-  String? authValue;
-  for (final entry in cookies.entries) {
-    if (entry.key.toLowerCase() == NhentaiNetwork.authHeaderCookie) {
-      authKey = entry.key;
-      authValue = entry.value.trim();
-      break;
-    }
-  }
-  if (authKey != null) {
-    cookies.remove(authKey);
-  }
-  if (authValue == null || authValue.isEmpty) {
-    return;
-  }
-  final lower = authValue.toLowerCase();
-  if (lower.startsWith("key ")) {
-    cookies[NhentaiNetwork.apiKeyCookie] = authValue.substring(4).trim();
-  } else if (lower.startsWith("user ")) {
-    cookies[NhentaiNetwork.accessTokenCookie] = authValue.substring(5).trim();
-  } else if (lower.startsWith("bearer ")) {
-    cookies[NhentaiNetwork.accessTokenCookie] = authValue.substring(7).trim();
-  } else {
-    cookies[NhentaiNetwork.apiKeyCookie] = authValue;
-  }
 }
 
 Future<bool> _validateNhCookies(Map<String, String> cookies) async {
@@ -224,7 +145,7 @@ Future<bool> _showManualNhCookieLoginDialog(BuildContext context) async {
             onPressed: validating
                 ? null
                 : () async {
-                    final cookies = _parseNhCookieInput(controller.text);
+                    final cookies = parseNhCookieInput(controller.text);
                     debugPrint("$_nhLoginLogTag manual input cookieNames="
                         "${cookies.keys.join(",")} count=${cookies.length}");
                     if (cookies.isEmpty) {

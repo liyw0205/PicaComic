@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/network/cookie_input.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 const sample = '''ipb_member_id: ...
@@ -19,7 +20,6 @@ class EhUserCookieParser extends StatefulWidget {
 class _EhUserCookieParserState extends State<EhUserCookieParser>
     with SingleTickerProviderStateMixin {
   late TextEditingController cookieDataController;
-  late Map<String, String> cookieMap;
 
   late AnimationController scaleController;
   late Animation<double> scaleAnimation;
@@ -43,6 +43,7 @@ class _EhUserCookieParserState extends State<EhUserCookieParser>
 
   @override
   void dispose() {
+    scaleController.dispose();
     cookieDataController.dispose();
     super.dispose();
   }
@@ -88,19 +89,15 @@ class _EhUserCookieParserState extends State<EhUserCookieParser>
       showToast(message: "空的内容不能解析哦".tl);
       return {};
     }
-    cookieMap = {};
-    final rawCookieData = cookieDataController.text;
-    final cookieDataPairs = rawCookieData.split('\n');
-    for (var pair in cookieDataPairs) {
-      final splitData = pair.split(':');
-      if (splitData.length != 2) {
-        showToast(message:  "cookie 信息格式可能有误".tl);
-        continue;
-      }
-      final key = splitData[0].trim();
-      final value = splitData[1].trim();
-      cookieMap[key] = value;
-    }
+    final parsed = parseCookieInput(cookieDataController.text,
+        domains: {'e-hentai.org', 'exhentai.org', 'forums.e-hentai.org'});
+    final cookieMap = <String, String>{
+      for (final entry in parsed.entries)
+        if (const {'ipb_member_id', 'ipb_pass_hash', 'igneous', 'star'}
+            .contains(entry.key.toLowerCase()))
+          entry.key.toLowerCase(): entry.value,
+    };
+    if (cookieMap.isEmpty) showToast(message: "cookie 信息格式可能有误".tl);
     return cookieMap;
   }
 }

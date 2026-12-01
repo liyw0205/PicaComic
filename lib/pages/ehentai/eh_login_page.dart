@@ -221,11 +221,20 @@ class _EhLoginPageState extends State<EhLoginPage> {
         Button.outlined(
           onPressed: () {
             final cookieMap = cookieParserController.parse();
+            if (cookieMap.isEmpty) return;
             setState(() {
-              c1.text = cookieMap['ipb_member_id'] ?? '';
-              c2.text = cookieMap['ipb_pass_hash'] ?? '';
-              c3.text = cookieMap['igneous'] ?? '';
-              c4.text = cookieMap['star'] ?? '';
+              if (cookieMap.containsKey('ipb_member_id')) {
+                c1.text = cookieMap['ipb_member_id']!;
+              }
+              if (cookieMap.containsKey('ipb_pass_hash')) {
+                c2.text = cookieMap['ipb_pass_hash']!;
+              }
+              if (cookieMap.containsKey('igneous')) {
+                c3.text = cookieMap['igneous']!;
+              }
+              if (cookieMap.containsKey('star')) {
+                c4.text = cookieMap['star']!;
+              }
             });
           },
           child: Text('解析'.tl),
