@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:pica_comic/foundation/data_maintenance.dart';
+import 'package:pica_comic/foundation/reader_settings.dart';
 import 'package:pica_comic/tools/data_backup.dart';
 
 import 'package:file_selector/file_selector.dart';
@@ -460,6 +461,7 @@ Future<DataImportResult> importDataResult(String? filePath,
   }
   final selected = filePath;
   return DataMaintenance.run(() async {
+    final resumeReaderSettings = ReaderSettings.instance.deferNotifications();
     Directory? work;
     late Directory extracted;
     DataRestoreTransaction? transaction;
@@ -760,6 +762,7 @@ Future<DataImportResult> importDataResult(String? filePath,
       }
       return DataImportResult.failed;
     } finally {
+      resumeReaderSettings();
       if (libraryRestoring) PageTranslation.instance.finishRestore();
       if (work != null && work.existsSync()) {
         try {

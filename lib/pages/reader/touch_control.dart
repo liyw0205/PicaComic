@@ -141,7 +141,7 @@ class TapController {
       return;
     }
 
-    if (appdata.settings[55] == "1") {
+    if (logic.setting(55) == "1") {
       _tapDownPointer = _TapDownPointer(event.pointer);
       Future.delayed(const Duration(milliseconds: 300), () {
         if (event.pointer == _tapDownPointer?.id &&
@@ -154,7 +154,7 @@ class TapController {
       });
     }
 
-    if (appdata.settings[9] == "4") {
+    if (logic.setting(9) == "4") {
       logic.scrollManager!.tapDown(event);
     }
 
@@ -240,7 +240,7 @@ class TapController {
 
     _tapDownPointer = null;
 
-    if (appdata.settings[9] == "4") {
+    if (logic.setting(9) == "4") {
       logic.scrollManager!.tapUp(detail);
     }
 
@@ -254,7 +254,7 @@ class TapController {
       return;
     }
 
-    if (appdata.settings[49] == "1") {
+    if (logic.setting(49) == "1") {
       if (_doubleClickRecognizer == null ||
           !identical(_doubleClickLogic, logic)) {
         _doubleClickRecognizer = null;
@@ -300,7 +300,7 @@ class TapController {
         _tapDownPointer = null;
       }
     }
-    if (appdata.settings[9] == "4" && logic.scrollManager!.fingers != 2) {
+    if (logic.setting(9) == "4" && logic.scrollManager!.fingers != 2) {
       logic.scrollManager!.addOffset(event.delta);
     }
   }
@@ -309,16 +309,16 @@ class TapController {
       BuildContext context) {
     bool flag = false;
     bool flag2 = false;
-    final range = int.parse(appdata.settings[40]) / 100;
-    if (appdata.settings[0] == "1" && !logic.tools) {
+    final range = int.parse(logic.setting(40)) / 100;
+    if (logic.setting(0) == "1" && !logic.tools) {
       void updatePageWithSetting(bool next) {
-        if (appdata.settings[70] == "1") {
+        if (logic.setting(70) == "1") {
           next = !next;
         }
         next ? logic.jumpToNextPage() : logic.jumpToLastPage();
       }
 
-      switch (appdata.settings[9]) {
+      switch (logic.setting(9)) {
         case "1":
         case "5":
           detail.position.dx > MediaQuery.of(context).size.width * (1 - range)
@@ -365,7 +365,7 @@ class TapController {
         StateController.findOrNull<WindowFrameController>()?.resetTheme();
       } else {
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersive);
-        if (appdata.settings[81] == "1") {
+        if (logic.setting(81) == "1") {
           StateController.findOrNull<WindowFrameController>()?.setDarkTheme();
         }
       }

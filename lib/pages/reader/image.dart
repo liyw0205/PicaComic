@@ -22,6 +22,7 @@ class ComicImage extends StatefulWidget {
     this.gaplessPlayback = false,
     this.filterQuality = FilterQuality.medium,
     this.isAntiAlias = false,
+    this.darkBackground,
     Map<String, String>? headers,
     int? cacheWidth,
     int? cacheHeight,
@@ -62,6 +63,7 @@ class ComicImage extends StatefulWidget {
   final Color? color;
 
   final bool isAntiAlias;
+  final bool? darkBackground;
 
   static void clear() => _ComicImageState.clear();
 
@@ -481,7 +483,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     }
 
     var brightness = Theme.of(context).brightness;
-    if (appdata.appSettings.useDarkBackground) {
+    if (widget.darkBackground ?? appdata.appSettings.useDarkBackground) {
       brightness = Brightness.dark;
     }
 

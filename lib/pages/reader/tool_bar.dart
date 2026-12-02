@@ -1,8 +1,7 @@
 part of pica_reader;
 
 extension ToolBar on ComicReadingPage {
-  bool get isReversed =>
-      appdata.settings[9] == "2" || appdata.settings[9] == "6";
+  bool get isReversed => readerSetting(9) == "2" || readerSetting(9) == "6";
 
   ///构建底部工具栏
   Widget buildBottomToolBar(
@@ -74,7 +73,7 @@ extension ToolBar on ComicReadingPage {
                           },
                         ),
                       ),
-                    if (App.isAndroid && appdata.settings[76] == "0")
+                    if (App.isAndroid && logic.setting(76) == "0")
                       Tooltip(
                         message: "屏幕方向".tl,
                         child: IconButton(
@@ -272,9 +271,8 @@ extension ToolBar on ComicReadingPage {
 
   Iterable<Widget> buildButtons(
       ComicReadingPageLogic logic, BuildContext context) sync* {
-    if (context.width > context.height &&
-        appdata.appSettings.showButtonsInReader) {
-      if (appdata.settings[9] != "4" &&
+    if (context.width > context.height && logic.setting(4) == '1') {
+      if (logic.setting(9) != "4" &&
           logic.readingMethod != ReadingMethod.topToBottom) {
         yield Positioned(
           left: 12,
@@ -282,7 +280,7 @@ extension ToolBar on ComicReadingPage {
           child: Button.icon(
             icon: const Icon(Icons.keyboard_arrow_left),
             onPressed: () {
-              if (appdata.appSettings.flipPageWithClick) {
+              if (logic.setting(0) == '1') {
                 return;
               }
               switch (logic.readingMethod) {
@@ -297,7 +295,7 @@ extension ToolBar on ComicReadingPage {
           ),
         );
       }
-      if (appdata.settings[9] != "4" &&
+      if (logic.setting(9) != "4" &&
           logic.readingMethod != ReadingMethod.topToBottom) {
         yield Positioned(
           right: 12,
@@ -305,7 +303,7 @@ extension ToolBar on ComicReadingPage {
           child: Button.icon(
             icon: const Icon(Icons.keyboard_arrow_right),
             onPressed: () {
-              if (appdata.settings[0] == "1") {
+              if (logic.setting(0) == "1") {
                 return;
               }
               switch (logic.readingMethod) {

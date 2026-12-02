@@ -1,4 +1,5 @@
 import 'page_translation/translation_style.dart';
+import 'reader_settings_data.dart';
 
 class SettingsSchema {
   static const version = 1;
@@ -71,7 +72,7 @@ class SettingsSchema {
       range(i, 0, 1);
     }
     check(1, const ['dd', 'da', 'ld', 'vd'].contains(result[1]));
-    range(9, 1, 4);
+    range(9, 1, 6);
     range(16, 0, 10);
     range(17, 0, 99);
     range(19, 0, 10);
@@ -115,6 +116,15 @@ class SettingsSchema {
     } on FormatException {
       check(93, false);
     }
+    try {
+      ReaderSettingsData.decode(result[ReaderSettingsData.index]);
+    } on FormatException {
+      check(ReaderSettingsData.index, false);
+    }
+    check(
+        ReaderSettingsData.firstPageIndex,
+        const ['', '0', '1']
+            .contains(result[ReaderSettingsData.firstPageIndex]));
     return result;
   }
 }

@@ -56,6 +56,8 @@ import '../../foundation/page_translation/translation_provider.dart';
 import '../../foundation/page_translation/page_translation.dart';
 import '../../foundation/page_translation/chapter_tasks.dart';
 import '../../foundation/page_translation/translation_preparation.dart';
+import '../../foundation/reader_settings.dart' as reader_settings;
+import '../../foundation/reader_settings_data.dart';
 import 'dart:convert' show jsonEncode;
 
 part 'eps_view.dart';
@@ -193,21 +195,25 @@ class ComicReadingPage extends StatelessWidget {
     HistoryManager().saveReadHistory(history!, updateMePage);
   }
 
-  bool get useDarkBackground => appdata.appSettings.useDarkBackground;
+  String readerSetting(int index) => reader_settings.ReaderSettings.instance
+      .get(index, source: readingData.sourceKey, book: readingData.id);
+
+  bool get useDarkBackground => readerSetting(81) == '1';
 
   @override
   Widget build(BuildContext context) {
     return StateBuilder<ComicReadingPageLogic>(initState: (logic) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersive);
-      if (appdata.settings[14] == "1") {
+      logic.deviceSettingsActive = true;
+      if (logic.setting(14) == "1") {
         unawaited(setKeepScreenOn());
       }
-      if (appdata.settings[76] == "1") {
+      if (logic.setting(76) == "1") {
         SystemChrome.setPreferredOrientations([
           DeviceOrientation.landscapeLeft,
           DeviceOrientation.landscapeRight
         ]);
-      } else if (appdata.settings[76] == "2") {
+      } else if (logic.setting(76) == "2") {
         SystemChrome.setPreferredOrientations(
             [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown]);
       }
@@ -231,9 +237,7 @@ class ComicReadingPage extends StatelessWidget {
       if (logic.listenVolume != null) {
         logic.listenVolume!.stop();
       }
-      if (appdata.settings[14] == "1") {
-        unawaited(cancelKeepScreenOn());
-      }
+      unawaited(cancelKeepScreenOn());
       logic.stopAutoPageTurning();
       ComicImage.clear();
       StateController.remove<ComicReadingPageLogic>();
@@ -254,7 +258,7 @@ class ComicReadingPage extends StatelessWidget {
           BaseComicPage.tagsStack.last.updateHistory(history);
         }
       });
-      if (appdata.settings[76] != "0") {
+      if (logic.setting(76) != "0") {
         SystemChrome.setPreferredOrientations(DeviceOrientation.values);
       }
       if (useDarkBackground) {
@@ -285,17 +289,8 @@ class ComicReadingPage extends StatelessWidget {
                 child: CircularProgressIndicator(),
               );
             } else if (logic.urls.isNotEmpty) {
-              if (logic.readingMethod ==
-                      ReadingMethod.topToBottomContinuously &&
-                  !logic.haveUsedInitialPage &&
-                  initialPage != 0) {
-                Future.microtask(() {
-                  logic.jumpToPage(initialPage);
-                  logic.haveUsedInitialPage = true;
-                });
-              }
               //监听音量键
-              if (appdata.settings[7] == "1") {
+              if (logic.setting(7) == "1") {
                 if (logic.listenVolume == null) {
                   logic.listenVolume = ListenVolumeController(
                       () => logic.jumpToLastPage(),
@@ -307,7 +302,7 @@ class ComicReadingPage extends StatelessWidget {
                 logic.listenVolume = null;
               }
 
-              if (appdata.settings[9] == "4") {
+              if (logic.setting(9) == "4") {
                 logic.scrollManager ??= ScrollManager(logic);
               }
 
@@ -326,7 +321,7 @@ class ComicReadingPage extends StatelessWidget {
                     ),
                     if (MediaQuery.of(context).platformBrightness ==
                             Brightness.dark &&
-                        appdata.appSettings.reduceBrightnessInDarkMode)
+                        logic.setting(18) == '1')
                       Positioned(
                         top: 0,
                         bottom: 0,
@@ -339,7 +334,7 @@ class ComicReadingPage extends StatelessWidget {
                         ),
                       ),
 
-                    if (appdata.appSettings.showPageInfoInReader)
+                    if (logic.setting(57) == '1')
                       buildPageInfoText(logic, context),
 
                     //底部工具栏

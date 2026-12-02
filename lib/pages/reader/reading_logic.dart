@@ -72,6 +72,75 @@ class ComicReadingPageLogic extends StateController {
   TranslationScope translationScope = TranslationScope();
   TranslationScope _displayScope = TranslationScope();
   var _visibleTranslationPages = <PageIdentity>{};
+  bool deviceSettingsActive = false;
+  int layoutGeneration = 0;
+  late Map<int, String> _appliedReaderSettings;
+  final _retiredControllers = <VoidCallback>[];
+
+  String setting(int index) => reader_settings.ReaderSettings.instance
+      .get(index, source: data.sourceKey, book: data.id);
+
+  Map<int, String> _settingsSnapshot() => {
+        for (final index in ReaderSettingsData.indices) index: setting(index),
+      };
+
+  void _readerSettingsChanged() {
+    if (isDisposed) return;
+    final next = _settingsSnapshot();
+    final previous = _appliedReaderSettings;
+    _appliedReaderSettings = next;
+    if (next.entries.every((entry) => previous[entry.key] == entry.value))
+      return;
+    if (previous[9] != next[9] ||
+        previous[ReaderSettingsData.firstPageIndex] !=
+            next[ReaderSettingsData.firstPageIndex]) {
+      // Rebuild the layout around the same original image, without reloading
+      // the chapter or discarding its image and translation subscriptions.
+      final page =
+          length == 0 ? (index < 1 ? 1 : index) : index.clamp(1, length);
+      final retired = <VoidCallback>[
+        pageController.dispose,
+        scrollController.dispose,
+        ...photoViewControllers.values.map((controller) => controller.dispose),
+      ];
+      _retiredControllers.addAll(retired);
+      photoViewControllers.clear();
+      pageController = PageController(initialPage: _getPage(page));
+      scrollController = ScrollController(keepScrollOffset: false);
+      itemScrollController = ItemScrollController();
+      scrollManager = null;
+      noScroll = false;
+      currentScale = 1;
+      layoutGeneration++;
+      index = page;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final controller in retired) {
+          if (_retiredControllers.remove(controller)) controller();
+        }
+      });
+    } else if (previous[41] != next[41]) {
+      for (final controller in photoViewControllers.values) {
+        controller.resetWithNewBoxFit(switch (next[41]) {
+          '1' => BoxFit.fitWidth,
+          '2' => BoxFit.fitHeight,
+          _ => BoxFit.contain,
+        });
+      }
+    }
+    if (deviceSettingsActive) {
+      if (previous[14] != next[14]) {
+        unawaited(next[14] == '1' ? setKeepScreenOn() : cancelKeepScreenOn());
+      }
+      if (previous[76] != next[76]) {
+        unawaited(applyFixedOrientation(int.parse(next[76]!)));
+      }
+      if (previous[81] != next[81]) {
+        final frame = StateController.findOrNull<WindowFrameController>();
+        next[81] == '1' && !tools ? frame?.setDarkTheme() : frame?.resetTheme();
+      }
+    }
+    update();
+  }
 
   void _translationStyleChanged() {
     final page = translatedIndex;
@@ -210,6 +279,13 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void releaseImageTasks() {
+    reader_settings.ReaderSettings.instance
+        .removeListener(_readerSettingsChanged);
+    deviceSettingsActive = false;
+    for (final controller in _retiredControllers) {
+      controller();
+    }
+    _retiredControllers.clear();
     if (_observingStyle) {
       TranslationDisplaySettings.instance
           .removeListener(_translationStyleChanged);
@@ -236,27 +312,27 @@ class ComicReadingPageLogic extends StateController {
         return (visible.first, visible.last - visible.first + 1);
       }
     }
+    final first = readingMethod.isTwoPage ? _getIndex(index) : index;
     final count =
-        readingMethod.isTwoPage && !(singlePageForFirstScreen && index == 1)
+        readingMethod.isTwoPage && !(singlePageForFirstScreen && first == 1)
             ? 2
             : 1;
-    return (index - 1, count);
+    return (first - 1, count);
   }
-
-  bool haveUsedInitialPage = false;
 
   /// Whether the previous-chapter transition should open at its last page.
   /// This is consumed after the new chapter has been laid out.
   bool jumpToLastPageOnChapterLoad = false;
 
   /// 双页模式下是否在第一页时显示单页
-  bool get singlePageForFirstScreen => appdata.implicitData[1] == '1';
+  bool get singlePageForFirstScreen =>
+      setting(ReaderSettingsData.firstPageIndex) == '1';
 
   var focusNode = FocusNode();
 
-  static int _getIndex(int initPage) {
-    if (appdata.settings[9] == "5" || appdata.settings[9] == "6") {
-      if (appdata.implicitData[1] == '1') {
+  int _getIndex(int initPage) {
+    if (readingMethod.isTwoPage) {
+      if (singlePageForFirstScreen) {
         return initPage == 1 ? 1 : initPage ~/ 2 * 2;
       }
       return initPage % 2 == 1 ? initPage : initPage - 1;
@@ -265,11 +341,9 @@ class ComicReadingPageLogic extends StateController {
     }
   }
 
-  static int _getPage(int initPage) {
-    if (appdata.settings[9] == "5" || appdata.settings[9] == "6") {
-      return appdata.implicitData[1] == '1'
-          ? initPage ~/ 2 + 1
-          : (initPage + 1) ~/ 2;
+  int _getPage(int initPage) {
+    if (readingMethod.isTwoPage) {
+      return singlePageForFirstScreen ? initPage ~/ 2 + 1 : (initPage + 1) ~/ 2;
     } else {
       return initPage;
     }
@@ -283,7 +357,9 @@ class ComicReadingPageLogic extends StateController {
       initialPage = 1;
     }
     pageController = PageController(initialPage: _getPage(initialPage));
-    _index = _getIndex(initialPage);
+    _index = initialPage;
+    _appliedReaderSettings = _settingsSnapshot();
+    reader_settings.ReaderSettings.instance.addListener(_readerSettingsChanged);
     order <= 0 ? order = 1 : order;
     itemScrollListener.itemPositions.addListener(() {
       final visible = itemScrollListener.itemPositions.value
@@ -417,7 +493,7 @@ class ComicReadingPageLogic extends StateController {
   }
 
   ReadingMethod get readingMethod =>
-      ReadingMethod.values[int.parse(appdata.settings[9]) - 1];
+      ReadingMethod.values[int.parse(setting(9)) - 1];
 
   bool get isContinuousMode =>
       readingMethod == ReadingMethod.topToBottomContinuously;
@@ -607,7 +683,7 @@ class ComicReadingPageLogic extends StateController {
         update();
         return;
       }
-      final sec = int.parse(appdata.settings[33]);
+      final sec = int.parse(setting(33));
       for (int i = 0; i < sec * 10; i++) {
         await Future.delayed(const Duration(milliseconds: 100));
         if (isDisposed ||
@@ -661,7 +737,7 @@ class ComicReadingPageLogic extends StateController {
 
   void handleKeyboard(KeyEvent event) {
     if (event is KeyDownEvent || event is KeyRepeatEvent) {
-      bool reverse = appdata.settings[9] == "2" || appdata.settings[9] == "6";
+      bool reverse = setting(9) == "2" || setting(9) == "6";
       switch (event.logicalKey) {
         case LogicalKeyboardKey.arrowDown:
         case LogicalKeyboardKey.arrowRight:

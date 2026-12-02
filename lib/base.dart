@@ -20,6 +20,8 @@ import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'foundation/def.dart';
+import 'foundation/reader_settings.dart';
+import 'foundation/reader_settings_data.dart';
 export 'foundation/def.dart';
 
 String get pathSep => Platform.pathSeparator;
@@ -139,6 +141,8 @@ class Appdata {
     "0", //92 屏蔽女性向作品
     "", //93 译文字体、字号与色块样式
     "1", //94 翻译请求并发
+    "", //95 单书阅读设置
+    "", //96 双页首页单张，空值沿用旧隐式设置
   ];
 
   /// 隐式数据, 用于存储一些不需要用户设置的数据, 此数据通常为某些组件的状态, 此设置不应当被同步
@@ -215,6 +219,7 @@ class Appdata {
     if (_migrateExpiredDomains()) {
       await updateSettings(false);
     }
+    ReaderSettings.instance.restored();
   }
 
   bool _migrateExpiredDomains() {
@@ -282,6 +287,7 @@ class Appdata {
       _settingsWriteResult = operation;
       return operation;
     });
+    if (identical(this, appdata)) ReaderSettings.instance.restored();
     if (syncData) DataMaintenance.recordSyncRequest();
     // The caller must not observe a successful settings write before the
     // requested remote publication has completed (or reported failure).
@@ -406,13 +412,20 @@ class Appdata {
     }
   }
 
+  List<String> _exportSettings(bool includeSensitive) {
+    final values = List<String>.from(settings);
+    if (values[ReaderSettingsData.firstPageIndex].isEmpty) {
+      values[ReaderSettingsData.firstPageIndex] =
+          implicitData[1] == '1' ? '1' : '0';
+    }
+    return includeSensitive ? values : redactSettingsForExport(values);
+  }
+
   Map<String, dynamic> toJson({bool includeSensitive = false}) => {
         "schemaVersion": SettingsSchema.version,
         // User exports redact credentials. Sync can opt in because it is an
         // authenticated, explicitly configured transport.
-        "settings": includeSensitive
-            ? List<String>.from(settings)
-            : redactSettingsForExport(settings),
+        "settings": _exportSettings(includeSensitive),
         "firstUse": firstUse,
         "blockingKeywords": blockingKeyword,
         "favoriteTags": favoriteTags.toList(),
@@ -424,6 +437,14 @@ class Appdata {
         if (json['schemaVersion'] != null &&
             json['schemaVersion'] != SettingsSchema.version) {
           throw const FormatException('Unsupported settings schema');
+        }
+        final rawSettings = json['settings'];
+        if (rawSettings is List &&
+            rawSettings.length > ReaderSettingsData.index) {
+          final raw = rawSettings[ReaderSettingsData.index];
+          if (raw is! String)
+            throw const FormatException('Invalid book reader settings');
+          ReaderSettingsData.decode(raw);
         }
         var newSettings =
             SettingsSchema.decode(json["settings"], _defaultSettings);

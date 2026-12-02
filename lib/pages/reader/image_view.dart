@@ -30,6 +30,8 @@ extension ImageExt on ComicReadingPage {
     precacheComicImage(logic, context, firstVisible + visibleCount, target);
     Widget buildType4() {
       return ScrollablePositionedList.builder(
+        key: ValueKey((logic.order, logic.layoutGeneration)),
+        initialScrollIndex: (logic.index - 1).clamp(0, logic.urls.length - 1),
         itemScrollController: logic.itemScrollController,
         itemPositionsListener: logic.itemScrollListener,
         itemCount: logic.urls.length,
@@ -46,7 +48,7 @@ extension ImageExt on ComicReadingPage {
 
           double imageWidth = width;
 
-          if (height / width < 1.2 && appdata.settings[43] == "1") {
+          if (height / width < 1.2 && logic.setting(43) == "1") {
             imageWidth = height / 1.2;
           }
 
@@ -58,6 +60,7 @@ extension ImageExt on ComicReadingPage {
           final generation = logic.readerImages.generation;
           ImageProvider image = createImageProvider(type, logic, index, target);
           return ComicImage(
+            darkBackground: useDarkBackground,
             filterQuality: FilterQuality.medium,
             image: image,
             width: imageWidth,
@@ -79,10 +82,10 @@ extension ImageExt on ComicReadingPage {
     Widget buildType123() {
       return PhotoViewGallery.builder(
         backgroundDecoration: decoration,
-        key: Key(logic.readingMethod.index.toString()),
-        reverse: appdata.settings[9] == "2",
+        key: ValueKey((logic.readingMethod, logic.layoutGeneration)),
+        reverse: logic.setting(9) == "2",
         scrollDirection:
-            appdata.settings[9] != "3" ? Axis.horizontal : Axis.vertical,
+            logic.setting(9) != "3" ? Axis.horizontal : Axis.vertical,
         itemCount: logic.urls.length + 2,
         builder: (BuildContext context, int index) {
           ImageProvider? imageProvider;
@@ -100,7 +103,7 @@ extension ImageExt on ComicReadingPage {
           }
 
           BoxFit getFit() {
-            switch (appdata.settings[41]) {
+            switch (logic.setting(41)) {
               case "1":
                 return BoxFit.fitWidth;
               case "2":
@@ -129,7 +132,7 @@ extension ImageExt on ComicReadingPage {
                           child: Text(
                             error.toString(),
                             style: TextStyle(
-                                color: appdata.appSettings.useDarkBackground
+                                color: logic.setting(81) == '1'
                                     ? Colors.white
                                     : null),
                             maxLines: 3,
@@ -215,6 +218,7 @@ extension ImageExt on ComicReadingPage {
       }
 
       return ComicImage(
+        darkBackground: useDarkBackground,
         key: ValueKey(imageIndex),
         image: createImageProvider(type, logic, imageIndex, target),
         fit: fit,
@@ -234,7 +238,7 @@ extension ImageExt on ComicReadingPage {
       }
 
       return PhotoViewGallery.builder(
-        key: Key(logic.readingMethod.index.toString()),
+        key: ValueKey((logic.readingMethod, logic.layoutGeneration)),
         backgroundDecoration: decoration,
         itemCount: calcItemCount(),
         reverse: logic.readingMethod == ReadingMethod.twoPageReversed,
@@ -305,13 +309,13 @@ extension ImageExt on ComicReadingPage {
 
     Widget body;
 
-    if (["1", "2", "3"].contains(appdata.settings[9])) {
+    if (["1", "2", "3"].contains(logic.setting(9))) {
       body = buildType123();
-    } else if (appdata.settings[9] == "4") {
+    } else if (logic.setting(9) == "4") {
       logic.photoViewControllers[0] ??= PhotoViewController();
       body = PhotoView.customChild(
           backgroundDecoration: decoration,
-          key: Key(logic.order.toString()),
+          key: ValueKey((logic.order, logic.layoutGeneration)),
           minScale: 1.0,
           maxScale: 2.5,
           strictScale: true,
@@ -323,7 +327,7 @@ extension ImageExt on ComicReadingPage {
                 (prev > 1.05 && logic.currentScale <= 1.05)) {
               logic.update();
             }
-            if (appdata.settings[43] != "1") {
+            if (logic.setting(43) != "1") {
               return false;
             }
             return updateLocation(context, logic.photoViewController);
@@ -491,7 +495,7 @@ extension ImageExt on ComicReadingPage {
       imageCount: urls.length,
       firstVisible: firstVisible,
       visibleCount: (index - firstVisible).clamp(1, urls.length),
-      preloadCount: int.tryParse(appdata.settings[28]) ?? 0,
+      preloadCount: int.tryParse(logic.setting(28)) ?? 0,
       onImagesChanged: logic.update,
       createProvider: (candidate, scope) => logic.data.createImageProvider(
           chapter, candidate, urls[candidate],
