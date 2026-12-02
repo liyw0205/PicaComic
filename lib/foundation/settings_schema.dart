@@ -101,6 +101,7 @@ class SettingsSchema {
     check(79, const ['1', '2', '4', '6', '8', '16'].contains(result[79]));
     check(50, const ['', 'cn', 'tw', 'en'].contains(result[50]));
     check(82, RegExp(r'^[01]{6}$').hasMatch(result[82]));
+    check(99, const ['0', '1'].contains(result[99]));
     final size = double.tryParse(result[74]);
     check(74, size != null && size.isFinite && size >= 0.5 && size <= 3);
     final tile = result[44].split(',');

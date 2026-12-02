@@ -51,6 +51,7 @@ import '../../network/res.dart';
 import '../../network/update.dart';
 import '../update_dialog.dart';
 import 'translation_library_page.dart';
+import 'history_display_style_setting.dart';
 import '../reader/translation_display_dialog.dart';
 import '../reader/translation_performance_dialog.dart';
 import '../../foundation/page_translation/translation_provider.dart';
@@ -362,6 +363,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
 
   Widget buildAppearanceSettings() => Column(
         children: [
+          const HistoryDisplayStyleSetting(),
           ListTile(
             leading: const Icon(Icons.color_lens),
             title: Text("主题选择".tl),

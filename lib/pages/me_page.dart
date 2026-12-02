@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/history_display_settings.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/download.dart';
 import 'accounts_page.dart';
@@ -10,6 +11,7 @@ import 'package:pica_comic/pages/tools.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'history_page.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'package:pica_comic/tools/time.dart';
 import 'image_favorites.dart';
 
 class MePage extends StatelessWidget {
@@ -104,7 +106,19 @@ class MePage extends StatelessWidget {
   }
 
   Widget buildHistory(BuildContext context, {bool browsing = false}) {
+    return ListenableBuilder(
+        listenable: HistoryDisplaySettings.instance.changes,
+        builder: (context, _) => _buildHistory(context, browsing: browsing));
+  }
+
+  Widget _buildHistory(BuildContext context, {required bool browsing}) {
     var history = HistoryManager().getRecent(browsing: browsing);
+    final text =
+        HistoryDisplaySettings.instance.style == HistoryDisplayStyle.text;
+    final scaler = MediaQuery.textScalerOf(context);
+    final height = text
+        ? (24 + scaler.scale(14) * 2.6 + scaler.scale(12) * 3.9).ceilToDouble()
+        : 128.0;
     return InkWell(
       onTap: () => context.to(
           () => browsing ? const BrowsingHistoryPage() : const HistoryPage()),
@@ -127,39 +141,58 @@ class MePage extends StatelessWidget {
                 mouseCursor: SystemMouseCursors.click,
               ),
               SizedBox(
-                height: 128,
-                child: ListView.builder(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: history.length,
-                  itemBuilder: (context, index) {
-                    return InkWell(
-                      onTap: () =>
-                          toComicPageWithHistory(context, history[index]),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        width: 96,
-                        height: 128,
-                        margin: const EdgeInsets.symmetric(horizontal: 8),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                          color:
-                              Theme.of(context).colorScheme.secondaryContainer,
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: AnimatedImage(
-                          image: CachedImageProvider(
-                            history[index].cover,
-                            sourceKey: history[index].type.comicSource?.key,
-                          ),
-                          width: 96,
-                          height: 128,
-                          fit: BoxFit.cover,
-                          filterQuality: FilterQuality.medium,
-                        ),
+                height: height,
+                child: history.isEmpty
+                    ? Center(child: Text('暂无记录'.tl))
+                    : ListView.builder(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: history.length,
+                        itemBuilder: (context, index) {
+                          return InkWell(
+                            key: ValueKey((
+                              browsing,
+                              history[index].type.value,
+                              history[index].target
+                            )),
+                            onTap: () =>
+                                toComicPageWithHistory(context, history[index]),
+                            borderRadius: BorderRadius.circular(8),
+                            child: Container(
+                              width: text ? 240 : 96,
+                              height: height,
+                              margin: const EdgeInsets.symmetric(horizontal: 8),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(8),
+                                color: text
+                                    ? null
+                                    : Theme.of(context)
+                                        .colorScheme
+                                        .secondaryContainer,
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: text
+                                  ? _historyText(
+                                      context, history[index], browsing)
+                                  : history[index].cover.isEmpty
+                                      ? const Center(
+                                          child: Icon(Icons.menu_book_outlined))
+                                      : AnimatedImage(
+                                          image: CachedImageProvider(
+                                            history[index].cover,
+                                            sourceKey: history[index]
+                                                .type
+                                                .comicSource
+                                                ?.key,
+                                          ),
+                                          width: 96,
+                                          height: 128,
+                                          fit: BoxFit.cover,
+                                          filterQuality: FilterQuality.medium,
+                                        ),
+                            ),
+                          );
+                        },
                       ),
-                    );
-                  },
-                ),
               ).paddingHorizontal(8),
               const SizedBox(
                 height: 12,
@@ -169,6 +202,34 @@ class MePage extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Widget _historyText(BuildContext context, History history, bool browsing) {
+    final metadata = TextStyle(
+        fontSize: 12,
+        height: 1.3,
+        color: Theme.of(context).colorScheme.onSurfaceVariant);
+    final source = history.type.comicSource?.name ?? history.type.name;
+    return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(history.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 14, height: 1.3)),
+          const SizedBox(height: 8),
+          Text(source,
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: metadata),
+          Text(timeToString(history.time),
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: metadata),
+          if (!browsing && history.page > 0)
+            Text(
+                (history.ep > 0 ? '第 @ep 章，第 @page 页' : '第 @page 页').tlParams(
+                    {'ep': '${history.ep}', 'page': '${history.page}'}),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: metadata),
+        ]));
   }
 
   Widget buildAccount(double width) {

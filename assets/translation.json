@@ -1,5 +1,12 @@
 {
   "zh_TW": {
+    "首页历史样式": "首頁歷史樣式",
+    "封面": "封面",
+    "文字": "文字",
+    "暂无记录": "暫無記錄",
+    "无法保存历史样式": "無法儲存歷史樣式",
+    "第 @ep 章，第 @page 页": "第 @ep 章，第 @page 頁",
+    "第 @page 页": "第 @page 頁",
     "图片增强": "圖片增強",
     "增强": "增強",
     "暂无预览": "暫無預覽",
@@ -673,6 +680,13 @@
     "请勿反馈相关问题": "請勿回饋相關問題"
   },
   "en_US": {
+    "首页历史样式": "Recent history style",
+    "封面": "Covers",
+    "文字": "Text",
+    "暂无记录": "No history yet",
+    "无法保存历史样式": "Unable to save history style",
+    "第 @ep 章，第 @page 页": "Chapter @ep, Page @page",
+    "第 @page 页": "Page @page",
     "图片增强": "Image enhancement",
     "增强": "Enhanced",
     "暂无预览": "No preview available",

@@ -10,6 +10,7 @@ import 'package:photo_view/photo_view.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/history_display_settings.dart';
 import 'package:pica_comic/foundation/image_enhancement_settings.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/image_loader/image_task_scope.dart';
@@ -313,12 +314,14 @@ void main() {
     const effect = ImageEnhancementSettings(enabled: true, contrast: 60);
     await settings.save(ImageEnhancementSettings.index, effect.encode(),
         source: 's', book: 'b');
+    await HistoryDisplaySettings.instance.save(HistoryDisplayStyle.text);
     final archive = '${root.path}/reader.picadata';
     await exportDataToFile(false, archive,
         categories: {BackupCategory.settings, BackupCategory.browsing});
     await settings.save(9, '3', source: 's', book: 'b');
     await settings.save(ImageEnhancementSettings.index, '',
         source: 's', book: 'b');
+    await HistoryDisplaySettings.instance.save(HistoryDisplayStyle.cover);
     expect(
         await importDataResult(archive,
             chooseCategories: (_) async => {BackupCategory.browsing}),
@@ -326,6 +329,7 @@ void main() {
     expect(settings.get(9, source: 's', book: 'b'), '3');
     expect(settings.get(ImageEnhancementSettings.index, source: 's', book: 'b'),
         '');
+    expect(HistoryDisplaySettings.instance.style, HistoryDisplayStyle.cover);
     final cookies = SingleInstanceCookieJar('${root.path}/cookies.db');
     addTearDown(() => DownloadManager().dispose());
     addTearDown(() {
@@ -340,9 +344,11 @@ void main() {
     expect(settings.get(9, source: 's', book: 'b'), '6');
     expect(settings.get(ImageEnhancementSettings.index, source: 's', book: 'b'),
         effect.encode());
+    expect(HistoryDisplaySettings.instance.style, HistoryDisplayStyle.text);
     await settings.save(9, '3', source: 's', book: 'b');
     await settings.save(ImageEnhancementSettings.index, '',
         source: 's', book: 'b');
+    await HistoryDisplaySettings.instance.save(HistoryDisplayStyle.cover);
     final logic = create(source: 's', book: 'b');
     final observed = <String>[];
     void changed() => observed.add(logic.setting(9));
@@ -359,6 +365,7 @@ void main() {
     expect(logic.readingMethod, ReadingMethod.topToBottom);
     expect(settings.get(ImageEnhancementSettings.index, source: 's', book: 'b'),
         '');
+    expect(HistoryDisplaySettings.instance.style, HistoryDisplayStyle.cover);
     expect(logic.layoutGeneration, 0);
     expect(observed, ['3']);
     expect(
