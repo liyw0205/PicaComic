@@ -23,20 +23,19 @@ class ImageFavorite {
 
   DateTime? get collectedAt => imageFavoriteTime(otherInfo);
 
-  ImageFavoriteIdentity? get identity => ImageFavoriteIdentity.resolve(
-        id,
-        otherInfo,
-        [
-          'picacg',
-          'ehentai',
-          'jm',
-          'hitomi',
-          'htmanga',
-          'htManga',
-          'nhentai',
-          ...ComicSource.sources.map((source) => source.key),
-        ],
-      );
+  ImageFavoriteIdentity? get identity =>
+      ImageFavoriteIdentity.resolve(id, otherInfo, _sourceKeys);
+
+  static Set<String> get _sourceKeys => {
+        'picacg',
+        'ehentai',
+        'jm',
+        'hitomi',
+        'htmanga',
+        'htManga',
+        'nhentai',
+        ...ComicSource.sources.map((source) => source.key),
+      };
 
   String get groupKey =>
       identity?.key ?? ImageFavoriteIdentity.unknownKey(id, ep, page);
@@ -110,7 +109,20 @@ class ImageFavoriteManager {
         "PRIMARY KEY (id, ep, page)"
         ");");
     _titleSearchFtsAvailable = _initTitleSearchFts(db);
+    _ImageFavoriteGroups.init(db);
   }
+
+  static Future<ImageFavoriteGroupPage> getGroups({
+    ImageFavoriteGroupQuery query = const ImageFavoriteGroupQuery(),
+    int limit = 60,
+    ImageFavoriteGroupCursor? after,
+  }) =>
+      _ImageFavoriteGroups.getPage(query: query, limit: limit, after: after);
+
+  static Future<ImageFavoritePage> getGroupImages(String groupKey,
+          {int limit = 60, int? afterRowId}) =>
+      _ImageFavoriteGroups.getImages(groupKey,
+          limit: limit, afterRowId: afterRowId);
 
   /// Add a trigram search index without making it part of the sync format.
   ///

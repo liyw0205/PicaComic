@@ -14,6 +14,7 @@ import 'image_favorite_metadata.dart';
 export 'image_favorite_metadata.dart';
 
 part "image_favorites.dart";
+part "image_favorite_groups.dart";
 
 typedef ReadProgress = ({int page, int total});
 
