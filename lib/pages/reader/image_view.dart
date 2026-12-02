@@ -436,6 +436,8 @@ extension ImageExt on ComicReadingPage {
   /// create a image provider
   ImageProvider createImageProvider(
       ReadingType type, ComicReadingPageLogic logic, int index, String target) {
+    final translated = logic.translatedImage;
+    if (translated != null && logic.translatedIndex == index) return translated;
     return logic.readerImages.imageFor(index);
   }
 

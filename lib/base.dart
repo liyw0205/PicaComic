@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'foundation/page_translation/page_translation.dart';
+import 'foundation/page_translation/translation_provider.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/settings_schema.dart';
 import 'package:pica_comic/foundation/secret_store.dart';
@@ -186,6 +188,12 @@ class Appdata {
 
   Future<void> readSettings(SharedPreferences s) async {
     var settingsFile = File("${App.dataPath}/settings");
+    if (Platform.isAndroid) {
+      await SecretStoreRegistry.instance.delete(TranslationConfig.storageKey);
+    }
+    if (await File('${App.dataPath}/page_translation.db').exists()) {
+      await PageTranslation.instance.clearResults();
+    }
     final backupFile = File("${settingsFile.path}.bak");
     final primary = await _readSettingsFile(settingsFile);
     final backup = primary == null ? await _readSettingsFile(backupFile) : null;

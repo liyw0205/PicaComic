@@ -63,6 +63,10 @@ android {
         jniLibs {
             // Android extracts compressed libraries at install time.
             useLegacyPackaging = true
+            excludes += ['**/libonnxruntime4j_jni.so',
+                         'lib/armeabi-v7a/libonnxruntime.so',
+                         'lib/x86/libonnxruntime.so',
+                         'lib/x86_64/libonnxruntime.so']
         }
     }
 
@@ -123,6 +127,7 @@ flutter {
 dependencies {
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
     implementation 'com.google.android.gms:play-services-base:18.3.0'
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.23.0'
 }
 
 def patchFlutterKernelSdkHash = { File kernelFile ->

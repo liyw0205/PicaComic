@@ -1,0 +1,166 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import '../app.dart';
+import '../cache_manager.dart';
+import 'ocr_engine.dart';
+import 'ocr_types.dart';
+import 'page_renderer.dart';
+import 'translation_models.dart';
+import 'translation_provider.dart';
+
+typedef PageIdentity = ({
+  String source,
+  String book,
+  String chapter,
+  int index
+});
+typedef ReadPageText = Future<List<TextBlock>> Function(RgbaImage image);
+typedef TranslateLines = Future<List<String>> Function(List<String> lines);
+
+class PageTranslation {
+  PageTranslation(String dbPath, this.readText) : _db = sqlite3.open(dbPath) {
+    _db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, '
+        'digest TEXT NOT NULL, blocks TEXT NOT NULL)');
+  }
+  static final instance =
+      PageTranslation('${App.dataPath}/page_translation.db', (image) async {
+    final models = TranslationModels.instance;
+    await models.ensureInstalled();
+    return recognizePage(image, models.paths);
+  });
+  final Database _db;
+  final ReadPageText readText;
+  final _running = <String, Future<Uint8List?>>{};
+  String _id(PageIdentity p, String lang) =>
+      jsonEncode([p.source, p.book, p.chapter, p.index, lang]);
+  String _renderKey(String id, String digest) =>
+      'translation-v1-${sha256.convert(utf8.encode(id))}-$digest';
+
+  Future<Uint8List?> translate(PageIdentity page, String language,
+      Future<Uint8List> Function() original, TranslateLines request,
+      {bool replace = false}) {
+    final id = _id(page, language);
+    return _running[id] ??=
+        _translate(id, page, original, request, replace).whenComplete(() {
+      _running.remove(id);
+    });
+  }
+
+  Future<Uint8List?> _rendered(String id, String digest) async {
+    final path = await CacheManager().findCache(_renderKey(id, digest));
+    if (path == null) return null;
+    try {
+      return await File(path).readAsBytes();
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  Future<Uint8List?> _translate(
+      String id,
+      PageIdentity page,
+      Future<Uint8List> Function() original,
+      TranslateLines request,
+      bool replace) async {
+    final row =
+        _db.select('SELECT * FROM results WHERE id=?', [id]).firstOrNull;
+    Uint8List bytes;
+    try {
+      bytes = await original();
+    } catch (_) {
+      if (!replace && row != null) {
+        if (row['blocks'] == '[]') return null;
+        final saved = await _rendered(id, row['digest'] as String);
+        if (saved != null) return saved;
+      }
+      rethrow;
+    }
+    final digest = await Isolate.run(() => sha256.convert(bytes).toString());
+    final hit = !replace && row != null && row['digest'] == digest;
+    if (hit) {
+      if (row['blocks'] == '[]') return null;
+      final saved = await _rendered(id, digest);
+      if (saved != null) return saved;
+    }
+    final decoded = await decodePage(bytes);
+    try {
+      final blocks = hit
+          ? _unpack(row['blocks'] as String)
+          : await _translateBlocks(page, digest, decoded.rgba, request);
+      if (!hit) {
+        _put(id, digest, blocks);
+        // A manual retranslation can render differently for the same original.
+        await CacheManager().delete(_renderKey(id, digest));
+      }
+      if (blocks.isEmpty) return null;
+      final image = await renderTranslatedPage(decoded.image, blocks);
+      await CacheManager().writeCache(_renderKey(id, digest), image);
+      return image;
+    } finally {
+      decoded.dispose();
+    }
+  }
+
+  Future<List<TranslatedBlock>> _translateBlocks(PageIdentity page,
+      String digest, RgbaImage rgba, TranslateLines request) async {
+    final key = _id(page, '@ocr:v1');
+    final cached = _db.select(
+        'SELECT blocks FROM results WHERE id=? AND digest=?',
+        [key, digest]).firstOrNull;
+    final List<TranslatedBlock> original;
+    if (cached != null) {
+      original = _unpack(cached['blocks'] as String);
+    } else {
+      original = [
+        for (final b in await readText(rgba))
+          TranslatedBlock(
+              rect: b.rect,
+              lineRects: b.lines.map((l) => l.rect).toList(),
+              original: b.text,
+              translation: '',
+              vertical: b.vertical,
+              background: b.background,
+              foreground: b.foreground)
+      ];
+      _put(key, digest, original);
+    }
+    if (original.isEmpty) return [];
+    final texts = await request(original.map((b) => b.original).toList());
+    if (texts.length != original.length) {
+      throw const TranslationError('译文条数不匹配');
+    }
+    return [
+      for (var i = 0; i < texts.length; i++)
+        if (texts[i] != original[i].original)
+          TranslatedBlock.fromJson(
+              {...original[i].toJson(), 'translation': texts[i]})
+    ];
+  }
+
+  List<TranslatedBlock> _unpack(String json) => [
+        for (final b in jsonDecode(json) as List)
+          TranslatedBlock.fromJson(b as Map)
+      ];
+  void _put(String id, String digest, List<TranslatedBlock> blocks) =>
+      _db.execute('INSERT OR REPLACE INTO results VALUES (?, ?, ?)',
+          [id, digest, jsonEncode(blocks.map((b) => b.toJson()).toList())]);
+  void close() => _db.dispose();
+
+  Future<void> clearResults() async {
+    for (final pending in _running.values.toList()) {
+      try {
+        await pending;
+      } catch (_) {
+        // Failed translations have no result to preserve.
+      }
+    }
+    _db.execute('DELETE FROM results');
+    await CacheManager().deleteKeyword('translation-v1-');
+  }
+}

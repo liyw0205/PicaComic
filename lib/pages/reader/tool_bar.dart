@@ -380,7 +380,8 @@ extension ToolBar on ComicReadingPage {
                             ),
                           ),
                         ),
-                        //const Spacer(),
+                        if (Abi.current() == Abi.androidArm64)
+                          _translationMenu(context, logic),
                         Padding(
                           padding: const EdgeInsets.fromLTRB(10, 0, 10, 0),
                           child: Tooltip(
@@ -411,6 +412,102 @@ extension ToolBar on ComicReadingPage {
         ),
       ),
     );
+  }
+
+  Widget _translationMenu(BuildContext context, ComicReadingPageLogic logic) {
+    final index = logic.index - 1;
+    final showing =
+        logic.translatedImage != null && logic.translatedIndex == index;
+    final busy = logic.translatingGeneration == logic.loadGeneration;
+    return PopupMenuButton<String>(
+      tooltip: '图片翻译'.tl,
+      icon: busy
+          ? const SizedBox.square(
+              dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
+          : const Icon(Icons.translate),
+      onSelected: (action) =>
+          unawaited(_handleTranslation(context, logic, index, action)),
+      itemBuilder: (_) => [
+        PopupMenuItem(
+            value: showing ? 'original' : 'translate',
+            enabled: !busy && index >= 0 && index < logic.urls.length,
+            child: Text(showing ? '显示原图'.tl : '翻译当前页'.tl)),
+        PopupMenuItem(
+            value: 'replace',
+            enabled: !busy && index >= 0 && index < logic.urls.length,
+            child: Text('重新翻译当前页'.tl)),
+        PopupMenuItem(
+            value: 'settings', enabled: !busy, child: Text('图片翻译设置'.tl)),
+      ],
+    );
+  }
+
+  Future<void> _handleTranslation(BuildContext context,
+      ComicReadingPageLogic logic, int index, String action) async {
+    if (!_isCurrentReader(logic)) return;
+    if (action == 'original') {
+      logic.translatedImage = null;
+      logic.translatedIndex = null;
+      logic.update();
+      return;
+    }
+    final generation = logic.loadGeneration;
+    bool current() =>
+        _isCurrentReader(logic) && logic.loadGeneration == generation;
+    if (logic.translatingGeneration == generation) return;
+    final order = logic.order;
+    final urls = logic.urls;
+    logic.translatingGeneration = generation;
+    logic.update(['ToolBar']);
+    try {
+      var config = await TranslationConfig.load();
+      if (config == null || action == 'settings') {
+        if (!current() || !context.mounted) return;
+        config = await showDialog<TranslationConfig>(
+            context: context,
+            builder: (_) => TranslationSettingsDialog(config));
+        if (config == null) return;
+        await config.save();
+        if (action == 'settings') return;
+      }
+      if (!current() || index < 0 || index >= urls.length) return;
+      final id = (
+        source: readingData.sourceKey,
+        book: readingData.id,
+        chapter: (order > 0
+                ? readingData.eps?.keys.elementAtOrNull(order - 1)
+                : null) ??
+            order.toString(),
+        index: index
+      );
+      final result =
+          await PageTranslation.instance.translate(id, config.target, () async {
+        await for (final data
+            in readingData.loadImage(order, index, urls[index])) {
+          if (data.finished) {
+            return data.data ?? await data.getFile().readAsBytes();
+          }
+        }
+        throw const TranslationError('原图加载失败');
+      }, config.translate, replace: action == 'replace');
+      if (!current()) return;
+      logic.translatedIndex = index;
+      logic.translatedImage = result == null ? null : MemoryImage(result);
+      logic.update();
+      if (result == null) showToast(message: '本页没有需要替换的文字'.tl);
+    } catch (e) {
+      if (current()) {
+        showToast(
+            message: e is TranslationError
+                ? e.message.tl
+                : '图片翻译失败，请检查模型下载和服务设置'.tl);
+      }
+    } finally {
+      if (current()) {
+        logic.translatingGeneration = null;
+        logic.update(['ToolBar']);
+      }
+    }
   }
 
   ///显示当前的章节和页面位置

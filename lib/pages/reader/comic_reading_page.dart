@@ -1,6 +1,7 @@
 library pica_reader;
 
 import 'dart:async';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -45,6 +46,9 @@ import 'package:pica_comic/tools/translations.dart';
 
 import '../jm/jm_comments_page.dart';
 import 'reader_image_controller.dart';
+import 'translation_settings_dialog.dart';
+import '../../foundation/page_translation/translation_provider.dart';
+import '../../foundation/page_translation/page_translation.dart';
 
 part 'eps_view.dart';
 

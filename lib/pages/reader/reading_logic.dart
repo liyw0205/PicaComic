@@ -58,6 +58,9 @@ class ComicReadingPageLogic extends StateController {
   bool get isCtrlPressed => HardwareKeyboard.instance.isControlPressed;
 
   final readerImages = ReaderImageController();
+  MemoryImage? translatedImage;
+  int? translatedIndex;
+  int? translatingGeneration;
 
   List<bool> get requestedLoadingItems => readerImages.requested;
 
@@ -72,6 +75,8 @@ class ComicReadingPageLogic extends StateController {
   bool get savingImageFavorite => _imageFavoriteGeneration == loadGeneration;
 
   void resetPreloadState() {
+    translatedImage = null;
+    translatedIndex = null;
     readerImages.reset();
     _loadGeneration++;
     loadInFlight = false;
