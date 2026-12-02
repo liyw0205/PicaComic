@@ -1,6 +1,6 @@
 # 按阅读进度隐藏
 
-状态：3c-2 `v4.3.112+4415` 已通过本地验收并推送 tag，[工作流](https://github.com/liyw0205/PicaComic/actions/runs/46980673200)运行中，待完整 CI 和发行核验。接续图片收藏分组，完整顺序见[功能整合方案](fork-integration.md)。
+状态：3c-2 `v4.3.112+4415` 已完成本地验收，[工作流](https://github.com/liyw0205/PicaComic/actions/runs/46980673200)构建发布及发行产物核验通过。接续图片收藏分组，完整顺序见[功能整合方案](fork-integration.md)。
 
 ## 合并方式
 
@@ -33,4 +33,10 @@ CCBKV 的固定实现将缺少总页数的正页码视为 100%，并四舍五入
 
 相关历史、浏览、分类备份/恢复、同步、来源首页、网络收藏和分页组合 197 项通过，与定向用例存在重复，不累加。实际分类恢复验证未选设置不变、选中后设置及历史恢复、后续失败回滚，以及通知只包含最终状态。静态基线 0 errors/0 warnings；专项分析无新增问题，格式、async-boundary、JSON 和 diff 检查通过。
 
-本批没有新增依赖、原生库、权限或来源请求。APK 增量及全量 CI 结果以发行产物核验为准；未运行设备/ADB 检测。
+本批没有新增依赖、原生库、权限或来源请求；未运行设备/ADB 检测。
+
+## 发行核验
+
+`v4.3.112+4415` 的 tag 指向 `b3ded54c79f2717466488c01efa056276eb0365f`，构建及发布成功。CI 全量 1467 项通过、1 项真实模型 widget 跳过，native curl 7 项通过，静态基线 0 errors/0 warnings。
+
+四种 APK、metadata、SHA256SUMS、GitHub 资产摘要、各包一致的签名、版本/提交及 tag 间中文更新日志核验通过。arm64 包 27,926,968 字节（约 26.63 MiB），比 `v4.3.111` 增加 11,776 字节；完整下载的 SHA-256 为 `28e031e031648d0f1ff016c18d92b7f4a5edf485ea866e7bf1e86899c854b889`，ZIP CRC 校验通过，ONNX 运行库摘要未变。日志保存在 `build/read-progress-filter-ci-4.3.112.log` 和 `build/verify-release-4.3.112.log`。
