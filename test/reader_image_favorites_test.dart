@@ -366,6 +366,9 @@ void main() {
     final favorite = ImageFavoriteManager.getAll().single;
     expect(favorite.ep, 2);
     expect(favorite.otherInfo['eps'], data.eps);
+    expect(favorite.identity!.sourceKey, 'htmanga');
+    expect(favorite.identity!.comicId, 'series');
+    expect(favorite.collectedAt, isNotNull);
     await tester.pump(const Duration(seconds: 3));
   });
 

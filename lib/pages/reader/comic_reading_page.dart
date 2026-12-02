@@ -694,7 +694,10 @@ class ComicReadingPage extends StatelessWidget {
     }
 
     // Keep the selected image's position through file I/O and reader movement.
-    final otherInfo = <String, dynamic>{};
+    final otherInfo = <String, dynamic>{
+      'sourceKey': readingData.sourceKey,
+      'comicId': readingData.id,
+    };
     if (readingData is EhReadingData) {
       otherInfo['gallery'] = (readingData as EhReadingData).gallery.toJson();
     } else if (readingData is HitomiReadingData) {

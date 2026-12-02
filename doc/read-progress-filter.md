@@ -1,6 +1,6 @@
 # 按阅读进度隐藏
 
-状态：3c-2 候选 `v4.3.112+4415` 本地验收通过，待 tag CI 和发行核验。接续图片收藏分组，完整顺序见[功能整合方案](fork-integration.md)。
+状态：3c-2 `v4.3.112+4415` 已通过本地验收并推送 tag，[工作流](https://github.com/liyw0205/PicaComic/actions/runs/46980673200)运行中，待完整 CI 和发行核验。接续图片收藏分组，完整顺序见[功能整合方案](fork-integration.md)。
 
 ## 合并方式
 

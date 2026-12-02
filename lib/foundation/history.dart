@@ -9,6 +9,9 @@ import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'image_favorite_metadata.dart';
+
+export 'image_favorite_metadata.dart';
 
 part "image_favorites.dart";
 

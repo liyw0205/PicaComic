@@ -20,6 +20,26 @@ class ImageFavorite {
       this.id, this.imagePath, this.title, this.ep, this.page, this.otherInfo);
 
   String get key => '$id\u0000$ep\u0000$page';
+
+  DateTime? get collectedAt => imageFavoriteTime(otherInfo);
+
+  ImageFavoriteIdentity? get identity => ImageFavoriteIdentity.resolve(
+        id,
+        otherInfo,
+        [
+          'picacg',
+          'ehentai',
+          'jm',
+          'hitomi',
+          'htmanga',
+          'htManga',
+          'nhentai',
+          ...ComicSource.sources.map((source) => source.key),
+        ],
+      );
+
+  String get groupKey =>
+      identity?.key ?? ImageFavoriteIdentity.unknownKey(id, ep, page);
 }
 
 /// A bounded image-favorite query and its keyset continuation cursor.
@@ -175,6 +195,9 @@ class ImageFavoriteManager {
   }
 
   static Future<void> _add(ImageFavorite favorite) async {
+    final other = Map<String, dynamic>.from(favorite.otherInfo);
+    other.putIfAbsent(
+        'favoriteTime', () => DateTime.now().toUtc().toIso8601String());
     _db.execute("""
       insert into image_favorites(id, title, cover, ep, page, other)
       values(?, ?, ?, ?, ?, ?);
@@ -184,7 +207,7 @@ class ImageFavoriteManager {
       favorite.imagePath,
       favorite.ep,
       favorite.page,
-      jsonEncode(favorite.otherInfo)
+      jsonEncode(other)
     ]);
     DataMaintenance.recordSyncRequest();
     if (!DataMaintenance.syncSuppressed) await Webdav.uploadData();
