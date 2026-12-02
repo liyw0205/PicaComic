@@ -506,6 +506,12 @@ void main() {
     expect(manager.search(' common   RARE ').single.comic.target, 'wanted');
     expect(manager.search('common', limit: 7).length, 7);
     expect(manager.search('%'), isEmpty);
+    expect(manager.search('common', folder: first).length, 200);
+    expect(
+        manager.search('common', folder: second).single.comic.target, 'wanted');
+    for (final name in ['missing', 'folder_sync', 'folder_order', 'bad"name']) {
+      expect(manager.search('common', folder: name), isEmpty);
+    }
     manager.close();
   });
 

@@ -9,10 +9,13 @@ import 'package:pica_comic/components/components.dart';
 import '../../foundation/app.dart';
 import '../../foundation/local_favorites.dart';
 import 'local_favorites.dart';
+import 'random_favorite.dart';
 
 class LocalSearchPage extends StatefulWidget {
   /// Search page for local favorites
-  const LocalSearchPage({super.key});
+  const LocalSearchPage({super.key, this.folder});
+
+  final String? folder;
 
   @override
   State<LocalSearchPage> createState() => _LocalSearchPageState();
@@ -22,6 +25,7 @@ class _LocalSearchPageState extends StateWithController<LocalSearchPage> {
   var comics = <FavoriteItemWithFolderInfo>[];
 
   String keyword = "";
+  late String? folder = widget.folder;
 
   final controller = TextEditingController();
 
@@ -31,7 +35,7 @@ class _LocalSearchPageState extends StateWithController<LocalSearchPage> {
     if (keyword.isEmpty) {
       comics = [];
     } else {
-      comics = LocalFavoritesManager().search(keyword);
+      comics = LocalFavoritesManager().search(keyword, folder: folder);
     }
   }
 
@@ -121,6 +125,41 @@ class _LocalSearchPageState extends StateWithController<LocalSearchPage> {
                   ),
               ],
             ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(children: [
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: PopupMenuButton<String>(
+                    tooltip: '搜索范围'.tl,
+                    initialValue: folder ?? '',
+                    onSelected: (value) => setState(() {
+                      folder = value.isEmpty ? null : value;
+                    }),
+                    itemBuilder: (_) => [
+                      PopupMenuItem(value: '', child: Text('全部收藏夹'.tl)),
+                      for (final name in LocalFavoritesManager().folderNames)
+                        PopupMenuItem(value: name, child: Text(name)),
+                    ],
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(folder ?? '全部收藏夹'.tl,
+                          maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '从搜索结果随机打开'.tl,
+                icon: const Icon(Icons.shuffle),
+                onPressed: comics.isEmpty
+                    ? null
+                    : () => openRandomFavorite(context,
+                        localFavoritePicks(comics.map((e) => e.comic))),
+              ),
+            ]),
           ),
           Expanded(
             child: GridView.builder(

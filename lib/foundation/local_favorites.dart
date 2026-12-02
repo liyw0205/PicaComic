@@ -90,16 +90,18 @@ final class FavoriteType {
     return ComicType.other;
   }
 
-  ComicSource get comicSource {
+  ComicSource? get comicSourceOrNull {
     final canonicalKey = _canonicalBuiltInKey;
     if (canonicalKey >= 0 && canonicalKey <= 6) {
       var key = comicType.name.toLowerCase();
-      return ComicSource.find(key)!;
+      return ComicSource.find(key);
     }
     return ComicSource.sources
-            .firstWhereOrNull((element) => element.intKey == key) ??
-        (throw "Comic Source Not Found");
+        .firstWhereOrNull((element) => element.intKey == key);
   }
+
+  ComicSource get comicSource =>
+      comicSourceOrNull ?? (throw "Comic Source Not Found");
 
   String get name {
     if (comicType != ComicType.other) {
@@ -1446,7 +1448,8 @@ class LocalFavoritesManager {
     }
   }
 
-  List<FavoriteItemWithFolderInfo> search(String keyword, {int limit = 200}) {
+  List<FavoriteItemWithFolderInfo> search(String keyword,
+      {String? folder, int limit = 200}) {
     if (limit <= 0) return [];
     final keywords = keyword
         .toLowerCase()
@@ -1462,6 +1465,7 @@ class LocalFavoritesManager {
     ];
     final comics = <FavoriteItemWithFolderInfo>[];
     for (var table in folderNames) {
+      if (folder != null && table != folder) continue;
       var res = _db.select("""
         SELECT * FROM ${_identifier(table)}
         ${condition.isEmpty ? '' : 'WHERE $condition'}

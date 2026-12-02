@@ -92,12 +92,12 @@ void main() {
 
   tearDownAll(() => directory.delete(recursive: true));
 
-  Future<void> openSearch(WidgetTester tester) async {
+  Future<void> openSearch(WidgetTester tester, {String? folder}) async {
     await tester.pumpWidget(MaterialApp(
       navigatorKey: App.navigatorKey,
       theme: ThemeData(splashFactory: NoSplash.splashFactory),
       builder: (_, child) => OverlayWidget(child!),
-      home: const Scaffold(body: LocalSearchPage()),
+      home: Scaffold(body: LocalSearchPage(folder: folder)),
     ));
     addTearDown(() async {
       hideAllMessages();
@@ -115,6 +115,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('从当前的搜索结果创建新的收藏夹'), findsOneWidget);
   }
+
+  testWidgets('folder entry searches this folder then switches to all',
+      (tester) async {
+    await openSearch(tester, folder: 'Source');
+    final grid = find.byType(GridView);
+    expect(
+        tester.widget<GridView>(grid).childrenDelegate.estimatedChildCount, 2);
+    await tester.tap(find.byTooltip('搜索范围'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全部收藏夹'));
+    await tester.pumpAndSettle();
+    expect(
+        tester.widget<GridView>(grid).childrenDelegate.estimatedChildCount, 4);
+  });
 
   Future<void> submit(WidgetTester tester) async {
     final callback = tester

@@ -17,6 +17,7 @@ import "../../tools/io_tools.dart";
 import "local_favorites.dart";
 import "local_search_page.dart";
 import "network_favorite_page.dart";
+import "random_favorite.dart";
 
 class FavoritesPageController extends StateController {
   String? current;
@@ -176,6 +177,7 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
 
   Widget buildTopBar(BuildContext context) {
     final iconColor = Theme.of(context).colorScheme.primary;
+    final folder = controller.current;
 
     if (controller.isSelectingComics) {
       return Material(
@@ -277,11 +279,33 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
             const SizedBox(
               width: 8,
             ),
-            Text(
+            Expanded(
+                child: Text(
               controller.current != null ? controller.current!.tl : "未选择".tl,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 16),
-            ).paddingBottom(3),
-            const Spacer(),
+            ).paddingBottom(3)),
+            if (!controller.selectingFolder &&
+                controller.isNetwork == false &&
+                folder != null) ...[
+              IconButton(
+                tooltip: '搜索当前收藏夹'.tl,
+                icon: const Icon(Icons.search),
+                onPressed: () =>
+                    App.to(context, () => LocalSearchPage(folder: folder)),
+              ),
+              IconButton(
+                tooltip: '从当前收藏夹随机打开'.tl,
+                icon: const Icon(Icons.shuffle),
+                onPressed: LocalFavoritesManager().count(folder) == 0
+                    ? null
+                    : () => openRandomFavorite(
+                        context,
+                        localFavoritePicks(
+                            LocalFavoritesManager().getAllComics(folder))),
+              ),
+            ],
             if (controller.selectingFolder)
               const Icon(Icons.keyboard_arrow_up)
             else
