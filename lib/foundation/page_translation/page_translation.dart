@@ -87,6 +87,7 @@ class PageTranslation extends ChangeNotifier {
   final _running = <String, _TranslationPageRun>{};
   final _cacheReads = <String, _TranslationPageRun>{};
   static final _sendZoneKey = Object();
+
   /// Deferred callers invoke this only after validating the provider snapshot.
   static void markSending() {
     TranslationScope.current?.check();
