@@ -21,6 +21,16 @@ class _ReadingSettingsState extends State<ReadingSettings> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        ListTile(
+          leading: const Icon(Icons.translate),
+          title: Text('图片翻译设置'.tl),
+          onTap: () => configureTranslation(context),
+        ),
+        ListTile(
+          leading: const Icon(Icons.library_books_outlined),
+          title: Text('翻译库'.tl),
+          onTap: () => App.to(context, () => const TranslationLibraryPage()),
+        ),
         if (ReaderTranslationTasks.available)
           ListTile(
               leading: const Icon(Icons.translate),

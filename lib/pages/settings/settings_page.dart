@@ -50,6 +50,7 @@ import '../../network/nhentai_network/tag_settings.dart';
 import '../../network/res.dart';
 import '../../network/update.dart';
 import '../update_dialog.dart';
+import 'translation_library_page.dart';
 import '../../network/webdav.dart';
 import '../../tools/background_service.dart';
 import '../../tools/debug.dart';

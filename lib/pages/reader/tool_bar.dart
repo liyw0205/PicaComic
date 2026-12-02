@@ -515,6 +515,7 @@ extension ToolBar on ComicReadingPage {
           config.target,
           () => readingData.translationBytes(order, index, urls[index]),
           config.translate,
+          bookTitle: readingData.title,
           replace: action == 'replace');
       if (!current()) return;
       logic.translatedIndex = index;

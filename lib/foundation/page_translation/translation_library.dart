@@ -1,0 +1,117 @@
+part of 'page_translation.dart';
+
+class TranslationEntry {
+  TranslationEntry._(Row row)
+      : id = row['id'],
+        digest = row['digest'],
+        rawBlocks = row['blocks'],
+        title = row['title'] ?? '' {
+    final key = jsonDecode(id) as List;
+    page = (source: key[0], book: key[1], chapter: key[2], index: key[3]);
+    language = key[4];
+    blocks = [
+      for (final item in jsonDecode(rawBlocks) as List)
+        TranslatedBlock.fromJson(item as Map)
+    ];
+  }
+
+  final String id, digest, rawBlocks, title;
+  late final PageIdentity page;
+  late final String language;
+  late final List<TranslatedBlock> blocks;
+}
+
+extension TranslationLibrary on PageTranslation {
+  // OCR rows share the cache table but are not completed translations.
+  static const _visible = """CASE WHEN json_valid(r.id) THEN
+      json_array_length(r.id)=5 AND json_extract(r.id, '\$[4]') NOT LIKE '@ocr:%'
+      ELSE 0 END""";
+
+  List<String> get librarySources => _db
+      .select(
+          "SELECT DISTINCT json_extract(r.id, '\$[0]') AS value FROM results r "
+          "WHERE $_visible ORDER BY value")
+      .map((r) => r['value'] as String)
+      .toList();
+
+  List<String> get libraryLanguages => _db
+      .select(
+          "SELECT DISTINCT json_extract(r.id, '\$[4]') AS value FROM results r "
+          "WHERE $_visible ORDER BY value")
+      .map((r) => r['value'] as String)
+      .toList();
+
+  List<TranslationEntry> libraryEntries(
+      {String search = '',
+      String? source,
+      String? language,
+      int limit = 40,
+      int offset = 0}) {
+    return _db
+        .select("""
+      SELECT r.*, b.title FROM results r LEFT JOIN books b
+      ON b.source=json_extract(r.id, '\$[0]') AND b.book=json_extract(r.id, '\$[1]')
+      WHERE $_visible
+      AND (? IS NULL OR json_extract(r.id, '\$[0]')=?)
+      AND (? IS NULL OR json_extract(r.id, '\$[4]')=?)
+      AND instr(lower(coalesce(b.title, '') || ' ' ||
+          json_extract(r.id, '\$[1]') || ' ' || r.blocks), lower(?))>0
+      ORDER BY r.rowid DESC LIMIT ? OFFSET ?
+      """, [source, source, language, language, search.trim(), limit, offset])
+        .map(TranslationEntry._)
+        .toList();
+  }
+
+  Future<void> _waitFor(String id) async {
+    final pending = _running[id];
+    if (pending == null) return;
+    try {
+      await pending;
+    } catch (_) {
+      // Failed requests leave any previous saved translation available.
+    }
+  }
+
+  Future<void> editEntry(
+      TranslationEntry entry, List<String> translations) async {
+    if (translations.length != entry.blocks.length ||
+        translations
+            .any((text) => text.trim().isEmpty || text.length > 10000)) {
+      throw const TranslationError('请为每段原文填写译文，每段不超过 10000 字');
+    }
+    await _waitFor(entry.id);
+    final current = _db.select('SELECT digest, blocks FROM results WHERE id=?',
+        [entry.id]).firstOrNull;
+    if (current == null ||
+        current['digest'] != entry.digest ||
+        current['blocks'] != entry.rawBlocks) {
+      throw const TranslationError('译文已经更新，请重新打开后编辑');
+    }
+    final updated = [
+      for (var i = 0; i < translations.length; i++)
+        {...entry.blocks[i].toJson(), 'translation': translations[i].trim()}
+    ];
+    _db.execute('UPDATE results SET blocks=? WHERE id=?',
+        [jsonEncode(updated), entry.id]);
+    await CacheManager().delete(_renderKey(entry.id, entry.digest));
+    _changed();
+  }
+
+  Future<void> deleteEntries(Set<String> ids) async {
+    final cached = <(String, String)>[];
+    for (final id in ids) {
+      final key = jsonDecode(id) as List;
+      if (key.length != 5 || key[4].toString().startsWith('@ocr:')) continue;
+      await _waitFor(id);
+      final row =
+          _db.select('SELECT digest FROM results WHERE id=?', [id]).firstOrNull;
+      if (row == null) continue;
+      cached.add((id, row['digest'] as String));
+      _db.execute('DELETE FROM results WHERE id=?', [id]);
+    }
+    for (final (id, digest) in cached) {
+      await CacheManager().delete(_renderKey(id, digest));
+    }
+    _changed();
+  }
+}

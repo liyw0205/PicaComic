@@ -100,7 +100,7 @@ class ReaderTranslationTasks {
           () => book.translationBytes(order, index, urls[index]), (lines) {
         beforeSend();
         return config.forTarget(c['target']).translate(lines);
-      }, onJoin: beforeSend);
+      }, onJoin: beforeSend, bookTitle: book.title);
     };
   }
 
@@ -114,7 +114,7 @@ class ReaderTranslationTasks {
       config.target,
       config.base,
       config.model,
-      config.service.name
+      if (config.service != TranslationService.openai) config.service.name
     ]);
     queue.enqueue(
         id,

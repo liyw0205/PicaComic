@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../app.dart';
@@ -14,6 +15,8 @@ import 'page_renderer.dart';
 import 'translation_models.dart';
 import 'translation_provider.dart';
 
+part 'translation_library.dart';
+
 typedef PageIdentity = ({
   String source,
   String book,
@@ -23,10 +26,12 @@ typedef PageIdentity = ({
 typedef ReadPageText = Future<List<TextBlock>> Function(RgbaImage image);
 typedef TranslateLines = Future<List<String>> Function(List<String> lines);
 
-class PageTranslation {
+class PageTranslation extends ChangeNotifier {
   PageTranslation(String dbPath, this.readText) : _db = sqlite3.open(dbPath) {
     _db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, '
         'digest TEXT NOT NULL, blocks TEXT NOT NULL)');
+    _db.execute('CREATE TABLE IF NOT EXISTS books (source TEXT NOT NULL, '
+        'book TEXT NOT NULL, title TEXT NOT NULL, PRIMARY KEY(source, book))');
   }
   static final instance =
       PageTranslation('${App.dataPath}/page_translation.db', (image) async {
@@ -36,6 +41,7 @@ class PageTranslation {
   });
   final Database _db;
   final ReadPageText readText;
+  void _changed() => notifyListeners();
   final _running = <String, Future<Uint8List?>>{};
   String _id(PageIdentity p, String lang) =>
       jsonEncode([p.source, p.book, p.chapter, p.index, lang]);
@@ -44,7 +50,11 @@ class PageTranslation {
 
   Future<Uint8List?> translate(PageIdentity page, String language,
       Future<Uint8List> Function() original, TranslateLines request,
-      {bool replace = false, void Function()? onJoin}) {
+      {bool replace = false, void Function()? onJoin, String? bookTitle}) {
+    if (bookTitle != null) {
+      _db.execute('INSERT OR REPLACE INTO books VALUES (?, ?, ?)',
+          [page.source, page.book, bookTitle]);
+    }
     final id = _id(page, language);
     if (_running.containsKey(id)) onJoin?.call();
     return _running[id] ??=
@@ -177,10 +187,16 @@ class PageTranslation {
         for (final b in jsonDecode(json) as List)
           TranslatedBlock.fromJson(b as Map)
       ];
-  void _put(String id, String digest, List<TranslatedBlock> blocks) =>
-      _db.execute('INSERT OR REPLACE INTO results VALUES (?, ?, ?)',
-          [id, digest, jsonEncode(blocks.map((b) => b.toJson()).toList())]);
-  void close() => _db.dispose();
+  void _put(String id, String digest, List<TranslatedBlock> blocks) {
+    _db.execute('INSERT OR REPLACE INTO results VALUES (?, ?, ?)',
+        [id, digest, jsonEncode(blocks.map((b) => b.toJson()).toList())]);
+    notifyListeners();
+  }
+
+  void close() {
+    _db.dispose();
+    dispose();
+  }
 
   Future<void> clearResults() async {
     for (final pending in _running.values.toList()) {
@@ -191,6 +207,8 @@ class PageTranslation {
       }
     }
     _db.execute('DELETE FROM results');
+    _db.execute('DELETE FROM books');
     await CacheManager().deleteKeyword('translation-v1-');
+    notifyListeners();
   }
 }
