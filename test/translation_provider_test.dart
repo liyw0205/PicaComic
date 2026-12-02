@@ -97,6 +97,27 @@ void main() {
         isFalse);
   });
 
+  test('malformed saved or imported config never exposes its credentials',
+      () async {
+    for (final encoded in [
+      '{"key":"private-key",',
+      jsonEncode({...config(TranslationService.openai).toJson(), 'model': 1}),
+      jsonEncode(
+          {...config(TranslationService.openai).toJson(), 'service': 'bad'}),
+    ]) {
+      expect(
+          () => TranslationConfig.decode(encoded),
+          throwsA(isA<FormatException>().having(
+              (e) => e.toString(), 'message', isNot(contains('private-key')))));
+      await SecretStoreRegistry.instance
+          .write(TranslationConfig.storageKey, encoded);
+      await expectLater(
+          TranslationConfig.load(),
+          throwsA(isA<FormatException>()
+              .having((e) => e.source, 'source', isNull)));
+    }
+  });
+
   test('OpenAI keeps its request format and parses ordered JSON lines',
       () async {
     adapter.response = {

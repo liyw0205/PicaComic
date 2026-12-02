@@ -102,4 +102,32 @@ void main() {
     expect(attempted, [2, 1]);
     expect(restored.list().single.state, ChapterState.finished);
   });
+
+  test('restore pauses running and queued chapters before new requests',
+      () async {
+    final started = Completer<void>(), release = Completer<void>();
+    final requests = <String>[];
+    final queue = ChapterTasks(
+        getPath(),
+        (task) async => (i, send) async {
+              if (!started.isCompleted) started.complete();
+              await release.future;
+              send();
+              requests.add(task.id);
+            });
+    addTearDown(queue.dispose);
+    queue.enqueue('a', 'a', {}, 2);
+    await started.future;
+    queue.enqueue('b', 'b', {}, 2);
+    final paused = queue.pauseForRestore();
+    release.complete();
+    await paused;
+    expect(requests, isEmpty);
+    expect(queue.list().map((task) => task.state),
+        everyElement(ChapterState.paused));
+    queue.resume('a');
+    await queue.idle;
+    expect(requests, ['a', 'a']);
+    expect(queue.list().first.state, ChapterState.paused);
+  });
 }

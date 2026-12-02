@@ -106,6 +106,16 @@ class ChapterTasks extends ChangeNotifier {
 
   void pause(String id) => _set(id, ChapterState.paused);
   void cancel(String id) => _set(id, ChapterState.cancelled);
+  Future<void> pauseForRestore() async {
+    for (final task in list()) {
+      if (task.state == ChapterState.queued ||
+          task.state == ChapterState.running) {
+        pause(task.id);
+      }
+    }
+    await idle;
+  }
+
   List<int> failedPages(String id) => _db
       .select(
           "SELECT page FROM work WHERE chapter=? AND state IN ('failed','uncertain') ORDER BY page",

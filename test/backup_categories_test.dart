@@ -143,6 +143,7 @@ void main() {
     for (final category in [
       BackupCategory.cookies,
       BackupCategory.sources,
+      BackupCategory.translationCredentials,
       BackupCategory.downloads
     ]) {
       expect(

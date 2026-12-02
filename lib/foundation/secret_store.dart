@@ -62,6 +62,7 @@ class SecretStoreRegistry {
 
 const webdavUsernameSecret = 'webdav.username';
 const webdavPasswordSecret = 'webdav.password';
+const translationConfigSecret = 'reader.translation.provider.v1';
 
 String redactUriCredentials(String value) {
   if (value.isEmpty) return value;

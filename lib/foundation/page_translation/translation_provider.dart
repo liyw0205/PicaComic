@@ -24,7 +24,7 @@ class TranslationConfig {
   final String key;
   final String target;
   final TranslationService service;
-  static const storageKey = 'reader.translation.provider.v1';
+  static const storageKey = translationConfigSecret;
   static const languages = ['简体中文', '繁體中文', 'English', '日本語', '한국어'];
 
   Uri? get endpoint {
@@ -71,7 +71,27 @@ class TranslationConfig {
   static Future<TranslationConfig?> load() async {
     final value = await SecretStoreRegistry.instance.read(storageKey);
     if (value == null) return null;
-    final data = jsonDecode(value) as Map;
+    return decode(value);
+  }
+
+  static TranslationConfig decode(String encoded) {
+    try {
+      return TranslationConfig.fromJson(jsonDecode(encoded));
+    } catch (_) {
+      throw const FormatException('翻译服务配置格式无效');
+    }
+  }
+
+  factory TranslationConfig.fromJson(Object? value) {
+    if (value is! Map ||
+        ['base', 'model', 'key', 'target'].any((key) =>
+            value[key] is! String || (value[key] as String).length > 16384) ||
+        (value['service'] != null &&
+            !TranslationService.values
+                .any((service) => service.name == value['service']))) {
+      throw const FormatException('翻译服务配置格式无效');
+    }
+    final data = value;
     final service = data['service'] == null
         ? TranslationService.openai
         : TranslationService.values.byName(data['service']);
@@ -80,15 +100,16 @@ class TranslationConfig {
         service: service);
   }
 
-  Future<void> save() => SecretStoreRegistry.instance.write(
-      storageKey,
-      jsonEncode({
+  Map<String, String> toJson() => {
         'base': base,
         'model': model,
         'key': key,
         'target': target,
         'service': service.name
-      }));
+      };
+
+  Future<void> save() =>
+      SecretStoreRegistry.instance.write(storageKey, jsonEncode(toJson()));
 
   Future<List<String>> translate(List<String> lines,
       {Dio? client,

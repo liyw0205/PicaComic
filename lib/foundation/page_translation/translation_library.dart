@@ -27,19 +27,23 @@ extension TranslationLibrary on PageTranslation {
       json_array_length(r.id)=5 AND json_extract(r.id, '\$[4]') NOT LIKE '@ocr:%'
       ELSE 0 END""";
 
-  List<String> get librarySources => _db
-      .select(
-          "SELECT DISTINCT json_extract(r.id, '\$[0]') AS value FROM results r "
-          "WHERE $_visible ORDER BY value")
-      .map((r) => r['value'] as String)
-      .toList();
+  List<String> get librarySources => _connection == null
+      ? []
+      : _db
+          .select(
+              "SELECT DISTINCT json_extract(r.id, '\$[0]') AS value FROM results r "
+              "WHERE $_visible ORDER BY value")
+          .map((r) => r['value'] as String)
+          .toList();
 
-  List<String> get libraryLanguages => _db
-      .select(
-          "SELECT DISTINCT json_extract(r.id, '\$[4]') AS value FROM results r "
-          "WHERE $_visible ORDER BY value")
-      .map((r) => r['value'] as String)
-      .toList();
+  List<String> get libraryLanguages => _connection == null
+      ? []
+      : _db
+          .select(
+              "SELECT DISTINCT json_extract(r.id, '\$[4]') AS value FROM results r "
+              "WHERE $_visible ORDER BY value")
+          .map((r) => r['value'] as String)
+          .toList();
 
   List<TranslationEntry> libraryEntries(
       {String search = '',
@@ -47,6 +51,7 @@ extension TranslationLibrary on PageTranslation {
       String? language,
       int limit = 40,
       int offset = 0}) {
+    if (_connection == null) return [];
     return _db
         .select("""
       SELECT r.*, b.title FROM results r LEFT JOIN books b
@@ -74,12 +79,14 @@ extension TranslationLibrary on PageTranslation {
 
   Future<void> editEntry(
       TranslationEntry entry, List<String> translations) async {
+    if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
     if (translations.length != entry.blocks.length ||
         translations
             .any((text) => text.trim().isEmpty || text.length > 10000)) {
       throw const TranslationError('请为每段原文填写译文，每段不超过 10000 字');
     }
     await _waitFor(entry.id);
+    if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
     final current = _db.select('SELECT digest, blocks FROM results WHERE id=?',
         [entry.id]).firstOrNull;
     if (current == null ||
@@ -98,11 +105,13 @@ extension TranslationLibrary on PageTranslation {
   }
 
   Future<void> deleteEntries(Set<String> ids) async {
+    if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
     final cached = <(String, String)>[];
     for (final id in ids) {
       final key = jsonDecode(id) as List;
       if (key.length != 5 || key[4].toString().startsWith('@ocr:')) continue;
       await _waitFor(id);
+      if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
       final row =
           _db.select('SELECT digest FROM results WHERE id=?', [id]).firstOrNull;
       if (row == null) continue;

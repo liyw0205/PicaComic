@@ -10,6 +10,11 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
+import 'package:pica_comic/foundation/page_translation/page_translation.dart';
+import 'package:pica_comic/foundation/page_translation/translation_backup.dart';
+import 'package:pica_comic/foundation/page_translation/translation_provider.dart';
+import 'package:pica_comic/pages/reader/comic_reading_page.dart'
+    show ReaderTranslationTasks;
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
@@ -309,6 +314,17 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
         if (includes(BackupCategory.favorites))
           await LocalFavoritesManager()
               .snapshotTo('${stage.path}/local_favorite.db');
+        if (categories?.contains(BackupCategory.translations) == true) {
+          PageTranslation.instance
+              .snapshotTo('${stage.path}/page_translation.db');
+        }
+        if (categories?.contains(BackupCategory.translationCredentials) ==
+            true) {
+          final config = await TranslationConfig.load();
+          if (config == null || !config.valid) throw StateError('没有可备份的翻译服务配置');
+          await File('${stage.path}/translation-provider.json')
+              .writeAsString(jsonEncode(config.toJson()), flush: true);
+        }
         final reading = includes(BackupCategory.reading);
         final browsing = includes(BackupCategory.browsing);
         final images = includes(BackupCategory.images);
@@ -455,11 +471,14 @@ Future<DataImportResult> importDataResult(String? filePath,
     var reloadCookies = true;
     var reloadSources = true;
     var reloadDownloads = true;
+    var importTranslations = false;
+    var libraryRestoring = false;
     final trustedRestoreRoots = <String>[
       if (DownloadManager().path != null) DownloadManager().path!,
     ];
 
     Future<void> reopenDataFiles() async {
+      if (importTranslations) PageTranslation.instance.reopenForRestore();
       final futures = [
         if (importFavorites) LocalFavoritesManager().init(importLegacy: false),
         if (importHistory) HistoryManager().init(importLegacy: false),
@@ -476,6 +495,7 @@ Future<DataImportResult> importDataResult(String? filePath,
     }
 
     void closeDatabases() {
+      if (importTranslations) PageTranslation.instance.closeForRestore();
       if (importFavorites) LocalFavoritesManager().close();
       if (importHistory) HistoryManager().close();
       if (reloadCookies) SingleInstanceCookieJar.instance?.dispose();
@@ -524,6 +544,30 @@ Future<DataImportResult> importDataResult(String? filePath,
       reloadSources =
           importSettings || includes(BackupCategory.sources) || reloadCookies;
       reloadDownloads = reloadSources || includes(BackupCategory.downloads);
+      importTranslations = includes(BackupCategory.translations) &&
+          File('${extracted.path}/page_translation.db').existsSync();
+      final importTranslationConfig =
+          includes(BackupCategory.translationCredentials) &&
+              File('${extracted.path}/translation-provider.json').existsSync();
+      final translationConfig = importTranslationConfig
+          ? TranslationConfig.decode(
+              await File('${extracted.path}/translation-provider.json')
+                  .readAsString())
+          : null;
+      if (importTranslations || importTranslationConfig) {
+        if (ReaderTranslationTasks.available &&
+            File(ReaderTranslationTasks.path).existsSync()) {
+          await ReaderTranslationTasks.queue.pauseForRestore();
+        }
+      }
+      final mergedTranslationPath = '${work.path}/page_translation.db';
+      if (importTranslations) {
+        libraryRestoring = true;
+        await PageTranslation.instance.beginRestore();
+        PageTranslation.instance.snapshotTo(mergedTranslationPath);
+        mergeTranslationBackup(
+            mergedTranslationPath, '${extracted.path}/page_translation.db');
+      }
       final candidate = Appdata()
         ..settings = List.of(appdata.settings)
         ..firstUse = List.of(appdata.firstUse)
@@ -583,6 +627,8 @@ Future<DataImportResult> importDataResult(String? filePath,
       await File('${work.path}/settings.bak')
           .writeAsString(jsonEncode(appdata.settings), flush: true);
       final replacements = <String, String>{
+        if (importTranslations)
+          '${App.dataPath}/page_translation.db': mergedTranslationPath,
         if (importFavorites) ...{
           '${App.dataPath}/local_favorite.db': mergedFavoritePath,
           '${App.dataPath}/local_favorite.db.deletions':
@@ -644,11 +690,15 @@ Future<DataImportResult> importDataResult(String? filePath,
       stopped = true;
       transaction = await DataRestoreTransaction.prepare(
           App.dataPath, replacements,
-          allowedRoots: trustedRestoreRoots);
+          allowedRoots: trustedRestoreRoots,
+          restoreTranslationConfig: importTranslationConfig);
       closeDatabases();
       transaction.apply();
       // Reopen synchronously before the first await after replacing files.
       await reopenDataFiles();
+      if (importTranslations)
+        await CacheManager().deleteKeyword('translation-v1-');
+      if (translationConfig != null) await translationConfig.save();
       if (importSettings) {
         appdata.settings = candidate.settings;
         appdata.firstUse = candidate.firstUse;
@@ -710,6 +760,7 @@ Future<DataImportResult> importDataResult(String? filePath,
       }
       return DataImportResult.failed;
     } finally {
+      if (libraryRestoring) PageTranslation.instance.finishRestore();
       if (work != null && work.existsSync()) {
         try {
           work.deleteSync(recursive: true);

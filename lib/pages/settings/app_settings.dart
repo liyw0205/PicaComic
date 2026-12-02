@@ -959,6 +959,15 @@ void clearUserData(BuildContext context) {
 
 Future<void> exportDataSetting(BuildContext context) async {
   final available = BackupCategory.values.toSet();
+  if (!File('${App.dataPath}/page_translation.db').existsSync())
+    available.remove(BackupCategory.translations);
+  try {
+    if ((await TranslationConfig.load())?.valid != true)
+      available.remove(BackupCategory.translationCredentials);
+  } catch (_) {
+    available.remove(BackupCategory.translationCredentials);
+  }
+  if (!context.mounted) return;
   if (!File('${App.dataPath}/cookies.db').existsSync())
     available.remove(BackupCategory.cookies);
   if (!Directory('${App.dataPath}/comic_source').existsSync())

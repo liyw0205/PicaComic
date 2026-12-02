@@ -6,6 +6,9 @@ import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/sqlite3.dart';
+import '../foundation/page_translation/translation_backup.dart';
+import '../foundation/page_translation/translation_provider.dart';
+import '../foundation/secret_store.dart';
 
 const backupManifestName = 'backup-manifest.json';
 
@@ -17,11 +20,14 @@ enum BackupCategory {
   images('图片收藏'),
   downloads('下载内容'),
   sources('漫画源配置'),
-  cookies('登录 Cookie');
+  cookies('登录 Cookie'),
+  translations('译文与术语'),
+  translationCredentials('翻译服务配置及 Key');
 
   const BackupCategory(this.title);
   final String title;
-  bool get sensitive => this == sources || this == cookies;
+  bool get sensitive =>
+      this == sources || this == cookies || this == translationCredentials;
 }
 
 Set<BackupCategory> inspectBackupCategories(Directory root, Map payload) {
@@ -32,6 +38,8 @@ Set<BackupCategory> inspectBackupCategories(Directory root, Map payload) {
       BackupCategory.favorites,
     if (payload['history'] is List) BackupCategory.reading,
     if (has('cookies.db')) BackupCategory.cookies,
+    if (has('page_translation.db')) BackupCategory.translations,
+    if (has('translation-provider.json')) BackupCategory.translationCredentials,
   };
   for (final dir in root.listSync().whereType<Directory>()) {
     final name = dir.uri.pathSegments.where((part) => part.isNotEmpty).last;
@@ -99,6 +107,7 @@ const _backupManifestBytes = 64 * 1024 * 1024;
 int? _metadataLimit(String name) => switch (name) {
       'appdata' => _backupSettingsBytes,
       backupManifestName => _backupManifestBytes,
+      'translation-provider.json' => 128 * 1024,
       _ => null,
     };
 
@@ -186,7 +195,9 @@ Future<void> writeBackupManifest(Directory root,
       'size': await entity.length(),
       'sha256': await fileDigest(entity)
     };
-    if (name == 'cookies.db' || name.startsWith('comic_source/')) {
+    if (name == 'cookies.db' ||
+        name == 'translation-provider.json' ||
+        name.startsWith('comic_source/')) {
       sensitive.add(name);
     }
   }
@@ -807,6 +818,15 @@ Future<Map<String, dynamic>> extractDataBackup(String source, Directory root,
     if (favoriteDeletions.existsSync()) {
       checkBackupDatabase(favoriteDeletions.path, 'deleted_items');
     }
+    if (File('${root.path}/page_translation.db').existsSync()) {
+      validateTranslationBackup('${root.path}/page_translation.db');
+    }
+    final translationConfig = File('${root.path}/translation-provider.json');
+    if (translationConfig.existsSync()) {
+      final config =
+          TranslationConfig.decode(await translationConfig.readAsString());
+      if (!config.valid) throw const FormatException('备份中的翻译服务配置无效');
+    }
     if (selective &&
         inspectBackupCategories(root, data).length !=
             (declared as List).toSet().length) {
@@ -1160,7 +1180,8 @@ class DataRestoreTransaction {
 
   static Future<DataRestoreTransaction> prepare(
       String dataPath, Map<String, String> replacements,
-      {Iterable<String> allowedRoots = const []}) async {
+      {Iterable<String> allowedRoots = const [],
+      bool restoreTranslationConfig = false}) async {
     final journal = File('$dataPath/data-restore/journal.json');
     if (journal.existsSync() || File('${journal.path}.previous').existsSync())
       throw StateError('An unfinished restore must be recovered first');
@@ -1199,6 +1220,16 @@ class DataRestoreTransaction {
         },
         trustedAllowedRoots: canonicalAllowedRoots);
     transaction._write();
+    if (restoreTranslationConfig) {
+      transaction.state['translationConfig'] = true;
+      transaction._write();
+      final oldValue =
+          await SecretStoreRegistry.instance.read(translationConfigSecret);
+      await SecretStoreRegistry.instance.write(
+          'data-restore.translation.$id', jsonEncode({'value': oldValue}));
+      transaction.state['translationSnapshotReady'] = true;
+      transaction._write();
+    }
     for (final entry in replacements.entries) {
       final target = _normaliseRestorePath(entry.key);
       final staged = '$target.restore-new-$id';
@@ -1405,6 +1436,30 @@ class DataRestoreTransaction {
                 entry.key as String, List<String>.from(entry.value as List));
         if (!success) throw StateError('Restore preferences failed');
       }
+      if (state['translationSnapshotReady'] == true &&
+          state['translationRestored'] != true) {
+        final snapshot = await SecretStoreRegistry.instance
+            .read("data-restore.translation.${state['id']}");
+        if (snapshot == null)
+          throw StateError('Missing translation credential restore snapshot');
+        final decoded = jsonDecode(snapshot) as Map;
+        final value = decoded['value'];
+        if (value == null) {
+          await SecretStoreRegistry.instance.delete(translationConfigSecret);
+        } else if (value is String) {
+          await SecretStoreRegistry.instance
+              .write(translationConfigSecret, value);
+        } else {
+          throw const FormatException(
+              'Invalid translation credential snapshot');
+        }
+        state['translationRestored'] = true;
+        _write();
+      }
+    }
+    if (state['translationConfig'] == true) {
+      await SecretStoreRegistry.instance
+          .delete("data-restore.translation.${state['id']}");
     }
     for (final entry in (state['entries'] as List).cast<Map>()) {
       _deleteEntity(entry['staged'] as String);
@@ -1453,6 +1508,8 @@ Future<void> recoverPendingDataRestore(String dataPath,
           (persistedAllowedRoots is! List ||
               persistedAllowedRoots.any((e) => e is! String))) ||
       state['preferences'] is! Map ||
+      ['translationConfig', 'translationSnapshotReady', 'translationRestored']
+          .any((key) => state[key] != null && state[key] is! bool) ||
       !const ['prepare', 'replace', 'applied', 'committed']
           .contains(state['phase'])) {
     throw const FormatException(

@@ -133,4 +133,58 @@ void main() {
     await deletion;
     expect(library.libraryEntries(), isEmpty);
   });
+
+  test('restore drains cached rendering and rejects concurrent mutations',
+      () async {
+    final original = await bytes();
+    await library.translate(first, 'English', () async => original, request);
+    final entry = library.libraryEntries().single;
+    final image = Completer<Uint8List>();
+    final pending = library.cachedImage(first, 'English', () => image.future);
+    var restored = false;
+    final restoring = library.beginRestore().then((_) => restored = true);
+    await Future<void>.delayed(Duration.zero);
+    expect(restored, isFalse);
+    await expectLater(library.clearResults(), throwsA(isA<TranslationError>()));
+    await expectLater(library.editEntry(entry, ['blocked']),
+        throwsA(isA<TranslationError>()));
+    await expectLater(
+        library.deleteEntries({entry.id}), throwsA(isA<TranslationError>()));
+    expect(await library.cachedImage(first, 'English', bytes), isNull);
+    image.complete(original);
+    expect(await pending, isNotNull);
+    await restoring;
+    library.closeForRestore();
+    expect(library.libraryEntries(), isEmpty);
+    expect(library.librarySources, isEmpty);
+    library.reopenForRestore();
+    await expectLater(
+        library.deleteEntries({entry.id}), throwsA(isA<TranslationError>()));
+    library.finishRestore();
+    expect(library.libraryEntries().single.rawBlocks, entry.rawBlocks);
+  });
+
+  test('edits and deletions already waiting for a page cannot cross a restore',
+      () async {
+    final original = await bytes();
+    await library.translate(first, 'English', () async => original, request);
+    final entry = library.libraryEntries().single;
+    final sending = Completer<void>(), release = Completer<List<String>>();
+    final pending =
+        library.translate(first, 'English', () async => original, (_) {
+      sending.complete();
+      return release.future;
+    }, replace: true);
+    await sending.future;
+    final edit = expectLater(
+        library.editEntry(entry, ['stale']), throwsA(isA<TranslationError>()));
+    final deletion = expectLater(
+        library.deleteEntries({entry.id}), throwsA(isA<TranslationError>()));
+    final restoring = library.beginRestore();
+    release.complete(['replacement']);
+    await Future.wait([pending, edit, deletion, restoring]);
+    library.finishRestore();
+    expect(library.libraryEntries().single.blocks.single.translation,
+        'replacement');
+  });
 }

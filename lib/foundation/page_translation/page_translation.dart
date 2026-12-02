@@ -28,7 +28,8 @@ typedef ReadPageText = Future<List<TextBlock>> Function(RgbaImage image);
 typedef TranslateLines = Future<List<String>> Function(List<String> lines);
 
 class PageTranslation extends ChangeNotifier {
-  PageTranslation(String dbPath, this.readText) : _db = sqlite3.open(dbPath) {
+  PageTranslation(this._path, this.readText)
+      : _connection = sqlite3.open(_path) {
     _db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, '
         'digest TEXT NOT NULL, blocks TEXT NOT NULL)');
     _db.execute('CREATE TABLE IF NOT EXISTS books (source TEXT NOT NULL, '
@@ -43,10 +44,14 @@ class PageTranslation extends ChangeNotifier {
     await models.ensureInstalled();
     return recognizePage(image, models.paths);
   });
-  final Database _db;
+  final String _path;
+  Database? _connection;
+  Database get _db => _connection ?? (throw const TranslationError('翻译库正在恢复'));
+  bool _restoring = false;
   final ReadPageText readText;
   void _changed() => notifyListeners();
   TranslationGlossary glossary(String source, String book, String language) {
+    if (_connection == null) return TranslationGlossary({});
     final row = _db.select(
         'SELECT terms FROM glossaries WHERE source=? AND book=? AND language=?',
         [source, book, language]).firstOrNull;
@@ -56,6 +61,7 @@ class PageTranslation extends ChangeNotifier {
 
   void saveGlossary(
       String source, String book, String language, TranslationGlossary value) {
+    if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
     if (value.terms.isEmpty) {
       _db.execute(
           'DELETE FROM glossaries WHERE source=? AND book=? AND language=?',
@@ -68,6 +74,7 @@ class PageTranslation extends ChangeNotifier {
   }
 
   final _running = <String, Future<Uint8List?>>{};
+  final _cacheReads = <Future<Uint8List?>>{};
   String _id(PageIdentity p, String lang) =>
       jsonEncode([p.source, p.book, p.chapter, p.index, lang]);
   String _renderKey(String id, String digest) =>
@@ -76,6 +83,7 @@ class PageTranslation extends ChangeNotifier {
   Future<Uint8List?> translate(PageIdentity page, String language,
       Future<Uint8List> Function() original, TranslateLines request,
       {bool replace = false, void Function()? onJoin, String? bookTitle}) {
+    if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
     if (bookTitle != null) {
       _db.execute('INSERT OR REPLACE INTO books VALUES (?, ?, ?)',
           [page.source, page.book, bookTitle]);
@@ -89,6 +97,14 @@ class PageTranslation extends ChangeNotifier {
   }
 
   Future<Uint8List?> cachedImage(PageIdentity page, String language,
+      Future<Uint8List> Function() original) {
+    if (_restoring) return Future.value(null);
+    final pending = _cachedImage(page, language, original);
+    _cacheReads.add(pending);
+    return pending.whenComplete(() => _cacheReads.remove(pending));
+  }
+
+  Future<Uint8List?> _cachedImage(PageIdentity page, String language,
       Future<Uint8List> Function() original) async {
     final id = _id(page, language);
     final row = _db.select(
@@ -219,11 +235,41 @@ class PageTranslation extends ChangeNotifier {
   }
 
   void close() {
-    _db.dispose();
+    _connection?.dispose();
+    _connection = null;
     dispose();
   }
 
+  Future<void> beginRestore() async {
+    _restoring = true;
+    // Drain reads too: they can rebuild a rendered cache after loading an image.
+    for (final pending in [..._running.values, ..._cacheReads]) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+  }
+
+  void closeForRestore() {
+    _connection?.dispose();
+    _connection = null;
+  }
+
+  void finishRestore() {
+    reopenForRestore();
+    _restoring = false;
+    notifyListeners();
+  }
+
+  void reopenForRestore() {
+    _connection ??= sqlite3.open(_path);
+  }
+
+  void snapshotTo(String destination) =>
+      _db.execute('VACUUM INTO ?', [destination]);
+
   Future<void> clearResults({bool clearGlossaries = false}) async {
+    if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
     for (final pending in _running.values.toList()) {
       try {
         await pending;
@@ -231,6 +277,7 @@ class PageTranslation extends ChangeNotifier {
         // Failed translations have no result to preserve.
       }
     }
+    if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
     _db.execute('DELETE FROM results');
     _db.execute('DELETE FROM books');
     if (clearGlossaries) _db.execute('DELETE FROM glossaries');
