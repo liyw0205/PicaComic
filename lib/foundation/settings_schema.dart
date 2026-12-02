@@ -1,5 +1,6 @@
 import 'page_translation/translation_style.dart';
 import 'reader_settings_data.dart';
+import 'image_enhancement_settings.dart';
 
 class SettingsSchema {
   static const version = 1;
@@ -121,6 +122,11 @@ class SettingsSchema {
       ReaderSettingsData.decode(result[ReaderSettingsData.index]);
     } on FormatException {
       check(ReaderSettingsData.index, false);
+    }
+    try {
+      ImageEnhancementSettings.decode(result[ImageEnhancementSettings.index]);
+    } on FormatException {
+      check(ImageEnhancementSettings.index, false);
     }
     check(
         ReaderSettingsData.firstPageIndex,

@@ -27,6 +27,7 @@ extension ImageExt on ComicReadingPage {
       ComicReadingPageLogic logic, BuildContext context, String target) {
     ScrollExtension.futurePosition = null;
     final (firstVisible, visibleCount) = logic.visibleImageRange;
+    logic.readerDisplay.setVisible(firstVisible, visibleCount);
     precacheComicImage(logic, context, firstVisible + visibleCount, target);
     Widget buildType4() {
       return ScrollablePositionedList.builder(
@@ -441,10 +442,20 @@ extension ImageExt on ComicReadingPage {
   ImageProvider createImageProvider(
       ReadingType type, ComicReadingPageLogic logic, int index, String target) {
     final translated = logic.translatedImage;
-    if (translated != null && logic.translatedIndex == index) return translated;
     final auto = logic.autoImages[index];
-    if (auto != null && logic.originalIndex != index) return auto;
-    return logic.readerImages.imageFor(index);
+    final ImageProvider source;
+    if (translated != null && logic.translatedIndex == index) {
+      source = translated;
+    } else if (auto != null && logic.originalIndex != index) {
+      source = auto;
+    } else {
+      source = logic.readerImages.imageFor(index);
+    }
+    return logic.readerDisplay.provider(
+        index,
+        source,
+        ImageEnhancementSettings.decode(
+            logic.setting(ImageEnhancementSettings.index)));
   }
 
   /// check current location of [PageView], update location when it is out of range.

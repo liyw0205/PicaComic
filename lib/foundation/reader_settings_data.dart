@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'image_enhancement_settings.dart';
 
 /// Only presentation and input preferences can be overridden for a book.
 class ReaderSettingsData {
@@ -25,12 +26,21 @@ class ReaderSettingsData {
     81,
     firstPageIndex,
     statusIndex,
+    ImageEnhancementSettings.index,
   };
 
   static String identity(String source, String book) =>
       jsonEncode([source, book]);
 
   static bool valid(int index, String value) {
+    if (index == ImageEnhancementSettings.index) {
+      try {
+        ImageEnhancementSettings.decode(value);
+        return true;
+      } on FormatException {
+        return false;
+      }
+    }
     final number = int.tryParse(value);
     if (number == null || number.toString() != value) return false;
     return switch (index) {

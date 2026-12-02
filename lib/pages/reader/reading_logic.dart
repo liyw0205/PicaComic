@@ -58,6 +58,7 @@ class ComicReadingPageLogic extends StateController {
   bool get isCtrlPressed => HardwareKeyboard.instance.isControlPressed;
 
   final readerImages = ReaderImageController();
+  final readerDisplay = ReaderImageDisplay();
   MemoryImage? translatedImage;
   int? translatedIndex;
   String? translatedLanguage;
@@ -274,6 +275,7 @@ class ComicReadingPageLogic extends StateController {
     translatedImage = null;
     translatedIndex = null;
     readerImages.reset();
+    readerDisplay.reset();
     _loadGeneration++;
     loadInFlight = false;
   }
@@ -298,6 +300,7 @@ class ComicReadingPageLogic extends StateController {
     _loadGeneration++;
     loadInFlight = false;
     readerImages.dispose();
+    readerDisplay.dispose();
   }
 
   (int first, int count) get visibleImageRange {

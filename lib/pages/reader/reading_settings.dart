@@ -71,6 +71,26 @@ class _ReadingSettingsState extends State<ReadingSettings> {
           source: onlyThisBook ? logic.data.sourceKey : null,
           book: onlyThisBook ? logic.data.id : null)));
 
+  Future<void> _enhancement() async {
+    final preview = logic.readerDisplay.snapshot();
+    final source = onlyThisBook ? logic.data.sourceKey : null;
+    final book = onlyThisBook ? logic.data.id : null;
+    try {
+      await showDialog<void>(
+          context: context,
+          builder: (_) => ImageEnhancementDialog(
+              initial: ImageEnhancementSettings.decode(
+                  value(ImageEnhancementSettings.index)),
+              preview: preview,
+              enhancer: logic.readerDisplay.enhancer,
+              onSave: (next) => settings.save(
+                  ImageEnhancementSettings.index, next.encode(),
+                  source: source, book: book)));
+    } finally {
+      preview?.dispose();
+    }
+  }
+
   Widget toggle(String title, IconData icon, int index) => SwitchListTile(
       secondary: Icon(icon),
       title: Text(title.tl),
@@ -199,6 +219,11 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             toggle('使用深色背景', Icons.dark_mode, 81),
             toggle(
                 '显示时间和电量', Icons.battery_std, ReaderSettingsData.statusIndex),
+            ListTile(
+                leading: const Icon(Icons.auto_fix_high),
+                title: Text('图片增强'.tl),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: saving ? null : () => unawaited(_enhancement())),
             if (App.isAndroid)
               select(
                   '固定屏幕方向', Icons.screen_lock_rotation, 76, ['禁用', '横屏', '竖屏']),

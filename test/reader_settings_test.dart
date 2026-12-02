@@ -10,6 +10,7 @@ import 'package:photo_view/photo_view.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/image_enhancement_settings.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/image_loader/image_task_scope.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
@@ -309,15 +310,22 @@ void main() {
       HistoryManager.cache = null;
     });
     await settings.save(9, '6', source: 's', book: 'b');
+    const effect = ImageEnhancementSettings(enabled: true, contrast: 60);
+    await settings.save(ImageEnhancementSettings.index, effect.encode(),
+        source: 's', book: 'b');
     final archive = '${root.path}/reader.picadata';
     await exportDataToFile(false, archive,
         categories: {BackupCategory.settings, BackupCategory.browsing});
     await settings.save(9, '3', source: 's', book: 'b');
+    await settings.save(ImageEnhancementSettings.index, '',
+        source: 's', book: 'b');
     expect(
         await importDataResult(archive,
             chooseCategories: (_) async => {BackupCategory.browsing}),
         DataImportResult.imported);
     expect(settings.get(9, source: 's', book: 'b'), '3');
+    expect(settings.get(ImageEnhancementSettings.index, source: 's', book: 'b'),
+        '');
     final cookies = SingleInstanceCookieJar('${root.path}/cookies.db');
     addTearDown(() => DownloadManager().dispose());
     addTearDown(() {
@@ -330,7 +338,11 @@ void main() {
             chooseCategories: (_) async => {BackupCategory.settings}),
         DataImportResult.imported);
     expect(settings.get(9, source: 's', book: 'b'), '6');
+    expect(settings.get(ImageEnhancementSettings.index, source: 's', book: 'b'),
+        effect.encode());
     await settings.save(9, '3', source: 's', book: 'b');
+    await settings.save(ImageEnhancementSettings.index, '',
+        source: 's', book: 'b');
     final logic = create(source: 's', book: 'b');
     final observed = <String>[];
     void changed() => observed.add(logic.setting(9));
@@ -345,6 +357,8 @@ void main() {
         DataImportResult.failed);
     expect(settings.get(9, source: 's', book: 'b'), '3');
     expect(logic.readingMethod, ReadingMethod.topToBottom);
+    expect(settings.get(ImageEnhancementSettings.index, source: 's', book: 'b'),
+        '');
     expect(logic.layoutGeneration, 0);
     expect(observed, ['3']);
     expect(

@@ -210,8 +210,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         (_scrollPosition?.isScrollingNotifier.value ?? false)) {
       return false;
     }
-    ImageProvider provider = widget.image;
-    if (provider is ResizeImage) provider = provider.imageProvider;
+    final provider = originalDisplayProvider(widget.image);
     return provider is BaseImageProvider &&
         !(provider is StreamImageProvider &&
             provider.taskScope?.isCancelled == true);
@@ -273,8 +272,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         (_scrollPosition?.isScrollingNotifier.value ?? false)) {
       return false;
     }
-    ImageProvider provider = widget.image;
-    if (provider is ResizeImage) provider = provider.imageProvider;
+    final provider = originalDisplayProvider(widget.image);
     return provider is! FileImageProvider &&
         !(provider is StreamImageProvider &&
             provider.taskScope?.isCancelled == true);

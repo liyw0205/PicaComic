@@ -22,6 +22,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'foundation/def.dart';
 import 'foundation/reader_settings.dart';
 import 'foundation/reader_settings_data.dart';
+import 'foundation/image_enhancement_settings.dart';
 export 'foundation/def.dart';
 
 String get pathSep => Platform.pathSeparator;
@@ -144,6 +145,7 @@ class Appdata {
     "", //95 单书阅读设置
     "", //96 双页首页单张，空值沿用旧隐式设置
     "0", //97 阅读器时间和电量
+    "", //98 阅读器图片增强
   ];
 
   /// 隐式数据, 用于存储一些不需要用户设置的数据, 此数据通常为某些组件的状态, 此设置不应当被同步
@@ -446,6 +448,14 @@ class Appdata {
           if (raw is! String)
             throw const FormatException('Invalid book reader settings');
           ReaderSettingsData.decode(raw);
+        }
+        if (rawSettings is List &&
+            rawSettings.length > ImageEnhancementSettings.index) {
+          final raw = rawSettings[ImageEnhancementSettings.index];
+          if (raw is! String) {
+            throw const FormatException('Invalid image enhancement settings');
+          }
+          ImageEnhancementSettings.decode(raw);
         }
         var newSettings =
             SettingsSchema.decode(json["settings"], _defaultSettings);
