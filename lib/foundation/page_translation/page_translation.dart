@@ -9,7 +9,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../app.dart';
 import '../cache_manager.dart';
-import 'ocr_engine.dart';
+import 'ocr_worker.dart';
 import 'ocr_types.dart';
 import 'page_renderer.dart';
 import 'translation_models.dart';
@@ -44,7 +44,7 @@ class PageTranslation extends ChangeNotifier {
       PageTranslation('${App.dataPath}/page_translation.db', (image) async {
     final models = TranslationModels.instance;
     await models.ensureInstalled();
-    return recognizePage(image, models.paths);
+    return OcrWorker.instance.recognize(image, models.paths);
   }, renderStyle: () => TranslationDisplaySettings.instance.style);
   final String _path;
   Database? _connection;

@@ -1,0 +1,38 @@
+{
+  "runtime": "3.12.2 (stable) (Tue Jun 9 01:11:39 2026 -0700) on \"android_arm64\"",
+  "checks": [
+    "three admitted pages",
+    "reused sessions",
+    "idle release and rebuild",
+    "explicit release and rebuild",
+    "model identity switch",
+    "partial session initialization failure",
+    "rebuild after model failure",
+    "runtime identity failure",
+    "rebuild after runtime failure",
+    "original pixels preserved",
+    "three long pages match per-page baseline"
+  ],
+  "sampleBlocks": 4,
+  "sampleOutputSha256": "01e5897ff7a076799f49c1363642d224d3b04c591a66f441231e286411343442",
+  "longPage": {
+    "width": 1600,
+    "height": 6000,
+    "blocks": 8,
+    "outputSha256": "bf3e9b668804ebde8eb76d9811d265bdf5296eca2e53b51c41048d35fa5a64f2",
+    "text": [
+      "WHAT ARE YOU DOING HERE?",
+      "今天天气真好我们去散步吧",
+      "こんにちは元気ですか",
+      "LATER THAT DAY",
+      "WHAT ARE YOU DOING HERE?",
+      "今天天气真好我们去散步吧",
+      "こんにちは元気ですか",
+      "LATER THAT DAY"
+    ]
+  },
+  "processMaxRss": 349659136,
+  "sampledRssBeforeIdle": 329834496,
+  "sampledRssAfterIdle": 46858240,
+  "notes": "Standalone Dart, real models; not Flutter release app memory. Artificial long page checks parity, not recognition quality."
+}

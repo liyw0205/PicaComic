@@ -6,12 +6,19 @@ import 'package:crypto/crypto.dart';
 import 'package:image/image.dart' as img;
 import 'package:pica_comic/foundation/page_translation/ocr_engine.dart';
 import 'package:pica_comic/foundation/page_translation/ocr_types.dart';
+import 'package:pica_comic/foundation/page_translation/ocr_worker.dart';
 import 'package:pica_comic/foundation/page_translation/ort.dart';
 import 'package:pica_comic/foundation/page_translation/text_blocks.dart';
 import 'package:pica_comic/foundation/page_translation/text_detector.dart';
 import 'package:pica_comic/foundation/page_translation/text_recognizer.dart';
 
-const _modes = ['per-page', 'reuse-1-thread', 'reuse-2-threads', 'two-workers'];
+const _modes = [
+  'per-page',
+  'reuse-1-thread',
+  'reuse-2-threads',
+  'two-workers',
+  'shipping-worker'
+];
 final _isScript = Platform.script.path.endsWith('.dart');
 
 /// Each scenario gets a fresh process so processMaxRss has a meaningful boundary.
@@ -94,6 +101,23 @@ Future<Map<String, Object?>> _scenario(
       final blocks = await recognizePage(image, paths, runtimePath: library);
       _verify(blocks);
       runs.add({'elapsedMs': pageWatch.elapsedMicroseconds / 1000});
+    }
+  } else if (mode == 'shipping-worker') {
+    final worker = OcrWorker();
+    try {
+      for (var i = 0; i < pages; i++) {
+        final pageWatch = Stopwatch()..start();
+        final blocks =
+            await worker.recognize(image, paths, runtimePath: library);
+        _verify(blocks);
+        runs.add({
+          'elapsedMs': pageWatch.elapsedMicroseconds / 1000,
+          'blocks': blocks.length,
+          'sampledRss': ProcessInfo.currentRss
+        });
+      }
+    } finally {
+      await worker.dispose();
     }
   } else {
     final workers = mode == 'two-workers' ? 2 : 1;

@@ -31,34 +31,59 @@ class OcrModelPaths {
 /// Detection, recognition and grouping for one page. Blocking: runs inside
 /// an isolate (or directly in a test).
 class OcrEngine {
-  OcrEngine._(this._detector, this._recognizer);
+  OcrEngine._(
+      this._detectorSession, this._recognizerSession, List<String> dictionary)
+      : _detector = TextDetector(_detectorSession),
+        _recognizer = TextRecognizer(_recognizerSession, dictionary);
 
-  static List<TextBlock> recognize(RgbaImage image, OcrModelPaths paths) {
+  static OcrEngine open(OcrModelPaths paths) {
     final dictionary = File(paths.dictionary).readAsLinesSync();
     final runtime = OrtRuntime.open();
     final detector = runtime.openSession(paths.detector);
+    OrtSession? recognizer;
     try {
-      final recognizer = runtime.openSession(paths.recognizer);
+      recognizer = runtime.openSession(paths.recognizer);
+      return OcrEngine._(detector, recognizer, dictionary);
+    } catch (_) {
       try {
-        return OcrEngine._(
-                TextDetector(detector), TextRecognizer(recognizer, dictionary))
-            .read(image);
+        recognizer?.close();
       } finally {
-        recognizer.close();
+        detector.close();
       }
-    } finally {
-      detector.close();
+      rethrow;
     }
   }
 
+  static List<TextBlock> recognize(RgbaImage image, OcrModelPaths paths) {
+    final engine = open(paths);
+    try {
+      return engine.read(image);
+    } finally {
+      engine.close();
+    }
+  }
+
+  final OrtSession _detectorSession, _recognizerSession;
   final TextDetector _detector;
   final TextRecognizer _recognizer;
+  bool _closed = false;
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    try {
+      _recognizerSession.close();
+    } finally {
+      _detectorSession.close();
+    }
+  }
 
   /// Lines the recognizer is less sure of than this are noise more often than
   /// text: screentone, hair, speed lines.
   static const minConfidence = 0.6;
 
   List<TextBlock> read(RgbaImage image) {
+    if (_closed) throw StateError('OCR engine is closed');
     var lines = <TextLine>[];
     for (var box in _detector.detect(image)) {
       var line = _recognizer.read(image, box);

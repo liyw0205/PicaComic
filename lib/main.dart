@@ -13,6 +13,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/image_loader/base_image_provider.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/page_translation/ocr_worker.dart';
 import 'package:pica_comic/init.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/network_logging.dart';
@@ -185,6 +186,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void didHaveMemoryPressure() {
+    unawaited(OcrWorker.instance.release());
     BaseImageProvider.clearCache();
     PaintingBinding.instance.imageCache.clear();
     PaintingBinding.instance.imageCache.clearLiveImages();
