@@ -82,7 +82,8 @@ class ReaderTranslationTasks {
     final config = await TranslationConfig.load();
     if (config == null ||
         config.base != c['base'] ||
-        config.model != c['model']) {
+        config.model != c['model'] ||
+        config.service.name != (c['service'] ?? 'openai')) {
       throw StateError('Provider changed');
     }
     final book = _book(c['book']);
@@ -98,9 +99,7 @@ class ReaderTranslationTasks {
           c['target'],
           () => book.translationBytes(order, index, urls[index]), (lines) {
         beforeSend();
-        return TranslationConfig(
-                config.base, config.model, config.key, c['target'])
-            .translate(lines);
+        return config.forTarget(c['target']).translate(lines);
       }, onJoin: beforeSend);
     };
   }
@@ -114,7 +113,8 @@ class ReaderTranslationTasks {
       page.chapter,
       config.target,
       config.base,
-      config.model
+      config.model,
+      config.service.name
     ]);
     queue.enqueue(
         id,
@@ -124,6 +124,7 @@ class ReaderTranslationTasks {
           'order': order,
           'base': config.base,
           'model': config.model,
+          'service': config.service.name,
           'target': config.target
         },
         count);
