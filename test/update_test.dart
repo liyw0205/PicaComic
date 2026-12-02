@@ -9,11 +9,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _ReleaseAdapter implements HttpClientAdapter {
   _ReleaseAdapter(this.payload);
 
-  final Map<String, dynamic> payload;
+  final Object payload;
+  Uri? lastRequest;
 
   @override
   Future<ResponseBody> fetch(RequestOptions options,
       Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    lastRequest = options.uri;
     return ResponseBody.fromBytes(
       utf8.encode(jsonEncode(payload)),
       200,
@@ -83,6 +85,23 @@ void main() {
 
     expect(await getLatestVersion(client: dio), '4.2.19');
     expect(await getUpdatesInfo(), notes);
+  });
+
+  test('history pages use this fork and skip drafts and malformed tags',
+      () async {
+    final adapter = _ReleaseAdapter([
+      {'tag_name': 'v4.3.95', 'draft': true},
+      {'tag_name': '../other'},
+      for (var i = 1; i <= 18; i++) {'tag_name': 'v4.3.$i', 'body': 'notes $i'},
+    ]);
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(() => dio.close(force: true));
+    final page = await releaseHistory(2, client: dio);
+    expect(adapter.lastRequest?.path, '/repos/$updateRepository/releases');
+    expect(adapter.lastRequest?.queryParameters['page'], '2');
+    expect(page.more, isTrue);
+    expect(page.releases.length, 18);
+    expect(page.releases.last.notes, 'notes 18');
   });
 
   test('failed update checks can retry while completed checks are throttled',

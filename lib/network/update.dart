@@ -2,21 +2,46 @@ import 'package:dio/dio.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'release_update.dart';
 
-const updateRepository = 'liyw0205/PicaComic';
+export 'release_update.dart';
 
-String? _updateInfo;
+AppRelease? _latestRelease;
+AppRelease? get latestRelease => _latestRelease;
 
 Future<String> getLatestVersion({Dio? client}) async {
   var dio = client ?? logDio();
-  var res = await dio
-      .get("https://api.github.com/repos/$updateRepository/releases/latest");
-  _updateInfo = res.data["body"]?.toString() ?? '';
-  final tag = res.data["tag_name"]?.toString();
-  if (tag == null || tag.isEmpty) {
-    throw const FormatException('GitHub release has no tag_name');
+  try {
+    final res = await dio.get('$releasesApi/latest');
+    final release = AppRelease.fromJson(res.data);
+    _latestRelease = release;
+    return release.version;
+  } finally {
+    if (client == null) dio.close();
   }
-  return tag.replaceFirst(RegExp(r'^v', caseSensitive: false), "");
+}
+
+Future<({List<AppRelease> releases, bool more})> releaseHistory(int page,
+    {Dio? client}) async {
+  final dio = client ?? logDio();
+  try {
+    final res = await dio
+        .get(releasesApi, queryParameters: {'page': page, 'per_page': 20});
+    final data = res.data;
+    if (data is! List) throw const FormatException('版本历史格式无效');
+    final releases = <AppRelease>[];
+    for (final item in data.whereType<Map>()) {
+      if (item['draft'] == true) continue;
+      try {
+        releases.add(AppRelease.fromJson(item));
+      } on FormatException {
+        continue;
+      }
+    }
+    return (releases: releases, more: data.length == 20);
+  } finally {
+    if (client == null) dio.close();
+  }
 }
 
 Future<bool?> checkUpdate() async {
@@ -122,11 +147,7 @@ _ParsedVersion? _parseVersion(String value) {
   );
 }
 
-Future<String?> getUpdatesInfo() async {
-  final info = _updateInfo;
-  if (info == null) return null;
-  return info.replaceAll('\r\n', '\n');
-}
+Future<String?> getUpdatesInfo() async => _latestRelease?.notes;
 
 Future<String> getDownloadUrl() async {
   return "https://github.com/$updateRepository/releases/latest";

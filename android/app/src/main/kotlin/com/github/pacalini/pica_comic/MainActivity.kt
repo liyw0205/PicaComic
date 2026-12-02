@@ -26,10 +26,12 @@ class MainActivity: FlutterFragmentActivity() {
     var volumeListen = VolumeListen()
     var listening = false
     private val nativeCurlExecutor = NativeCurlExecutor(4, 64)
+    private val updates by lazy { UpdateInstaller(this) }
 
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         GeneratedPluginRegistrant.registerWith(flutterEngine)
+        updates.register(flutterEngine.dartExecutor.binaryMessenger)
 
         val channel = EventChannel(flutterEngine.dartExecutor.binaryMessenger, "com.github.pacalini.pica_comic/volume")
         channel.setStreamHandler(
@@ -181,6 +183,11 @@ class MainActivity: FlutterFragmentActivity() {
             }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        updates.onResult(requestCode)
     }
 
     override fun onDestroy() {

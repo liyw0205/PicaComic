@@ -1,45 +1,15 @@
 part of pica_settings;
 
-void findUpdate(BuildContext context) {
+Future<void> findUpdate(BuildContext context) async {
   context.showMessage(message: "正在检查更新".tl);
-  checkUpdate().then((b) {
-    if (!context.mounted) return;
-    if (b == null) {
-      context.showMessage(message: "网络错误".tl);
-    } else if (b) {
-      getUpdatesInfo().then((s) {
-        if (!context.mounted) return;
-        if (s != null) {
-          showDialog(
-              context: context,
-              builder: (context) {
-                return AlertDialog(
-                  scrollable: true,
-                  title: Text("有可用更新".tl),
-                  content: Text(s),
-                  actions: [
-                    TextButton(
-                        onPressed: () => App.globalBack(),
-                        child: Text("取消".tl)),
-                    TextButton(
-                        onPressed: () {
-                          getDownloadUrl().then((s) {
-                            launchUrlString(s,
-                                mode: LaunchMode.externalApplication);
-                          });
-                        },
-                        child: Text("下载".tl))
-                  ],
-                );
-              });
-        } else {
-          context.showMessage(message: "网络错误".tl);
-        }
-      });
-    } else {
-      context.showMessage(message: "已是最新版本".tl);
-    }
-  });
+  final available = await checkUpdate();
+  if (!context.mounted) return;
+  if (available == true && latestRelease != null) {
+    await showReleaseUpdate(context, latestRelease!,
+        onBackup: () => exportDataSetting(context));
+  } else {
+    context.showMessage(message: (available == null ? '网络错误' : '已是最新版本').tl);
+  }
 }
 
 Future<void> setProxy(BuildContext context) {

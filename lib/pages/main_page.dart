@@ -17,7 +17,7 @@ import 'explore_page.dart';
 import 'favorites/main_favorites_page.dart';
 import 'pre_search_page.dart';
 import 'settings/settings_page.dart';
-import 'package:url_launcher/url_launcher_string.dart';
+import 'update_dialog.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/update.dart';
 import 'me_page.dart';
@@ -131,43 +131,19 @@ class MainPageState extends State<MainPage> {
     }
     var res = await checkUpdateWithThrottle(s, checkUpdate);
     if (res != true) return;
-    var info = await getUpdatesInfo();
-    if (info == null) return;
-    showDialog(
-        context: App.globalContext!,
-        builder: (dialogContext) {
-          return AlertDialog(
-            title: Text("有可用更新".tl),
-            content: Text(info),
-            actions: [
-              TextButton(
-                  onPressed: () {
-                    dialogContext.pop();
-                    appdata.settings[2] = "0";
-                    unawaited(appdata.writeData().catchError((error, stack) {
-                      Log.warning(
-                        'MainPage',
-                        'Failed to persist update setting: '
-                            '${safeNetworkError(error)}\n$stack',
-                      );
-                    }));
-                  },
-                  child: const Text("关闭更新检查")),
-              TextButton(onPressed: dialogContext.pop, child: Text("取消".tl)),
-              TextButton(
-                  onPressed: () {
-                    getDownloadUrl().then((s) {
-                      launchUrlString(s, mode: LaunchMode.externalApplication);
-                    });
-                  },
-                  child: Text("下载".tl))
-            ],
-          );
+    final release = latestRelease;
+    if (!mounted || release == null) return;
+    await showReleaseUpdate(context, release,
+        onBackup: () => exportDataSetting(context),
+        disableCheck: () {
+          appdata.settings[2] = "0";
+          unawaited(appdata.writeData().catchError((error, stack) {
+            Log.warning(
+                'MainPage',
+                'Failed to persist update setting: '
+                    '${safeNetworkError(error)}\n$stack');
+          }));
         });
-
-    // if (appdata.settings[80] == "1") {
-    //   ComicSourceSettings.checkCustomComicSourceUpdate();
-    // }
   }
 
   void _checkDownload() {
@@ -204,6 +180,9 @@ class MainPageState extends State<MainPage> {
     _login();
     unawaited(notifications.requestPermission());
     unawaited(notifications.cancelAll());
+    unawaited(cleanupOldUpdates().catchError((Object error) {
+      Log.warning('Update', 'APK cleanup failed: ${error.runtimeType}');
+    }));
     unawaited(_checkUpdates().catchError((error, stack) {
       Log.warning(
         'MainPage',
@@ -223,8 +202,8 @@ class MainPageState extends State<MainPage> {
       }));
     }
 
-    unawaited(Future.delayed(const Duration(milliseconds: 300),
-            () => Webdav.syncData())
+    unawaited(Future.delayed(
+            const Duration(milliseconds: 300), () => Webdav.syncData())
         .then((v) => checkClipboard())
         .catchError((error, stack) {
       Log.warning(

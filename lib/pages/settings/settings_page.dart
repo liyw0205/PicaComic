@@ -49,6 +49,7 @@ import '../../network/nhentai_network/tag_query.dart';
 import '../../network/nhentai_network/tag_settings.dart';
 import '../../network/res.dart';
 import '../../network/update.dart';
+import '../update_dialog.dart';
 import '../../network/webdav.dart';
 import '../../tools/background_service.dart';
 import '../../tools/debug.dart';
@@ -483,6 +484,11 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           onTap: () {
             findUpdate(context);
           },
+        ),
+        ListTile(
+          leading: const Icon(Icons.history),
+          title: const Text('版本历史'),
+          onTap: () => context.to(() => const ReleaseHistoryPage()),
         ),
         SwitchSetting(
           title: "启动时检查更新".tl,
