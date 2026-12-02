@@ -133,10 +133,28 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            (cd android && ./gradlew assembleRelease)
+            (cd android && ./gradlew assembleRelease -Ptree-shake-icons=true)
           else
             (cd android && ./gradlew assembleDebug)
           fi
+      - name: Verify release native library compression
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          found=0
+          while IFS= read -r apk; do
+            found=1
+            unzip -tq "$apk"
+            unzip -lv "$apk" | awk '
+              $NF ~ /^lib\/[^/]+\/[^/]+\.so$/ {
+                count++
+                if ($2 !~ /^Defl/) { print "Uncompressed native library: " $NF; exit 1 }
+              }
+              END { if (count == 0) exit 1 }
+            '
+          done < <(find build/app/outputs/apk/release -type f -name '*.apk' | sort)
+          test "$found" -eq 1
       - name: Generate APK metadata
         shell: bash
         run: |
