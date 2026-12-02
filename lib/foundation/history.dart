@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
@@ -10,6 +11,8 @@ import 'package:pica_comic/network/webdav.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 part "image_favorites.dart";
+
+typedef ReadProgress = ({int page, int total});
 
 abstract mixin class HistoryMixin {
   String get title;
@@ -178,6 +181,31 @@ base class History extends LinkedListEntry<History> {
 
 class HistoryManager {
   static HistoryManager? cache;
+  static final readingChanges = ValueNotifier<int>(0);
+  static int _deferredReadingNotifications = 0;
+  static bool _readingNotificationPending = false;
+
+  static void _readingChanged() {
+    if (_deferredReadingNotifications > 0) {
+      _readingNotificationPending = true;
+    } else {
+      readingChanges.value++;
+    }
+  }
+
+  static VoidCallback deferReadingNotifications() {
+    _deferredReadingNotifications++;
+    var resumed = false;
+    return () {
+      if (resumed) return;
+      resumed = true;
+      _deferredReadingNotifications--;
+      if (_deferredReadingNotifications == 0 && _readingNotificationPending) {
+        _readingNotificationPending = false;
+        _readingChanged();
+      }
+    };
+  }
 
   HistoryManager.create();
 
@@ -196,6 +224,7 @@ class HistoryManager {
     if (_isOpen) {
       _db.dispose();
       _isOpen = false;
+      _readingChanged();
     }
     _cachedHistory.clear();
   }
@@ -357,6 +386,7 @@ class HistoryManager {
         } finally {
           source.dispose();
           _cachedHistory.clear();
+          if (reading) _readingChanged();
         }
       }, suppressSync: true, operationName: 'history-import');
 
@@ -449,6 +479,7 @@ class HistoryManager {
         _deleteImportedSource(file);
       }
     }
+    _readingChanged();
   }
 
   Future<void> readDataFromJson(List<dynamic> json, {bool visits = true}) =>
@@ -465,6 +496,7 @@ class HistoryManager {
           });
         } finally {
           _cachedHistory.clear();
+          _readingChanged();
         }
       }, suppressSync: true, operationName: 'history-import');
 
@@ -482,6 +514,7 @@ class HistoryManager {
           _insertBrowsingHistory(newItem);
         });
         _rememberHistoryPresence(newItem.target, true);
+        _readingChanged();
         return saveData();
       });
 
@@ -589,6 +622,7 @@ class HistoryManager {
             history.target,
           ));
         });
+        _readingChanged();
         if (updateMePage) {
           scheduleMicrotask(() {
             StateController.findOrNull(tag: "me_page")?.update();
@@ -600,6 +634,7 @@ class HistoryManager {
   Future<void> clearHistory() => DataMaintenance.run(() async {
         _db.execute("delete from history;");
         _cachedHistory.clear();
+        _readingChanged();
         await saveData();
       });
 
@@ -609,6 +644,7 @@ class HistoryManager {
           where target == ?;
         """, [id]);
         _rememberHistoryPresence(id, false);
+        _readingChanged();
         await saveData();
       });
 
@@ -620,6 +656,36 @@ class HistoryManager {
     // Presence is populated lazily by findSync. Keeping this method as a
     // cache reset preserves its historical API without scanning the table.
     _cachedHistory.clear();
+    _readingChanged();
+  }
+
+  Map<String, ReadProgress> readProgressFor(
+      String sourceKey, Iterable<String> targets) {
+    final type = switch (sourceKey) {
+      'ehentai' => HistoryType.ehentai,
+      'hitomi' => HistoryType.hitomi,
+      'nhentai' => HistoryType.nhentai,
+      _ => null,
+    };
+    if (!_isOpen || type == null) return {};
+    final ids = targets.where((id) => id.isNotEmpty).toSet().toList();
+    final result = <String, ReadProgress>{};
+    for (var offset = 0; offset < ids.length; offset += 128) {
+      final batch = ids.sublist(offset, (offset + 128).clamp(0, ids.length));
+      final rows = _db.select('''
+        select target, page, max_page from history
+        where type = ? and ep in (0, 1)
+          and target in (${List.filled(batch.length, '?').join(',')});
+      ''', [type.value, ...batch]);
+      for (final row in rows) {
+        final page = row['page'];
+        final total = row['max_page'];
+        if (page is int && total is int && page > 0 && total >= page) {
+          result[row['target'] as String] = (page: page, total: total);
+        }
+      }
+    }
+    return result;
   }
 
   void _rememberHistoryPresence(String target, bool exists) {

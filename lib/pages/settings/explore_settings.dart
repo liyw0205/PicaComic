@@ -54,6 +54,7 @@ Widget buildExploreSettings(BuildContext context, bool popUp) {
         settingsIndex: 83,
         icon: const Icon(Icons.visibility_off),
       ),
+      const ReadProgressFilterSetting(),
       SettingsTitle("工具".tl),
       SwitchSetting(
         title: "检查剪切板中的链接".tl,

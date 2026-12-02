@@ -462,6 +462,7 @@ Future<DataImportResult> importDataResult(String? filePath,
   final selected = filePath;
   return DataMaintenance.run(() async {
     final resumeReaderSettings = ReaderSettings.instance.deferNotifications();
+    final resumeReadingHistory = HistoryManager.deferReadingNotifications();
     Directory? work;
     late Directory extracted;
     DataRestoreTransaction? transaction;
@@ -763,6 +764,7 @@ Future<DataImportResult> importDataResult(String? filePath,
       return DataImportResult.failed;
     } finally {
       resumeReaderSettings();
+      resumeReadingHistory();
       if (libraryRestoring) PageTranslation.instance.finishRestore();
       if (work != null && work.existsSync()) {
         try {

@@ -15,6 +15,7 @@ import 'package:pica_comic/foundation/image_enhancement_settings.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/image_loader/image_task_scope.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
+import 'package:pica_comic/foundation/read_progress_filter.dart';
 import 'package:pica_comic/foundation/reader_settings.dart';
 import 'package:pica_comic/foundation/reader_settings_data.dart';
 import 'package:pica_comic/foundation/settings_schema.dart';
@@ -315,13 +316,24 @@ void main() {
     await settings.save(ImageEnhancementSettings.index, effect.encode(),
         source: 's', book: 'b');
     await HistoryDisplaySettings.instance.save(HistoryDisplayStyle.text);
+    final progressFilter = ReadProgressFilter.instance;
+    const progress = ReadProgressFilterSettings(enabled: true, threshold: 75);
+    const noProgress = ReadProgressFilterSettings(threshold: 90);
+    await progressFilter.save(progress);
+    await histories.addHistory(History(HistoryType.nhentai, DateTime(2026),
+        'read', '', '', 1, 100, 'read', {}, 100));
     final archive = '${root.path}/reader.picadata';
-    await exportDataToFile(false, archive,
-        categories: {BackupCategory.settings, BackupCategory.browsing});
+    await exportDataToFile(false, archive, categories: {
+      BackupCategory.settings,
+      BackupCategory.browsing,
+      BackupCategory.reading,
+    });
     await settings.save(9, '3', source: 's', book: 'b');
     await settings.save(ImageEnhancementSettings.index, '',
         source: 's', book: 'b');
     await HistoryDisplaySettings.instance.save(HistoryDisplayStyle.cover);
+    await progressFilter.save(noProgress);
+    await histories.remove('read');
     expect(
         await importDataResult(archive,
             chooseCategories: (_) async => {BackupCategory.browsing}),
@@ -330,6 +342,8 @@ void main() {
     expect(settings.get(ImageEnhancementSettings.index, source: 's', book: 'b'),
         '');
     expect(HistoryDisplaySettings.instance.style, HistoryDisplayStyle.cover);
+    expect(progressFilter.settings.encode(), noProgress.encode());
+    expect(histories.readProgressFor('nhentai', ['read']), isEmpty);
     final cookies = SingleInstanceCookieJar('${root.path}/cookies.db');
     addTearDown(() => DownloadManager().dispose());
     addTearDown(() {
@@ -337,18 +351,35 @@ void main() {
       cookies.dispose();
     });
     await JsEngine().init(throwOnError: true);
+    final progressObserved = <(bool, int, bool)>[];
+    void progressChanged() => progressObserved.add((
+          progressFilter.settings.enabled,
+          progressFilter.settings.threshold,
+          histories.readProgressFor('nhentai', ['read']).isNotEmpty,
+        ));
+    progressFilter.changes.addListener(progressChanged);
+    addTearDown(() => progressFilter.changes.removeListener(progressChanged));
     expect(
         await importDataResult(archive,
-            chooseCategories: (_) async => {BackupCategory.settings}),
+            chooseCategories: (_) async =>
+                {BackupCategory.settings, BackupCategory.reading}),
         DataImportResult.imported);
     expect(settings.get(9, source: 's', book: 'b'), '6');
     expect(settings.get(ImageEnhancementSettings.index, source: 's', book: 'b'),
         effect.encode());
     expect(HistoryDisplaySettings.instance.style, HistoryDisplayStyle.text);
+    expect(progressFilter.settings.encode(), progress.encode());
+    expect(histories.readProgressFor('nhentai', ['read'])['read'],
+        (page: 100, total: 100));
+    expect(progressObserved, isNotEmpty);
+    expect(progressObserved, everyElement((true, 75, true)));
     await settings.save(9, '3', source: 's', book: 'b');
     await settings.save(ImageEnhancementSettings.index, '',
         source: 's', book: 'b');
     await HistoryDisplaySettings.instance.save(HistoryDisplayStyle.cover);
+    await progressFilter.save(noProgress);
+    await histories.remove('read');
+    progressObserved.clear();
     final logic = create(source: 's', book: 'b');
     final observed = <String>[];
     void changed() => observed.add(logic.setting(9));
@@ -359,13 +390,18 @@ void main() {
     appdata.settings[22] = unavailable.path;
     expect(
         await importDataResult(archive,
-            chooseCategories: (_) async => {BackupCategory.settings}),
+            chooseCategories: (_) async =>
+                {BackupCategory.settings, BackupCategory.reading}),
         DataImportResult.failed);
     expect(settings.get(9, source: 's', book: 'b'), '3');
     expect(logic.readingMethod, ReadingMethod.topToBottom);
     expect(settings.get(ImageEnhancementSettings.index, source: 's', book: 'b'),
         '');
     expect(HistoryDisplaySettings.instance.style, HistoryDisplayStyle.cover);
+    expect(progressFilter.settings.encode(), noProgress.encode());
+    expect(histories.readProgressFor('nhentai', ['read']), isEmpty);
+    expect(progressObserved, isNotEmpty);
+    expect(progressObserved, everyElement((false, 90, false)));
     expect(logic.layoutGeneration, 0);
     expect(observed, ['3']);
     expect(

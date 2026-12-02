@@ -1,6 +1,25 @@
 part of 'components.dart';
 
-class ComicsPageLogic<T> extends StateController {
+mixin _ReadProgressListObserver on StateController {
+  bool _observingReadProgress = false;
+
+  void observeReadProgress() {
+    if (_observingReadProgress) return;
+    _observingReadProgress = true;
+    ReadProgressFilter.instance.changes.addListener(update);
+  }
+
+  @override
+  void dispose() {
+    if (_observingReadProgress) {
+      ReadProgressFilter.instance.changes.removeListener(update);
+    }
+    super.dispose();
+  }
+}
+
+class ComicsPageLogic<T> extends StateController
+    with _ReadProgressListObserver {
   bool loading = true;
 
   ///用于正常模式下的漫画数据储存
@@ -190,6 +209,8 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
 
   bool get showPageIndicator => true;
 
+  bool get filterReadProgress => true;
+
   List<ComicTileMenuOption>? get addonMenuOptions => null;
 
   /// 刷新页面
@@ -223,6 +244,9 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
     Widget body = StateBuilder<ComicsPageLogic<T>>(
         init: ComicsPageLogic<T>(),
         tag: tag,
+        initState: (logic) {
+          if (filterReadProgress) logic.observeReadProgress();
+        },
         builder: (logic) {
           if (logic.dividedComics?[logic.current] == null &&
               logic.message == null &&
@@ -274,6 +298,9 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                 }
               } else {
                 comics = logic.comics!;
+              }
+              if (filterReadProgress) {
+                comics = ReadProgressFilter.instance.filter(comics, sourceKey);
               }
               if (comics.isEmpty) {
                 unawaited(logic.loadNextPage(getComics));
@@ -353,6 +380,9 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                 }
               } else {
                 comics = logic.dividedComics![logic.current]!;
+              }
+              if (filterReadProgress) {
+                comics = ReadProgressFilter.instance.filter(comics, sourceKey);
               }
               Widget body = SmoothCustomScrollView(
                 slivers: [
@@ -673,7 +703,8 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
   }
 }
 
-class SliverGridComicsController extends StateController {}
+class SliverGridComicsController extends StateController
+    with _ReadProgressListObserver {}
 
 class SliverGridComics extends StatelessWidget {
   const SliverGridComics({
@@ -693,6 +724,7 @@ class SliverGridComics extends StatelessWidget {
   Widget build(BuildContext context) {
     return StateBuilder<SliverGridComicsController>(
       init: SliverGridComicsController(),
+      initState: (controller) => controller.observeReadProgress(),
       builder: (controller) {
         List<BaseComic> comics = [];
         if (appdata.appSettings.fullyHideBlockedWorks) {
@@ -703,6 +735,14 @@ class SliverGridComics extends StatelessWidget {
           }
         } else {
           comics = this.comics;
+        }
+        comics = ReadProgressFilter.instance.filter(comics, sourceKey);
+        if (comics.isEmpty &&
+            this.comics.isNotEmpty &&
+            onLastItemBuild != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (context.mounted) onLastItemBuild?.call();
+          });
         }
         return _SliverGridComics(
           comics: comics,

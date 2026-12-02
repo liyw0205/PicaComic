@@ -1,6 +1,7 @@
 import 'page_translation/translation_style.dart';
 import 'reader_settings_data.dart';
 import 'image_enhancement_settings.dart';
+import 'read_progress_filter_settings.dart';
 
 class SettingsSchema {
   static const version = 1;
@@ -128,6 +129,12 @@ class SettingsSchema {
       ImageEnhancementSettings.decode(result[ImageEnhancementSettings.index]);
     } on FormatException {
       check(ImageEnhancementSettings.index, false);
+    }
+    try {
+      ReadProgressFilterSettings.decode(
+          result[ReadProgressFilterSettings.index]);
+    } on FormatException {
+      check(ReadProgressFilterSettings.index, false);
     }
     check(
         ReaderSettingsData.firstPageIndex,

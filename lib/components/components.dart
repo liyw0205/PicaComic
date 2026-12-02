@@ -18,6 +18,7 @@ import 'package:pica_comic/foundation/image_loader/stream_image_provider.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/read_progress_filter.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/network_logging.dart';

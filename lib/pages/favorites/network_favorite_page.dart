@@ -27,6 +27,9 @@ class NetworkFavoritePage extends StatelessWidget {
 abstract class _FavoriteComicsPage extends ComicsPage<BaseComic> {
   const _FavoriteComicsPage();
 
+  @override
+  bool get filterReadProgress => false;
+
   FavoriteData get data;
   String? get folderID => null;
 

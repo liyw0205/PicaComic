@@ -52,6 +52,7 @@ import '../../network/update.dart';
 import '../update_dialog.dart';
 import 'translation_library_page.dart';
 import 'history_display_style_setting.dart';
+import 'read_progress_filter_setting.dart';
 import '../reader/translation_display_dialog.dart';
 import '../reader/translation_performance_dialog.dart';
 import '../../foundation/page_translation/translation_provider.dart';
