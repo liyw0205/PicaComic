@@ -569,11 +569,13 @@ extension ToolBar on ComicReadingPage {
   Widget buildPageInfoText(
       ComicReadingPageLogic comicReadingPageLogic, BuildContext context) {
     return Positioned(
-      bottom: 13,
-      left: 25,
+      bottom: MediaQuery.of(context).viewPadding.bottom + 12,
+      left: MediaQuery.of(context).viewPadding.left + 16,
+      right: MediaQuery.of(context).viewPadding.right + 16,
       child: StateBuilder<ComicReadingPageLogic>(
         id: "ToolBar",
         builder: (logic) {
+          if (logic.tools) return const SizedBox.shrink();
           var epName = readingData.eps?.values
                   .elementAtOrNull(comicReadingPageLogic.order - 1) ??
               "E1";
@@ -583,10 +585,12 @@ extension ToolBar on ComicReadingPage {
           var text = readingData.hasEp
               ? "$epName : ${comicReadingPageLogic.index}/${comicReadingPageLogic.urls.length}"
               : "${comicReadingPageLogic.index}/${comicReadingPageLogic.urls.length}";
-          return Stack(
+          final pageInfo = Stack(
             children: [
               Text(
                 text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 14,
                   foreground: Paint()
@@ -600,12 +604,34 @@ extension ToolBar on ComicReadingPage {
               ),
               Text(
                 text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 14,
                   color: useDarkBackground ? Colors.white : null,
                 ),
               ),
             ],
+          );
+          return IgnorePointer(
+            child: LayoutBuilder(builder: (context, constraints) {
+              final showPage = logic.setting(57) == '1';
+              final showStatus =
+                  logic.setting(ReaderSettingsData.statusIndex) == '1';
+              return Row(children: [
+                Expanded(child: showPage ? pageInfo : const SizedBox.shrink()),
+                if (showPage && showStatus) const SizedBox(width: 12),
+                if (showStatus)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                        maxWidth: constraints.maxWidth * (showPage ? 0.65 : 1)),
+                    child: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: ReaderStatusInfo()),
+                  ),
+              ]);
+            }),
           );
         },
       ),

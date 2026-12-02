@@ -197,6 +197,8 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             if (App.isAndroid) toggle('保持屏幕常亮', Icons.screenshot_outlined, 14),
             toggle('深色模式下降低图片亮度', Icons.brightness_4, 18),
             toggle('使用深色背景', Icons.dark_mode, 81),
+            toggle(
+                '显示时间和电量', Icons.battery_std, ReaderSettingsData.statusIndex),
             if (App.isAndroid)
               select(
                   '固定屏幕方向', Icons.screen_lock_rotation, 76, ['禁用', '横屏', '竖屏']),

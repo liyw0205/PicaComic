@@ -4,6 +4,7 @@ import 'dart:convert';
 class ReaderSettingsData {
   static const index = 95;
   static const firstPageIndex = 96;
+  static const statusIndex = 97;
   static const indices = {
     0,
     4,
@@ -23,6 +24,7 @@ class ReaderSettingsData {
     76,
     81,
     firstPageIndex,
+    statusIndex,
   };
 
   static String identity(String source, String book) =>

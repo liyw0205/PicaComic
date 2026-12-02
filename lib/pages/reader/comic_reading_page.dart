@@ -49,6 +49,7 @@ import 'package:pica_comic/tools/translations.dart';
 
 import '../jm/jm_comments_page.dart';
 import 'reader_image_controller.dart';
+import 'reader_status.dart';
 import 'translation_settings_dialog.dart';
 import 'translation_display_dialog.dart';
 import '../../foundation/page_translation/translation_display_settings.dart';
@@ -334,7 +335,8 @@ class ComicReadingPage extends StatelessWidget {
                         ),
                       ),
 
-                    if (logic.setting(57) == '1')
+                    if (logic.setting(57) == '1' ||
+                        logic.setting(ReaderSettingsData.statusIndex) == '1')
                       buildPageInfoText(logic, context),
 
                     //底部工具栏

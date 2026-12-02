@@ -9,6 +9,8 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugins.GeneratedPluginRegistrant
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Environment
@@ -32,6 +34,11 @@ class MainActivity: FlutterFragmentActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         GeneratedPluginRegistrant.registerWith(flutterEngine)
         updates.register(flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pica_comic/reader_status")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "battery") result.success(readerBatteryStatus())
+                else result.notImplemented()
+            }
 
         val channel = EventChannel(flutterEngine.dartExecutor.binaryMessenger, "com.github.pacalini.pica_comic/volume")
         channel.setStreamHandler(
@@ -167,6 +174,20 @@ class MainActivity: FlutterFragmentActivity() {
             }
 
         }
+    }
+
+    private fun readerBatteryStatus(): Map<String, Any>? {
+        val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
+        if (!battery.getBooleanExtra(BatteryManager.EXTRA_PRESENT, false)) return null
+        val level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        if (scale <= 0 || level !in 0..scale) return null
+        val status = battery.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        return mapOf(
+            "level" to (level.toDouble() * 100 / scale).toInt().coerceIn(0, 100),
+            "charging" to (status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL),
+        )
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
