@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../foundation/page_translation/page_translation.dart';
 import '../../foundation/page_translation/translation_provider.dart';
 import '../reader/translation_settings_dialog.dart';
+import 'translation_glossary_page.dart';
 
 Future<void> configureTranslation(BuildContext context) async {
   try {
@@ -224,12 +225,32 @@ class _TranslationLibraryState extends State<TranslationLibraryPage> {
                                 '${entry.page.source} · ${entry.language}\n'
                                 '${entry.page.chapter} · 第 ${entry.page.index + 1} 页 · ${entry.blocks.length} 段'),
                             isThreeLine: true,
-                            trailing: IconButton(
-                                tooltip: '校对译文',
-                                icon: const Icon(Icons.edit_outlined),
-                                onPressed: busy || entry.blocks.isEmpty
-                                    ? null
-                                    : () => _edit(entry)),
+                            trailing: PopupMenuButton<String>(
+                                tooltip: '译文操作',
+                                enabled: !busy,
+                                onSelected: (value) {
+                                  if (value == 'edit') {
+                                    _edit(entry);
+                                  } else {
+                                    Navigator.of(context).push(
+                                        MaterialPageRoute<void>(
+                                            builder: (_) =>
+                                                TranslationGlossaryPage(
+                                                    source: entry.page.source,
+                                                    book: entry.page.book,
+                                                    title: entry.title,
+                                                    language: entry.language,
+                                                    library: library)));
+                                  }
+                                },
+                                itemBuilder: (_) => [
+                                      if (entry.blocks.isNotEmpty)
+                                        const PopupMenuItem(
+                                            value: 'edit', child: Text('校对译文')),
+                                      const PopupMenuItem(
+                                          value: 'glossary',
+                                          child: Text('本书术语表'))
+                                    ]),
                             onTap: busy || entry.blocks.isEmpty
                                 ? null
                                 : () => _edit(entry));

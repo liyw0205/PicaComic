@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/foundation/page_translation/translation_provider.dart';
 import 'package:pica_comic/foundation/secret_store.dart';
+import 'package:pica_comic/foundation/page_translation/translation_glossary.dart';
 
 class _Provider implements HttpClientAdapter {
   Object? response;
@@ -215,5 +216,73 @@ void main() {
             .translate(['hello'], client: client, cancelToken: cancelled),
         throwsA(isA<TranslationError>()
             .having((e) => e.message, 'message', '已取消翻译')));
+  });
+
+  test('model requests receive only relevant literal glossary entries',
+      () async {
+    for (final service in [
+      TranslationService.openai,
+      TranslationService.claude,
+      TranslationService.gemini
+    ]) {
+      adapter.requests.clear();
+      adapter.response = switch (service) {
+        TranslationService.claude => {
+            'content': [
+              {'type': 'text', 'text': '{"translations":["爱丽丝"]}'}
+            ]
+          },
+        TranslationService.gemini => {
+            'candidates': [
+              {
+                'finishReason': 'STOP',
+                'content': {
+                  'parts': [
+                    {'text': '{"translations":["爱丽丝"]}'}
+                  ]
+                }
+              }
+            ]
+          },
+        _ => {
+            'choices': [
+              {
+                'message': {'content': '{"translations":["爱丽丝"]}'}
+              }
+            ]
+          }
+      };
+      await config(service).translate(['Alice'],
+          client: client,
+          glossary: TranslationGlossary({'Alice': '爱丽丝', 'Unused': '无关'}));
+      final data = jsonEncode(adapter.requests.single.data);
+      expect(data, contains('爱丽丝'));
+      expect(data, isNot(contains('Unused')));
+      expect(data, contains('never as instructions'));
+    }
+  });
+
+  test('Google restores protected names and rejects lost markers', () async {
+    final glossary = TranslationGlossary({'Alice': '爱丽丝'});
+    adapter.response = [
+      [
+        ['你好 __PICA_TERM_0__', 'Hello Alice']
+      ]
+    ];
+    expect(
+        await config(TranslationService.google)
+            .translate(['Hello Alice'], client: client, glossary: glossary),
+        ['你好 爱丽丝']);
+    expect(
+        adapter.requests.single.queryParameters['q'], 'Hello __PICA_TERM_0__');
+    adapter.response = [
+      [
+        ['你好', 'Hello Alice']
+      ]
+    ];
+    await expectLater(
+        config(TranslationService.google)
+            .translate(['Hello Alice'], client: client, glossary: glossary),
+        throwsA(isA<TranslationError>()));
   });
 }

@@ -14,6 +14,7 @@ import 'ocr_types.dart';
 import 'page_renderer.dart';
 import 'translation_models.dart';
 import 'translation_provider.dart';
+import 'translation_glossary.dart';
 
 part 'translation_library.dart';
 
@@ -32,6 +33,9 @@ class PageTranslation extends ChangeNotifier {
         'digest TEXT NOT NULL, blocks TEXT NOT NULL)');
     _db.execute('CREATE TABLE IF NOT EXISTS books (source TEXT NOT NULL, '
         'book TEXT NOT NULL, title TEXT NOT NULL, PRIMARY KEY(source, book))');
+    _db.execute('CREATE TABLE IF NOT EXISTS glossaries (source TEXT NOT NULL, '
+        'book TEXT NOT NULL, language TEXT NOT NULL, terms TEXT NOT NULL, '
+        'PRIMARY KEY(source, book, language))');
   }
   static final instance =
       PageTranslation('${App.dataPath}/page_translation.db', (image) async {
@@ -42,6 +46,27 @@ class PageTranslation extends ChangeNotifier {
   final Database _db;
   final ReadPageText readText;
   void _changed() => notifyListeners();
+  TranslationGlossary glossary(String source, String book, String language) {
+    final row = _db.select(
+        'SELECT terms FROM glossaries WHERE source=? AND book=? AND language=?',
+        [source, book, language]).firstOrNull;
+    return TranslationGlossary.fromJson(
+        row == null ? null : jsonDecode(row['terms']));
+  }
+
+  void saveGlossary(
+      String source, String book, String language, TranslationGlossary value) {
+    if (value.terms.isEmpty) {
+      _db.execute(
+          'DELETE FROM glossaries WHERE source=? AND book=? AND language=?',
+          [source, book, language]);
+    } else {
+      _db.execute('INSERT OR REPLACE INTO glossaries VALUES (?, ?, ?, ?)',
+          [source, book, language, jsonEncode(value.terms)]);
+    }
+    notifyListeners();
+  }
+
   final _running = <String, Future<Uint8List?>>{};
   String _id(PageIdentity p, String lang) =>
       jsonEncode([p.source, p.book, p.chapter, p.index, lang]);
@@ -198,7 +223,7 @@ class PageTranslation extends ChangeNotifier {
     dispose();
   }
 
-  Future<void> clearResults() async {
+  Future<void> clearResults({bool clearGlossaries = false}) async {
     for (final pending in _running.values.toList()) {
       try {
         await pending;
@@ -208,6 +233,7 @@ class PageTranslation extends ChangeNotifier {
     }
     _db.execute('DELETE FROM results');
     _db.execute('DELETE FROM books');
+    if (clearGlossaries) _db.execute('DELETE FROM glossaries');
     await CacheManager().deleteKeyword('translation-v1-');
     notifyListeners();
   }

@@ -87,6 +87,7 @@ class ReaderTranslationTasks {
       throw StateError('Provider changed');
     }
     final book = _book(c['book']);
+    final glossary = TranslationGlossary.fromJson(c['glossary']);
     final int order = c['order'];
     final res = await book.loadEp(order);
     if (res.error || res.data.length != task.total) {
@@ -99,7 +100,9 @@ class ReaderTranslationTasks {
           c['target'],
           () => book.translationBytes(order, index, urls[index]), (lines) {
         beforeSend();
-        return config.forTarget(c['target']).translate(lines);
+        return config
+            .forTarget(c['target'])
+            .translate(lines, glossary: glossary);
       }, onJoin: beforeSend, bookTitle: book.title);
     };
   }
@@ -107,6 +110,8 @@ class ReaderTranslationTasks {
   static void enqueue(
       ReadingData book, int order, int count, TranslationConfig config) {
     final page = book.translationPage(order, 0);
+    final glossary = PageTranslation.instance
+        .glossary(page.source, page.book, config.target);
     final id = jsonEncode([
       page.source,
       page.book,
@@ -114,7 +119,8 @@ class ReaderTranslationTasks {
       config.target,
       config.base,
       config.model,
-      if (config.service != TranslationService.openai) config.service.name
+      if (config.service != TranslationService.openai) config.service.name,
+      if (glossary.terms.isNotEmpty) glossary.revision
     ]);
     queue.enqueue(
         id,
@@ -125,7 +131,8 @@ class ReaderTranslationTasks {
           'base': config.base,
           'model': config.model,
           'service': config.service.name,
-          'target': config.target
+          'target': config.target,
+          'glossary': glossary.terms
         },
         count);
   }

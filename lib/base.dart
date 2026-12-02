@@ -469,7 +469,7 @@ Future<void> clearAppdata() async {
       await SecretStoreRegistry.instance.delete(TranslationConfig.storageKey);
     }
     if (await File('${App.dataPath}/page_translation.db').exists()) {
-      await PageTranslation.instance.clearResults();
+      await PageTranslation.instance.clearResults(clearGlossaries: true);
     }
     var s = await SharedPreferences.getInstance();
     await s.clear();

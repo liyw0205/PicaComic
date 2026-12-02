@@ -442,6 +442,7 @@ extension ToolBar on ComicReadingPage {
             enabled: !busy && logic.urls.isNotEmpty,
             child: Text('预翻译本章'.tl)),
         PopupMenuItem(value: 'tasks', child: Text('翻译任务'.tl)),
+        PopupMenuItem(value: 'glossary', child: Text('本书术语表'.tl)),
         CheckedPopupMenuItem(
             value: 'book',
             checked: logic.autoLanguage != null,
@@ -458,6 +459,22 @@ extension ToolBar on ComicReadingPage {
     if (!_isCurrentReader(logic)) return;
     if (action == 'tasks') {
       App.to(context, () => const ChapterTranslationTasksPage());
+      return;
+    }
+    if (action == 'glossary') {
+      try {
+        final config = await TranslationConfig.load();
+        if (!context.mounted || !_isCurrentReader(logic)) return;
+        App.to(
+            context,
+            () => TranslationGlossaryPage(
+                source: readingData.sourceKey,
+                book: readingData.id,
+                title: readingData.title,
+                language: config?.target ?? TranslationConfig.languages.first));
+      } catch (_) {
+        showToast(message: '无法读取翻译设置'.tl);
+      }
       return;
     }
     if (action == 'original') {
@@ -510,11 +527,13 @@ extension ToolBar on ComicReadingPage {
       }
       if (index < 0 || index >= urls.length) return;
       final id = readingData.translationPage(order, index);
+      final glossary =
+          PageTranslation.instance.glossary(id.source, id.book, config.target);
       final result = await PageTranslation.instance.translate(
           id,
           config.target,
           () => readingData.translationBytes(order, index, urls[index]),
-          config.translate,
+          (lines) => config!.translate(lines, glossary: glossary),
           bookTitle: readingData.title,
           replace: action == 'replace');
       if (!current()) return;

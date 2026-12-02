@@ -3,6 +3,8 @@ library pica_reader;
 import 'dart:async';
 import 'dart:ffi' show Abi;
 import 'dart:io';
+import '../../foundation/page_translation/translation_glossary.dart';
+import '../settings/translation_glossary_page.dart';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';

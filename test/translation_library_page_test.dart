@@ -69,7 +69,7 @@ void main() {
     await tester.enterText(find.byType(TextField), 'hello');
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('42'), findsOneWidget);
-    await tester.tap(find.byTooltip('校对译文'));
+    await tester.tap(find.text('42'));
     await tester.pumpAndSettle();
     expect(find.text('Hello world'), findsOneWidget);
     await tester.enterText(find.byType(TextField).last, '校对后的文字');
