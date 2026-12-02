@@ -1309,16 +1309,18 @@ class NhentaiNetwork {
   }
 
   // 一页 25 个
-  Future<Res<List<NhentaiComicBrief>>> getFavorites(int page) async {
+  Future<Res<List<NhentaiComicBrief>>> getFavorites(int page,
+      {String? query}) async {
     if (!logged && !_hasStoredLogin()) {
       return const Res(null, errorMessage: "login required");
     }
     if (_authorizationHeader() == null && !await refreshAuthTokens()) {
       return const Res(null, errorMessage: "login required");
     }
-    final apiUrl = Uri.parse("$baseUrl/api/v2/favorites").replace(
-      queryParameters: {"page": page.toString()},
-    ).toString();
+    final keyword = query?.trim() ?? '';
+    final parameters = {'page': '$page', if (keyword.isNotEmpty) 'q': keyword};
+    final apiUrl = Uri.parse("$baseUrl/api/v2/favorites")
+        .replace(queryParameters: parameters).toString();
     final apiRes = await _apiGet(apiUrl);
     final apiItems = _findApiList(apiRes.dataOrNull);
     if (apiRes.success && apiItems != null) {
@@ -1332,7 +1334,9 @@ class NhentaiNetwork {
       return Res.fromErrorRes(apiRes);
     }
 
-    var res = await get("$baseUrl/user/favorites?page=$page");
+    final url = Uri.parse("$baseUrl/user/favorites")
+        .replace(queryParameters: parameters);
+    var res = await get(url.toString());
     if (res.error) {
       return Res.fromErrorRes(res);
     }
@@ -1340,14 +1344,16 @@ class NhentaiNetwork {
       var document = parse(res.data);
       final tagIdsById = nhentaiTagIdsFromFetchedData(document);
       var comics = document.querySelectorAll("div.gallery");
-      var lastPagination = document
+      final lastLink = document
           .querySelector("section.pagination > a.last")
-          ?.attributes["href"]
-          ?.nums;
+          ?.attributes["href"];
+      final lastPage = lastLink == null ? null :
+          int.tryParse(Uri.tryParse(lastLink)?.queryParameters['page'] ?? '');
+      final hasNext = document.querySelector("section.pagination a.next") != null;
       return Res(
           removeNullValue(List.generate(
               comics.length, (index) => parseComic(comics[index], tagIdsById))),
-          subData: lastPagination == null ? 1 : int.parse(lastPagination));
+          subData: lastPage ?? (hasNext ? null : page));
     } catch (e, s) {
       LogManager.addLog(
           LogLevel.error, "Data Analyse", "${safeNetworkError(e)}\n$s");

@@ -8,6 +8,8 @@ import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'network_search_page.dart';
+import 'random_favorite.dart';
 
 class NetworkFavoritePage extends StatelessWidget {
   const NetworkFavoritePage(this.data, {super.key});
@@ -22,9 +24,55 @@ class NetworkFavoritePage extends StatelessWidget {
   }
 }
 
-class _NormalFavoritePage extends ComicsPage<BaseComic> {
+abstract class _FavoriteComicsPage extends ComicsPage<BaseComic> {
+  const _FavoriteComicsPage();
+
+  FavoriteData get data;
+  String? get folderID => null;
+
+  @override
+  String get sourceKey {
+    for (final source in ComicSource.sources) {
+      if (identical(source.favoriteData, data)) return source.key;
+    }
+    return data.key;
+  }
+
+  @override
+  Widget get header => SliverToBoxAdapter(
+        child: Builder(builder: (context) {
+          final logic =
+              StateController.findOrNull<ComicsPageLogic<BaseComic>>(tag: tag);
+          final pages =
+              logic?.dividedComics?.values ?? const <List<BaseComic>>[];
+          final loaded = logic?.comics ?? const <BaseComic>[];
+          return Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+            IconButton(
+              tooltip: '搜索当前收藏夹'.tl,
+              icon: const Icon(Icons.search),
+              onPressed: () => context.to(() => NetworkFavoriteSearchPage(
+                  data, sourceKey, title ?? data.title,
+                  folderId: folderID)),
+            ),
+            IconButton(
+              tooltip: '从已加载的收藏随机打开'.tl,
+              icon: const Icon(Icons.shuffle),
+              onPressed: loaded.isEmpty && !pages.any((page) => page.isNotEmpty)
+                  ? null
+                  : () => openRandomFavorite(
+                      context,
+                      networkFavoritePicks(sourceKey,
+                          loaded.followedBy(pages.expand((page) => page)))),
+            ),
+          ]);
+        }),
+      );
+}
+
+class _NormalFavoritePage extends _FavoriteComicsPage {
   const _NormalFavoritePage(this.data);
 
+  @override
   final FavoriteData data;
 
   @override
@@ -37,9 +85,6 @@ class _NormalFavoritePage extends ComicsPage<BaseComic> {
 
   @override
   String? get title => null;
-
-  @override
-  String get sourceKey => data.key;
 
   @override
   List<ComicTileMenuOption>? get addonMenuOptions {
@@ -405,11 +450,13 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
   }
 }
 
-class _FavoriteFolder extends ComicsPage<BaseComic> {
+class _FavoriteFolder extends _FavoriteComicsPage {
   const _FavoriteFolder(this.data, this.folderID, this.title);
 
+  @override
   final FavoriteData data;
 
+  @override
   final String folderID;
 
   @override
@@ -421,8 +468,5 @@ class _FavoriteFolder extends ComicsPage<BaseComic> {
   }
 
   @override
-  String? get tag => "Favorites Folder $folderID";
-
-  @override
-  String get sourceKey => data.key;
+  String? get tag => "Favorites Folder ${data.key} $folderID";
 }

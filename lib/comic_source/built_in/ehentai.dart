@@ -33,23 +33,11 @@ final ehentai = ComicSource.named(
     multiFolder: true,
     loadComic: (i, [folderId]) {
       if (i == 1) {
-        _EhentaiGalleriesLoader.instances['favorite'] =
-            _EhentaiGalleriesLoader(firstPageLoader: () async {
-          Res<Galleries> res;
-          if (folderId == '-1') {
-            res = await EhNetwork().getGalleries(
-                "${EhNetwork().ehBaseUrl}/favorites.php",
-                favoritePage: true);
-          } else {
-            res = await EhNetwork().getGalleries(
-                "${EhNetwork().ehBaseUrl}/favorites.php?favcat=$folderId",
-                favoritePage: true);
-          }
-          return res;
-        });
+        _EhentaiGalleriesLoader.instances['favorite'] = _favoriteLoader(folderId);
       }
       return _EhentaiGalleriesLoader.instances['favorite']!(i);
     },
+    searchFavorites: (keyword, folder) => _favoriteLoader(folder, keyword).call,
     loadFolders: ([cid]) async {
       var e = await EhNetwork().getGalleries(
           "${EhNetwork().ehBaseUrl}/favorites.php",
@@ -621,6 +609,20 @@ class _SearchOptionsState extends State<_SearchOptions> {
     );
   }
 }
+
+Uri ehFavoritesUri(String baseUrl, String? folder, [String? keyword]) {
+  final params = {
+    if (folder != null && folder != '-1') 'favcat': folder,
+    if (keyword != null && keyword.trim().isNotEmpty) 'f_search': keyword.trim(),
+  };
+  final uri = Uri.parse('$baseUrl/favorites.php');
+  return params.isEmpty ? uri : uri.replace(queryParameters: params);
+}
+
+_EhentaiGalleriesLoader _favoriteLoader(String? folder, [String? keyword]) =>
+    _EhentaiGalleriesLoader(firstPageLoader: () => EhNetwork().getGalleries(
+        ehFavoritesUri(EhNetwork().ehBaseUrl, folder, keyword).toString(),
+        favoritePage: true));
 
 class _EhentaiGalleriesLoader {
   static final instances = <String, _EhentaiGalleriesLoader>{};

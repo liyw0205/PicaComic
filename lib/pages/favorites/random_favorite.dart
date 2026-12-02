@@ -20,6 +20,15 @@ class _LocalComic extends CustomComic {
 
 typedef FavoritePick = ({String source, String id, String cover});
 
+Iterable<FavoritePick> networkFavoritePicks(
+    String source, Iterable<BaseComic> items) sync* {
+  for (final item in items) {
+    if (isBlocked(item) == null) {
+      yield (source: source, id: item.id, cover: item.cover);
+    }
+  }
+}
+
 Iterable<FavoritePick> localFavoritePicks(Iterable<FavoriteItem> items) sync* {
   for (final item in items) {
     final source = item.type.comicSourceOrNull;

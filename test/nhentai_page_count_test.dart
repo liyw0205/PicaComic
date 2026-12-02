@@ -583,6 +583,16 @@ void main() {
       '/user/favorites',
     ]);
     expect(adapter.requests.last.uri.queryParameters['page'], '1');
+    expect(
+        adapter.requests.first.uri.queryParameters.containsKey('q'), isFalse);
+    adapter.requests.clear();
+    final filtered =
+        await nhentai.favoriteData!.searchFavorites!('  作者 & #42  ', null)(2);
+    expect(filtered.success, isTrue, reason: filtered.errorMessage);
+    expect(adapter.requests.length, 2);
+    for (final request in adapter.requests) {
+      expect(request.uri.queryParameters, {'q': '作者 & #42', 'page': '2'});
+    }
   });
 
   test('HTML detail fallback exposes embedded favorite state', () async {

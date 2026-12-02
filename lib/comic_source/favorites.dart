@@ -1,6 +1,7 @@
 part of comic_source;
 
 typedef AddOrDelFavFunc = Future<Res<bool>> Function(String comicId, String folderId, bool isAdding);
+typedef FavoritePageLoader = Future<Res<List<BaseComic>>> Function(int page);
 
 class FavoriteData{
   final String key;
@@ -10,6 +11,9 @@ class FavoriteData{
   final bool multiFolder;
 
   final Future<Res<List<BaseComic>>> Function(int page, [String? folder]) loadComic;
+
+  /// Creates an independent pager for one submitted site search.
+  final FavoritePageLoader Function(String keyword, String? folder)? searchFavorites;
 
   /// key-id, value-name
   ///
@@ -32,6 +36,7 @@ class FavoriteData{
     required this.title,
     required this.multiFolder,
     required this.loadComic,
+    this.searchFavorites,
     this.loadFolders,
     this.deleteFolder,
     this.addFolder,
