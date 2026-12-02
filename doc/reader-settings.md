@@ -1,6 +1,6 @@
 # 单书阅读设置
 
-状态：3a-1 已实现，本地验收通过，候选版本 `4.3.108+4411`，待 tag CI 与发行资产核验。时钟、电量和图片增强按[整合方案](fork-integration.md)另行交付。
+状态：3a-1 已于 `v4.3.108+4411` 发布并核验。时钟、电量和图片增强按[整合方案](fork-integration.md)另行交付。
 
 ## 设置范围
 
@@ -33,5 +33,7 @@
 - 阅读器翻译、图片订阅、收藏及备份相关回归继续作为发布前检查；平台接口测试使用模拟通道，不表示已完成设备实测。
 
 本地阅读器、翻译及备份相关组合 290 项通过、1 项真实模型 widget 跳过；单书设置、同步及凭据组合 57 项通过（包含重复的单书设置测试，不与前者累加）。最后增强的 17 项单书测试全部通过，包含偶数原图页在六模式及首页单双之间往返保页。静态基线 0 errors/0 warnings，格式、async-boundary 与 diff 检查通过。
+
+`v4.3.108` 的 [tag CI](https://github.com/liyw0205/PicaComic/actions/runs/46948064424) 全量 1425 项通过、1 项真实模型 widget 跳过，native curl 7 项通过，静态基线 0 errors/0 warnings。四种 APK、版本/提交/tag、元数据、SHA-256 与 tag 间中文更新日志一致；arm64 APK 为 27,864,390 字节，比上版增加 944 字节，完整下载摘要与 ZIP CRC 校验通过，ONNX 运行库未变。
 
 实现入口：`lib/foundation/reader_settings.dart`、`reader_settings_data.dart`（同目录），以及 `lib/pages/reader/reading_logic.dart`、`reading_settings.dart`、`touch_control.dart`、`image_view.dart`、`tool_bar.dart` 和普通设置/分类恢复调用链。
