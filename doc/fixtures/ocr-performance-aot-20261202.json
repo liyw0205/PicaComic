@@ -1,0 +1,222 @@
+{
+  "runtime": "3.12.2 (stable) (Tue Jun 9 01:11:39 2026 -0700) on \"android_arm64\"",
+  "execution": "Dart AOT",
+  "fixture": "test/fixtures/page_translation/sample_page.png",
+  "librarySha256": "fd3d7cfc1f22183537d59e96312a112b6ea90b2893ad3c999fe2ea65bae313b2",
+  "modelSha256": {
+    "det.onnx": "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
+    "rec.onnx": "5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5",
+    "dict.txt": "d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b"
+  },
+  "notes": "Repeated fixture, real models, no translation API or Flutter rendering. RSS includes VM and decode; not release app memory.",
+  "cases": [
+    {
+      "mode": "per-page",
+      "pages": 6,
+      "elapsedMs": 3108.152,
+      "sampledRssBefore": 22290432,
+      "sampledRssAfter": 50843648,
+      "processMaxRss": 314101760,
+      "runs": [
+        {
+          "elapsedMs": 525.334
+        },
+        {
+          "elapsedMs": 538.265
+        },
+        {
+          "elapsedMs": 506.295
+        },
+        {
+          "elapsedMs": 506.94
+        },
+        {
+          "elapsedMs": 495.593
+        },
+        {
+          "elapsedMs": 535.709
+        }
+      ]
+    },
+    {
+      "mode": "reuse-1-thread",
+      "pages": 6,
+      "elapsedMs": 3124.462,
+      "sampledRssBefore": 22433792,
+      "sampledRssAfter": 47808512,
+      "processMaxRss": 346574848,
+      "runs": [
+        {
+          "threads": 1,
+          "setupMs": 125.251,
+          "pages": [
+            {
+              "elapsedMs": 529.868,
+              "detectMs": 315.952,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 214614016
+            },
+            {
+              "elapsedMs": 506.524,
+              "detectMs": 294.274,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 321744896
+            },
+            {
+              "elapsedMs": 477.763,
+              "detectMs": 265.82,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 322011136
+            },
+            {
+              "elapsedMs": 488.67,
+              "detectMs": 274.493,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 322633728
+            },
+            {
+              "elapsedMs": 487.727,
+              "detectMs": 275.537,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 325337088
+            },
+            {
+              "elapsedMs": 480.406,
+              "detectMs": 273.694,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 324853760
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "mode": "reuse-2-threads",
+      "pages": 6,
+      "elapsedMs": 2293.804,
+      "sampledRssBefore": 22216704,
+      "sampledRssAfter": 47767552,
+      "processMaxRss": 346669056,
+      "runs": [
+        {
+          "threads": 2,
+          "setupMs": 124.828,
+          "pages": [
+            {
+              "elapsedMs": 380.245,
+              "detectMs": 218.43,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 212824064
+            },
+            {
+              "elapsedMs": 365.243,
+              "detectMs": 199.295,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 322121728
+            },
+            {
+              "elapsedMs": 339.805,
+              "detectMs": 183.06,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 322441216
+            },
+            {
+              "elapsedMs": 341.442,
+              "detectMs": 185.166,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 322990080
+            },
+            {
+              "elapsedMs": 363.605,
+              "detectMs": 186.599,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 323043328
+            },
+            {
+              "elapsedMs": 351.221,
+              "detectMs": 191.751,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 323055616
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "mode": "two-workers",
+      "pages": 6,
+      "elapsedMs": 1959.151,
+      "sampledRssBefore": 22208512,
+      "sampledRssAfter": 52912128,
+      "processMaxRss": 644734976,
+      "runs": [
+        {
+          "threads": 1,
+          "setupMs": 144.952,
+          "pages": [
+            {
+              "elapsedMs": 592.976,
+              "detectMs": 353.896,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 386916352
+            },
+            {
+              "elapsedMs": 591.942,
+              "detectMs": 348.547,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 603672576
+            },
+            {
+              "elapsedMs": 568.13,
+              "detectMs": 324.94,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 609296384
+            }
+          ]
+        },
+        {
+          "threads": 1,
+          "setupMs": 140.128,
+          "pages": [
+            {
+              "elapsedMs": 609.499,
+              "detectMs": 369.171,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 392364032
+            },
+            {
+              "elapsedMs": 603.637,
+              "detectMs": 355.383,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 624902144
+            },
+            {
+              "elapsedMs": 578.751,
+              "detectMs": 335.091,
+              "boxes": 7,
+              "blocks": 4,
+              "sampledRss": 327913472
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
