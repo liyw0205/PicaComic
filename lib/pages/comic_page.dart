@@ -830,6 +830,20 @@ class ComicPageLogic<T extends Object> extends StateController {
       history = loadedHistory;
       loading = false;
       update();
+      final model = res.data;
+      if (!isDisposed &&
+          generation == _requestGeneration &&
+          model is HistoryMixin &&
+          HistoryManager().isOpen) {
+        unawaited(HistoryManager()
+            .addBrowsingHistory(
+              History.fromModel(model: model, ep: 0, page: 0),
+            )
+            .catchError((Object error, StackTrace stack) {
+          LogManager.addLog(LogLevel.error, 'Browsing History',
+              'Failed to save visit: ${safeNetworkError(error)}\n$stack');
+        }));
+      }
     } catch (error) {
       if (isDisposed || generation != _requestGeneration) return;
       message = safeNetworkError(error);

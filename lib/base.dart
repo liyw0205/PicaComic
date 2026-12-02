@@ -481,6 +481,7 @@ Future<void> clearAppdata() async {
       }
     }
     await oldAppdata.history.clearHistory();
+    await oldAppdata.history.clearBrowsingHistory();
     appdata = Appdata();
     await appdata.readData();
     await eraseCache();

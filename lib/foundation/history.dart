@@ -263,6 +263,16 @@ class HistoryManager {
               .select('select * from history;')
               .map(History.fromRow)
               .toList();
+          final hasBrowsing = source.select(
+            "select 1 from sqlite_master where type = 'table' and name = ?;",
+            ['browsing_history'],
+          ).isNotEmpty;
+          final browsing = hasBrowsing
+              ? source
+                  .select('select * from browsing_history;')
+                  .map(History.fromRow)
+                  .toList()
+              : histories;
           final hasImages = source.select(
             "select 1 from sqlite_master where type = 'table' and name = ?;",
             ['image_favorites'],
@@ -283,6 +293,9 @@ class HistoryManager {
           _transaction(() {
             for (final history in histories) {
               _insertHistory(history, updateTime: false);
+            }
+            for (final history in browsing) {
+              _insertBrowsingHistory(history);
             }
             for (final image in images) {
               _db.execute('''
@@ -364,9 +377,32 @@ class HistoryManager {
       _db.execute('''
       create index if not exists history_time_target on history(time DESC, target);
     ''');
+      _db.execute('''
+        create table if not exists browsing_history (
+          target text not null,
+          title text,
+          subtitle text,
+          cover text,
+          time int,
+          type int not null,
+          ep int,
+          page int,
+          readEpisode text,
+          max_page int,
+          primary key (type, target)
+        );
+        create index if not exists browsing_time_target_type
+          on browsing_history(time DESC, target, type);
+      ''');
       ImageFavoriteManager._init(_db);
-      if ((_db.select('PRAGMA user_version;').single[0] as int) < 1) {
-        _db.execute('PRAGMA user_version = 1;');
+      if ((_db.select('PRAGMA user_version;').single[0] as int) < 2) {
+        // Existing reading entries are the only known visits before this feature.
+        _db.execute('''
+          insert or ignore into browsing_history
+            (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page)
+          select target, title, subtitle, cover, time, type, 0, 0, '', null from history;
+        ''');
+        _db.execute('PRAGMA user_version = 2;');
       }
     });
 
@@ -388,6 +424,7 @@ class HistoryManager {
           _transaction(() {
             for (final history in histories) {
               _insertHistory(history, updateTime: false);
+              _insertBrowsingHistory(history);
             }
           });
         } finally {
@@ -404,8 +441,55 @@ class HistoryManager {
   ///
   /// This function would be called when user start reading.
   Future<void> addHistory(History newItem) => DataMaintenance.run(() {
-        _insertHistory(newItem);
+        _transaction(() {
+          _insertHistory(newItem);
+          _insertBrowsingHistory(newItem);
+        });
         _rememberHistoryPresence(newItem.target, true);
+        return saveData();
+      });
+
+  Future<void> addBrowsingHistory(History history) => DataMaintenance.run(() {
+        _insertBrowsingHistory(history);
+        _refreshMePage();
+        return saveData();
+      });
+
+  void _insertBrowsingHistory(History history) {
+    _db.execute('''
+      insert into browsing_history
+        (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page)
+      values (?, ?, ?, ?, ?, ?, 0, 0, '', null)
+      on conflict(type, target) do update set
+        title = excluded.title, subtitle = excluded.subtitle,
+        cover = excluded.cover, time = excluded.time
+      where excluded.time >= browsing_history.time;
+    ''', [
+      history.target,
+      history.title,
+      history.subtitle,
+      history.cover,
+      history.time.millisecondsSinceEpoch,
+      history.type.value
+    ]);
+  }
+
+  void _refreshMePage() {
+    scheduleMicrotask(() {
+      StateController.findOrNull(tag: "me_page")?.update();
+    });
+  }
+
+  Future<void> clearBrowsingHistory() => DataMaintenance.run(() {
+        _db.execute('delete from browsing_history;');
+        _refreshMePage();
+        return saveData();
+      });
+
+  Future<void> removeBrowsingHistory(History history) => DataMaintenance.run(() {
+        _db.execute('delete from browsing_history where type = ? and target = ?;',
+            [history.type.value, history.target]);
+        _refreshMePage();
         return saveData();
       });
 
@@ -442,18 +526,31 @@ class HistoryManager {
   ///退出阅读器时调用此函数, 修改阅读位置
   Future<void> saveReadHistory(History history, [bool updateMePage = true]) =>
       DataMaintenance.run(() async {
-        _db.execute("""
-        update history
-        set time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
-        where target == ?;
-    """, [
-          DateTime.now().millisecondsSinceEpoch,
-          history.ep,
-          history.page,
-          history.readEpisode.join(','),
-          history.maxPage,
-          history.target
-        ]);
+        final now = DateTime.now();
+        _transaction(() {
+          _db.execute("""
+            update history
+            set time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
+            where target == ?;
+          """, [
+            now.millisecondsSinceEpoch,
+            history.ep,
+            history.page,
+            history.readEpisode.join(','),
+            history.maxPage,
+            history.target
+          ]);
+          _insertBrowsingHistory(History(
+            history.type,
+            now,
+            history.title,
+            history.subtitle,
+            history.cover,
+            0,
+            0,
+            history.target,
+          ));
+        });
         if (updateMePage) {
           scheduleMicrotask(() {
             StateController.findOrNull(tag: "me_page")?.update();
@@ -521,7 +618,12 @@ class HistoryManager {
   }
 
   /// Keyset pagination stays stable when preceding rows are deleted or added.
-  List<History> getPage({int limit = 60, History? after, String keyword = ''}) {
+  List<History> getPage({
+    int limit = 60,
+    History? after,
+    String keyword = '',
+    bool browsing = false,
+  }) {
     if (limit <= 0) return [];
     final conditions = <String>[];
     final parameters = <Object?>[];
@@ -534,18 +636,21 @@ class HistoryManager {
       parameters.addAll([normalizedKeyword, normalizedKeyword]);
     }
     if (after != null) {
-      conditions.add('(time <= ? and (time < ? or target > ?))');
+      conditions.add(browsing
+          ? '(time <= ? and (time < ? or target > ? or (target = ? and type > ?)))'
+          : '(time <= ? and (time < ? or target > ?))');
       parameters.addAll([
         after.time.millisecondsSinceEpoch,
         after.time.millisecondsSinceEpoch,
         after.target
       ]);
+      if (browsing) parameters.addAll([after.target, after.type.value]);
     }
     parameters.add(limit);
     final rows = _db.select('''
-      select * from history
+      select * from ${browsing ? 'browsing_history' : 'history'}
       ${conditions.isEmpty ? '' : 'where ${conditions.join(' and ')}'}
-      order by time DESC, target ASC limit ?;
+      order by time DESC, target ASC${browsing ? ', type ASC' : ''} limit ?;
     ''', parameters);
     return rows.map(History.fromRow).toList();
   }
@@ -579,23 +684,17 @@ class HistoryManager {
   }
 
   /// 获取最近阅读的漫画
-  List<History> getRecent() {
-    var res = _db.select("""
-      select * from history
-      order by time DESC, target ASC
-      limit 20;
-    """);
-    return res.map((element) => History.fromRow(element)).toList();
-  }
+  List<History> getRecent({bool browsing = false}) =>
+      getPage(limit: 20, browsing: browsing);
 
   /// 获取历史记录的数量，可按与 [getPage] 相同的关键词过滤。
-  int count({String keyword = ''}) {
+  int count({String keyword = '', bool browsing = false}) {
     final normalizedKeyword = keyword.trim().toLowerCase();
     final parameters = normalizedKeyword.isEmpty
         ? const <Object?>[]
         : <Object?>[normalizedKeyword, normalizedKeyword];
     final rows = _db.select('''
-      select count(*) as total from history
+      select count(*) as total from ${browsing ? 'browsing_history' : 'history'}
       ${normalizedKeyword.isEmpty ? '' : '''
       where instr(pica_lower(title), ?) > 0
          or instr(pica_lower(subtitle), ?) > 0

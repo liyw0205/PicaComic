@@ -286,6 +286,13 @@ class _SideBarBody extends StatelessWidget {
               toPage(() => const HistoryPage());
             }),
         buildItem(
+            icon: Icons.visibility_outlined,
+            title: '浏览记录'.tl,
+            onTap: () {
+              StateController.find<WindowFrameController>().openSideBar();
+              toPage(() => const BrowsingHistoryPage());
+            }),
+        buildItem(
             icon: Icons.download_outlined,
             title: '已下载'.tl,
             onTap: () {

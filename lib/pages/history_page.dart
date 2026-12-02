@@ -15,10 +15,17 @@ import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/components/components.dart';
 
 class HistoryPage extends StatefulWidget {
-  const HistoryPage({Key? key}) : super(key: key);
+  const HistoryPage({Key? key, this.browsing = false}) : super(key: key);
+
+  final bool browsing;
 
   @override
   State<HistoryPage> createState() => _HistoryPageState();
+}
+
+// The sidebar identifies duplicate routes by widget type.
+class BrowsingHistoryPage extends HistoryPage {
+  const BrowsingHistoryPage({super.key}) : super(browsing: true);
 }
 
 class _HistoryPageState extends State<HistoryPage> {
@@ -50,7 +57,9 @@ class _HistoryPageState extends State<HistoryPage> {
     comics.clear();
     _hasMore = true;
     _loadingPage = false;
-    if (!searchMode) _totalCount = HistoryManager().count();
+    if (!searchMode) {
+      _totalCount = HistoryManager().count(browsing: widget.browsing);
+    }
     _loadPage();
   }
 
@@ -59,6 +68,7 @@ class _HistoryPageState extends State<HistoryPage> {
       limit: _pageSize,
       after: comics.isEmpty ? null : comics.last,
       keyword: searchMode ? keyword : '',
+      browsing: widget.browsing,
     );
     comics.addAll(page);
     _hasMore = page.length == _pageSize;
@@ -90,8 +100,15 @@ class _HistoryPageState extends State<HistoryPage> {
       context: context,
       builder: (_) => _HistoryRemovalDialog(
         clearAll: history == null,
+        browsing: widget.browsing,
         onRemove: () async {
-          if (history == null) {
+          if (widget.browsing) {
+            if (history == null) {
+              await manager.clearBrowsingHistory();
+            } else {
+              await manager.removeBrowsingHistory(history);
+            }
+          } else if (history == null) {
             await manager.clearHistory();
           } else {
             await manager.remove(history.target);
@@ -118,7 +135,7 @@ class _HistoryPageState extends State<HistoryPage> {
         },
       );
     } else {
-      return Text("${"历史记录".tl}($_totalCount)");
+      return Text("${(widget.browsing ? "浏览记录" : "历史记录").tl}($_totalCount)");
     }
   }
 
@@ -157,7 +174,15 @@ class _HistoryPageState extends State<HistoryPage> {
               )
             ],
           ),
-          buildComics(comics),
+          if (comics.isEmpty && widget.browsing)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Center(child: Text("没有找到漫画".tl)),
+              ),
+            )
+          else
+            buildComics(comics),
           SliverPadding(
             padding:
                 EdgeInsets.only(top: MediaQuery.of(context).padding.bottom),
@@ -181,7 +206,9 @@ class _HistoryPageState extends State<HistoryPage> {
           [],
         );
         return NormalComicTile(
-          key: Key(history.target),
+          key: widget.browsing
+              ? ValueKey((history.type.value, history.target))
+              : Key(history.target),
           sourceKey: history.type.comicSource?.key,
           onLongTap: () => unawaited(_confirmRemoval(history)),
           description_: timeToString(history.time),
@@ -198,20 +225,28 @@ class _HistoryPageState extends State<HistoryPage> {
             if (history.type == HistoryType.hitomi)
               "Referer": "https://hitomi.la/"
           },
-          onTap: () {
-            toComicPageWithHistory(context, history);
-          },
+          onTap: () => unawaited(_openComic(history)),
         );
       }),
       gridDelegate: SliverGridDelegateWithComics(),
     );
   }
+
+  Future<void> _openComic(History history) async {
+    await toComicPageWithHistory(context, history);
+    if (mounted) setState(_reload);
+  }
 }
 
 class _HistoryRemovalDialog extends StatefulWidget {
-  const _HistoryRemovalDialog({required this.clearAll, required this.onRemove});
+  const _HistoryRemovalDialog({
+    required this.clearAll,
+    required this.onRemove,
+    this.browsing = false,
+  });
 
   final bool clearAll;
+  final bool browsing;
   final Future<void> Function() onRemove;
 
   @override
@@ -259,7 +294,10 @@ class _HistoryRemovalDialogState extends State<_HistoryRemovalDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(widget.clearAll ? "要清除历史记录吗?".tl : "要删除这条历史记录吗".tl),
+            Text((widget.browsing
+                    ? (widget.clearAll ? "要清除浏览记录吗?" : "要删除这条浏览记录吗")
+                    : (widget.clearAll ? "要清除历史记录吗?" : "要删除这条历史记录吗"))
+                .tl),
             if (_failed)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -289,13 +327,13 @@ class _HistoryRemovalDialogState extends State<_HistoryRemovalDialog> {
   }
 }
 
-void toComicPageWithHistory(BuildContext context, History history) {
+Future<void> toComicPageWithHistory(BuildContext context, History history) async {
   var source = history.type.comicSource;
   if (source == null) {
     showToast(message: "Comic Source Not Found");
     return;
   }
-  context.to(
+  await context.to<void>(
     () => ComicPage(
       sourceKey: source.key,
       id: history.target,

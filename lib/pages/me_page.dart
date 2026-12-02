@@ -38,6 +38,8 @@ class MePage extends StatelessWidget {
                   height: 12,
                 ),
                 buildHistory(context),
+                const SizedBox(height: 12),
+                buildHistory(context, browsing: true),
                 if (shouldShowTwoPanel)
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -101,10 +103,11 @@ class MePage extends StatelessWidget {
     );
   }
 
-  Widget buildHistory(BuildContext context) {
-    var history = HistoryManager().getRecent();
+  Widget buildHistory(BuildContext context, {bool browsing = false}) {
+    var history = HistoryManager().getRecent(browsing: browsing);
     return InkWell(
-      onTap: () => context.to(() => const HistoryPage()),
+      onTap: () => context.to(
+          () => browsing ? const BrowsingHistoryPage() : const HistoryPage()),
       mouseCursor: SystemMouseCursors.click,
       borderRadius: BorderRadius.circular(12),
       child: Card.outlined(
@@ -116,8 +119,10 @@ class MePage extends StatelessWidget {
           child: Column(
             children: [
               ListTile(
-                leading: const Icon(Icons.history),
-                title: Text("${"历史记录".tl}(${HistoryManager().count()})"),
+                leading:
+                    Icon(browsing ? Icons.visibility_outlined : Icons.history),
+                title: Text(
+                    "${(browsing ? "浏览记录" : "历史记录").tl}(${HistoryManager().count(browsing: browsing)})"),
                 trailing: const Icon(Icons.chevron_right),
                 mouseCursor: SystemMouseCursors.click,
               ),
