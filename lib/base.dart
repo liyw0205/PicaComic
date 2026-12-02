@@ -188,12 +188,6 @@ class Appdata {
 
   Future<void> readSettings(SharedPreferences s) async {
     var settingsFile = File("${App.dataPath}/settings");
-    if (Platform.isAndroid) {
-      await SecretStoreRegistry.instance.delete(TranslationConfig.storageKey);
-    }
-    if (await File('${App.dataPath}/page_translation.db').exists()) {
-      await PageTranslation.instance.clearResults();
-    }
     final backupFile = File("${settingsFile.path}.bak");
     final primary = await _readSettingsFile(settingsFile);
     final backup = primary == null ? await _readSettingsFile(backupFile) : null;
@@ -467,6 +461,12 @@ Future<void> clearAppdata() async {
     // pending; otherwise that write can resurrect the data just cleared.
     final oldAppdata = appdata;
     await oldAppdata._settingsWriteQueue;
+    if (Platform.isAndroid) {
+      await SecretStoreRegistry.instance.delete(TranslationConfig.storageKey);
+    }
+    if (await File('${App.dataPath}/page_translation.db').exists()) {
+      await PageTranslation.instance.clearResults();
+    }
     var s = await SharedPreferences.getInstance();
     await s.clear();
     // Credentials live outside ordinary settings and must follow the same
