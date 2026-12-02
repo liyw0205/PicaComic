@@ -1,0 +1,55 @@
+{
+  "upstream": "f656aa86dd4c90232e99172361e0f88d8a29c62c",
+  "runtime": "3.12.2 (stable) (Tue Jun 9 01:11:39 2026 -0700) on \"android_arm64\"",
+  "cases": [
+    {
+      "case": "flat",
+      "glyphPixels": 7320,
+      "glyphsWithin12LevelsPct": 100.0,
+      "glyphMeanAbsoluteError": 0.0,
+      "otherPixelsChangedByMoreThan12": 0,
+      "otherPixels": 123752,
+      "medianMs": 2.5869999999999997,
+      "maxMs": 37.802
+    },
+    {
+      "case": "gradient",
+      "glyphPixels": 7320,
+      "glyphsWithin12LevelsPct": 100.0,
+      "glyphMeanAbsoluteError": 0.33620218579234973,
+      "otherPixelsChangedByMoreThan12": 0,
+      "otherPixels": 123752,
+      "medianMs": 2.238,
+      "maxMs": 3.66
+    },
+    {
+      "case": "screentone",
+      "glyphPixels": 7320,
+      "glyphsWithin12LevelsPct": 59.75409836065574,
+      "glyphMeanAbsoluteError": 25.610655737704917,
+      "otherPixelsChangedByMoreThan12": 1690,
+      "otherPixels": 123752,
+      "medianMs": 1.9489999999999998,
+      "maxMs": 3.257
+    },
+    {
+      "case": "art",
+      "glyphPixels": 7320,
+      "glyphsWithin12LevelsPct": 88.52459016393442,
+      "glyphMeanAbsoluteError": 24.83620218579235,
+      "otherPixelsChangedByMoreThan12": 1289,
+      "otherPixels": 123752,
+      "medianMs": 1.9575,
+      "maxMs": 4.756
+    }
+  ],
+  "largePage": {
+    "width": 2000,
+    "height": 5000,
+    "regions": 45,
+    "elapsedMs": 99.91,
+    "sampledRssBefore": 347979776,
+    "sampledRssPeak": 347979776,
+    "processMaxRss": 581201920
+  }
+}

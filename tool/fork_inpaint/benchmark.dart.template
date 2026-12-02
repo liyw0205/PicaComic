@@ -1,0 +1,145 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:image/image.dart' as img;
+
+import 'inpaint.dart';
+import 'translation_types.dart';
+
+RgbaImage fixture(String kind, {bool text = true}) {
+  const width = 512, height = 256;
+  final bytes = Uint8List(width * height * 4);
+  for (var y = 0; y < height; y++) {
+    for (var x = 0; x < width; x++) {
+      var grey = switch (kind) {
+        'gradient' => 235 - (50 * x ~/ width),
+        'screentone' => (x % 8 < 3 && y % 8 < 3) ? 150 : 245,
+        _ => 245,
+      };
+      if (kind == 'art' && (y - (100 + x * 0.08)).abs() < 3) grey = 20;
+      final i = (y * width + x) * 4;
+      bytes[i] = bytes[i + 1] = bytes[i + 2] = grey;
+      bytes[i + 3] = 255;
+    }
+  }
+  if (text) {
+    for (var y = 82; y < 136; y++) {
+      for (var x = 80; x < 430; x++) {
+        final gx = (x - 80) % 35;
+        if (gx < 6 ||
+            (gx >= 18 && gx < 24) ||
+            (y >= 104 && y < 111 && gx < 24)) {
+          final i = (y * width + x) * 4;
+          bytes[i] = bytes[i + 1] = bytes[i + 2] = 15;
+        }
+      }
+    }
+  }
+  return RgbaImage(width, height, bytes);
+}
+
+img.Image bitmap(RgbaImage image) => img.Image.fromBytes(
+    width: image.width,
+    height: image.height,
+    bytes: image.pixels.buffer,
+    numChannels: 4);
+
+void main(List<String> args) {
+  if (args.length != 1) throw ArgumentError('Expected output directory');
+  final work = args.single;
+  Directory(work).createSync(recursive: true);
+  final rows = <Map<String, Object?>>[];
+  final montage = img.Image(width: 1536, height: 1024);
+  var row = 0;
+  for (final kind in ['flat', 'gradient', 'screentone', 'art']) {
+    final original = fixture(kind);
+    final truth = fixture(kind, text: false);
+    final output = fixture(kind);
+    TextInpainter.erase(output, [IntRect(80, 82, 430, 136)]);
+    var erased = 0, glyphs = 0, damaged = 0, untouched = 0;
+    double glyphError = 0;
+    for (var i = 0; i < output.pixels.length; i += 4) {
+      final isGlyph = original.pixels[i] != truth.pixels[i];
+      if (isGlyph) {
+        glyphs++;
+        glyphError += (output.pixels[i] - truth.pixels[i]).abs();
+        if ((output.pixels[i] - truth.pixels[i]).abs() <= 12) erased++;
+      } else {
+        untouched++;
+        if ((output.pixels[i] - truth.pixels[i]).abs() > 12) damaged++;
+      }
+    }
+    final times = <double>[];
+    for (var sample = 0; sample < 10; sample++) {
+      final image = fixture(kind);
+      final watch = Stopwatch()..start();
+      TextInpainter.erase(image, [IntRect(80, 82, 430, 136)]);
+      watch.stop();
+      times.add(watch.elapsedMicroseconds / 1000);
+    }
+    times.sort();
+    rows.add({
+      'case': kind,
+      'glyphPixels': glyphs,
+      'glyphsWithin12LevelsPct': (100 * erased / glyphs),
+      'glyphMeanAbsoluteError': glyphError / glyphs,
+      'otherPixelsChangedByMoreThan12': damaged,
+      'otherPixels': untouched,
+      'medianMs': (times[4] + times[5]) / 2,
+      'maxMs': times.last
+    });
+    img.compositeImage(montage, bitmap(original), dstX: 0, dstY: row * 256);
+    img.compositeImage(montage, bitmap(output), dstX: 512, dstY: row * 256);
+    img.compositeImage(montage, bitmap(truth), dstX: 1024, dstY: row * 256);
+    row++;
+  }
+  final large = RgbaImage(2000, 5000, Uint8List(2000 * 5000 * 4));
+  final regions = <IntRect>[];
+  for (var i = 0; i < large.pixels.length; i += 4) {
+    large.pixels[i] = large.pixels[i + 1] = large.pixels[i + 2] = 245;
+    large.pixels[i + 3] = 255;
+  }
+  for (var y = 200; y < 4600; y += 300) {
+    for (var x = 200; x < 1700; x += 500) {
+      regions.add(IntRect(x, y, x + 350, y + 54));
+      for (var dy = 0; dy < 54; dy++) {
+        for (var dx = 0; dx < 350; dx++) {
+          if (dx % 35 < 6 ||
+              (dx % 35 >= 18 && dx % 35 < 24) ||
+              (dy >= 22 && dy < 29 && dx % 35 < 24)) {
+            final i = ((y + dy) * large.width + x + dx) * 4;
+            large.pixels[i] = large.pixels[i + 1] = large.pixels[i + 2] = 15;
+          }
+        }
+      }
+    }
+  }
+  final rssBefore = ProcessInfo.currentRss;
+  var peak = rssBefore;
+  final watch = Stopwatch()..start();
+  for (final region in regions) {
+    TextInpainter.erase(large, [region]);
+    peak = math.max(peak, ProcessInfo.currentRss);
+  }
+  watch.stop();
+  final report = {
+    'upstream': 'f656aa86dd4c90232e99172361e0f88d8a29c62c',
+    'runtime': Platform.version,
+    'cases': rows,
+    'largePage': {
+      'width': large.width,
+      'height': large.height,
+      'regions': regions.length,
+      'elapsedMs': watch.elapsedMicroseconds / 1000,
+      'sampledRssBefore': rssBefore,
+      'sampledRssPeak': peak,
+      'processMaxRss': ProcessInfo.maxRss
+    }
+  };
+  File('$work/comparison.png').writeAsBytesSync(img.encodePng(montage));
+  File('$work/report.json')
+      .writeAsStringSync(const JsonEncoder.withIndent('  ').convert(report));
+  print(const JsonEncoder.withIndent('  ').convert(report));
+}
