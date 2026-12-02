@@ -132,10 +132,9 @@ void main() {
         (_) async => (index, send) async {
               await library.translate(page, 'en', () async => bytes,
                   (lines) async {
-                send();
                 requests++;
                 return ['Translated'];
-              }, onJoin: send);
+              }, beforeSend: send);
             });
     addTearDown(queue.dispose);
     queue.enqueue('book', 'Book', {}, 1);
@@ -170,8 +169,10 @@ void main() {
       return ['Translated'];
     }
 
-    await expectLater(library.translate(page, 'en', () async => bytes, request),
-        throwsA(isA<OcrWorkerException>()));
+    await expectLater(
+        library.translate(page, 'en', () async => bytes, request),
+        throwsA(isA<TranslationError>()
+            .having((e) => e.message, 'message', contains('OCR 识别失败'))));
     expect((ocr, requests), (1, 0));
     failing = false;
     expect(await library.translate(page, 'en', () async => bytes, request),

@@ -10,12 +10,29 @@ extension TranslationReadingData on ReadingData {
       );
 
   Future<Uint8List> translationBytes(int order, int index, String url) async {
-    await for (final event in loadImage(order, index, url)) {
-      if (event.finished) {
-        return event.data ?? await event.getFile().readAsBytes();
+    final scope = TranslationScope.current;
+    scope?.check();
+    final images = ImageTaskScope(
+        priority: TranslationPreparation.instance
+                .isForeground(translationPage(order, index))
+            ? 2
+            : 1);
+    void stop() => unawaited(images.cancel());
+    scope?.addListener(stop);
+    try {
+      await for (final event
+          in images.bind(() => loadImage(order, index, url))) {
+        scope?.check();
+        if (event.finished) {
+          return event.data ?? await event.getFile().readAsBytes();
+        }
       }
+      scope?.check();
+      throw const TranslationError('原图加载失败');
+    } finally {
+      scope?.removeListener(stop);
+      await images.cancel();
     }
-    throw const TranslationError('原图加载失败');
   }
 
   Map<String, dynamic> translationContext() {
@@ -43,7 +60,19 @@ extension TranslationReadingData on ReadingData {
 
 class ReaderTranslationTasks {
   static final path = '${App.dataPath}/chapter_translation.db';
-  static final queue = ChapterTasks(path, _prepare);
+  static final queue =
+      ChapterTasks(path, _prepare, priorityPages: _priorityPages);
+  static Iterable<int> _priorityPages(ChapterTask task) sync* {
+    final book = _book(task.context['book']);
+    final page = book.translationPage(task.context['order'], 0);
+    for (final visible in TranslationPreparation.instance.foregroundPages
+        .whereType<PageIdentity>()) {
+      if (visible.source == page.source &&
+          visible.book == page.book &&
+          visible.chapter == page.chapter) yield visible.index;
+    }
+  }
+
   static bool get available => Abi.current() == Abi.androidArm64;
   static void restore() {
     if (available && File(path).existsSync()) {
@@ -100,13 +129,15 @@ class ReaderTranslationTasks {
         final current = (await TranslationProfiles.load())?.forTask(c);
         if (current == null) {
           queue.pause(task.id);
-          // The queue's send boundary stops this page without marking failure.
-          beforeSend();
-          throw StateError('Provider unavailable');
+          TranslationScope.current?.check();
+          throw const TranslationError('翻译配置暂不可用');
         }
-        beforeSend();
+        PageTranslation.markSending();
         return current.translate(lines, glossary: glossary);
-      }, onJoin: beforeSend, bookTitle: book.title);
+      },
+          beforeSend: beforeSend,
+          manualSendBoundary: true,
+          bookTitle: book.title);
     };
   }
 

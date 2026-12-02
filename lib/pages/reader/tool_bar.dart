@@ -538,6 +538,7 @@ extension ToolBar on ComicReadingPage {
           config.target,
           () => readingData.translationBytes(order, index, urls[index]),
           (lines) => config!.translate(lines, glossary: glossary),
+          scope: logic.translationScope,
           bookTitle: readingData.title,
           replace: action == 'replace');
       if (!current()) return;
@@ -547,6 +548,8 @@ extension ToolBar on ComicReadingPage {
       logic.translatedImage = result == null ? null : MemoryImage(result);
       logic.update();
       if (result == null) showToast(message: '本页没有需要替换的文字'.tl);
+    } on TranslationCancelledException {
+      // Leaving a page before its request starts is not a translation failure.
     } catch (e) {
       if (current()) {
         showToast(

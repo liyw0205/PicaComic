@@ -71,7 +71,7 @@ extension TranslationLibrary on PageTranslation {
     final pending = _running[id];
     if (pending == null) return;
     try {
-      await pending;
+      await pending.settled.future;
     } catch (_) {
       // Failed requests leave any previous saved translation available.
     }

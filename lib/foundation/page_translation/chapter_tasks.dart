@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'translation_preparation.dart';
+
 typedef ProcessTranslationPage = Future<void> Function(
     int page, void Function() beforeSend);
 typedef PrepareTranslation = Future<ProcessTranslationPage> Function(
@@ -31,7 +33,8 @@ class ChapterTask {
 /// Only the network boundary is ambiguous after process death. Pending image
 /// loads can be repeated, while outstanding provider requests need an explicit retry.
 class ChapterTasks extends ChangeNotifier {
-  ChapterTasks(String path, this.prepare) : _db = sqlite3.open(path) {
+  ChapterTasks(String path, this.prepare, {this.priorityPages})
+      : _db = sqlite3.open(path) {
     _db.execute('''CREATE TABLE IF NOT EXISTS chapters (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, context TEXT NOT NULL, total INTEGER NOT NULL,
       state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '')''');
@@ -46,6 +49,7 @@ class ChapterTasks extends ChangeNotifier {
 
   final Database _db;
   final PrepareTranslation prepare;
+  final Iterable<int> Function(ChapterTask task)? priorityPages;
   bool enabled(String source, String book) =>
       _db.select('SELECT 1 FROM enabled_books WHERE id=?', [
         jsonEncode([source, book])
@@ -61,6 +65,7 @@ class ChapterTasks extends ChangeNotifier {
   }
 
   Future<void>? _active;
+  final _pageScopes = <String, TranslationScope>{};
   Future<void> get idle => _active ?? Future.value();
 
   List<ChapterTask> list() => _db.select('''SELECT c.*,
@@ -147,13 +152,35 @@ class ChapterTasks extends ChangeNotifier {
   void _set(String id, ChapterState state, [String reason = '']) {
     _db.execute('UPDATE chapters SET state=?,reason=? WHERE id=?',
         [state.name, reason, id]);
+    if (state == ChapterState.paused || state == ChapterState.cancelled) {
+      _pageScopes[id]?.cancel();
+    }
     notifyListeners();
   }
 
+  int? _priorityPage(ChapterTask task) {
+    for (final page in priorityPages?.call(task) ?? <int>[]) {
+      if (_db.select(
+          "SELECT 1 FROM work WHERE chapter=? AND page=? AND state='pending'",
+          [task.id, page]).isNotEmpty) return page;
+    }
+    return null;
+  }
+
   Future<void> _drain() async {
+    var priorityStreak = 0;
+    String? yielded;
     while (true) {
-      final queued =
-          list().where((j) => j.state == ChapterState.queued).lastOrNull;
+      var waiting =
+          list().where((j) => j.state == ChapterState.queued).toList();
+      if (yielded != null && waiting.length > 1) {
+        waiting.removeWhere((j) => j.id == yielded);
+      }
+      yielded = null;
+      final priority = priorityStreak < 3
+          ? waiting.where((j) => _priorityPage(j) != null).lastOrNull
+          : null;
+      final queued = priority ?? waiting.lastOrNull;
       if (queued == null) return;
       final id = queued.id;
       _set(id, ChapterState.running);
@@ -181,17 +208,34 @@ class ChapterTasks extends ChangeNotifier {
               remaining.isEmpty ? '' : '部分页面需要手动重试');
           break;
         }
-        final page = next.first['page'] as int;
+        var page = next.first['page'] as int;
+        final candidate = priorityStreak < 3 ? _priorityPage(queued) : null;
+        if (candidate != null) page = candidate;
+        priorityStreak = candidate != null ? priorityStreak + 1 : 0;
         void mark(String state) => _db.execute(
             'UPDATE work SET state=? WHERE chapter=? AND page=?',
             [state, id, page]);
+        final scope = TranslationScope();
+        _pageScopes[id] = scope;
+        var sent = false;
         try {
-          await process(page, () {
-            if (_state(id) != ChapterState.running) throw const _TaskStopped();
-            mark('sending');
-          });
+          await scope.run(() => process(page, () {
+                if (_state(id) != ChapterState.running)
+                  throw const _TaskStopped();
+                mark('sending');
+                sent = true;
+              }));
           mark('done');
           failures = 0;
+        } on TranslationCancelledException {
+          break;
+        } on TranslationBusyError {
+          mark(sent ? 'failed' : 'pending');
+          if (_state(id) == ChapterState.running) {
+            _set(id, ChapterState.paused,
+                sent ? '翻译请求失败，请手动重试' : '翻译图片队列繁忙，继续后处理');
+          }
+          break;
         } on _TaskStopped {
           break;
         } catch (_) {
@@ -199,8 +243,24 @@ class ChapterTasks extends ChangeNotifier {
           if (++failures >= 3 && _state(id) == ChapterState.running) {
             _set(id, ChapterState.paused, '连续三页失败，已暂停');
           }
+        } finally {
+          if (identical(_pageScopes[id], scope)) _pageScopes.remove(id);
         }
         notifyListeners();
+        final others = list().where((j) => j.state == ChapterState.queued);
+        if (_state(id) == ChapterState.running &&
+            others.isNotEmpty &&
+            (priorityStreak >= 3 ||
+                (_priorityPage(queued) == null &&
+                    others.any((j) => _priorityPage(j) != null))) &&
+            _db.select(
+                "SELECT 1 FROM work WHERE chapter=? AND state='pending' LIMIT 1",
+                [id]).isNotEmpty) {
+          // Yield only after a page has safely finished, never during a request.
+          _set(id, ChapterState.queued);
+          yielded = id;
+          break;
+        }
       }
     }
   }
@@ -208,6 +268,9 @@ class ChapterTasks extends ChangeNotifier {
   Future<void> clear() async {
     _db.execute(
         "UPDATE chapters SET state='cancelled' WHERE state IN ('running','queued')");
+    for (final scope in _pageScopes.values.toList()) {
+      scope.cancel();
+    }
     await idle;
     _db.execute('DELETE FROM work');
     _db.execute('DELETE FROM chapters');

@@ -9,6 +9,9 @@ import 'package:pica_comic/foundation/page_translation/ocr_types.dart';
 import 'package:pica_comic/foundation/page_translation/page_translation.dart';
 import 'package:pica_comic/foundation/page_translation/translation_display_settings.dart';
 import 'package:pica_comic/foundation/page_translation/translation_style.dart';
+import 'package:pica_comic/foundation/page_translation/translation_preparation.dart';
+import 'package:pica_comic/foundation/image_loader/image_task_scope.dart';
+import 'package:pica_comic/foundation/image_loader/image_task_priority.dart';
 import 'package:pica_comic/network/download_progress.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -23,6 +26,22 @@ class _Book extends JmReadingData {
     if (!started.isCompleted) started.complete();
     await gate?.future;
     yield DownloadProgress(1, 1, url, original.path);
+  }
+}
+
+class _StreamBook extends JmReadingData {
+  _StreamBook() : super('Streams', '42', ['chapter'], ['Chapter']);
+  final streams = <StreamController<DownloadProgress>>[];
+  final cancelled = <int>[];
+  final priorities = <int>[];
+  @override
+  Stream<DownloadProgress> loadImage(int ep, int page, String url) {
+    final index = streams.length;
+    priorities.add(Zone.current[imageTaskPriorityZoneKey] as int);
+    final stream = StreamController<DownloadProgress>(
+        onCancel: () => cancelled.add(index));
+    streams.add(stream);
+    return stream.stream;
   }
 }
 
@@ -126,5 +145,56 @@ void main() {
     logic.index = 1;
     await until(() => logic.autoImages.containsKey(0));
     expect(logic.autoImages[0]!.bytes, expected);
+  });
+
+  test(
+      'translation cancellation owns only its stream; reader and return still load',
+      () async {
+    final book = _StreamBook();
+    final owner = Object();
+    TranslationPreparation.instance
+        .setVisible(owner, [book.translationPage(1, 0)]);
+    addTearDown(() => TranslationPreparation.instance.clearVisible(owner));
+    final scope = TranslationScope();
+    final translated = scope.run(() => book.translationBytes(1, 0, 'same'));
+    final assertion =
+        expectLater(translated, throwsA(isA<TranslationCancelledException>()));
+    final readerScope = ImageTaskScope(priority: 2);
+    final reader = readerScope.bind(() => book.loadImage(1, 0, 'same')).first;
+    await until(() => book.streams.length == 2);
+    scope.cancel();
+    await assertion;
+    expect(book.cancelled, contains(0));
+    expect(book.cancelled, isNot(contains(1)));
+    book.streams[1].add(DownloadProgress(1, 1, 'same', original.path));
+    expect((await reader).finished, isTrue);
+    final returned =
+        TranslationScope().run(() => book.translationBytes(1, 0, 'same'));
+    await until(() => book.streams.length == 3);
+    book.streams[2].add(DownloadProgress(1, 1, 'same', original.path));
+    expect(await returned, await original.readAsBytes());
+    expect(book.priorities, [2, 2, 2]);
+    await readerScope.cancel();
+    for (final stream in book.streams) {
+      await stream.close();
+    }
+  });
+
+  test(
+      'reader updates priority on first page and scroll; release clears its owner',
+      () async {
+    final book = _Book(original);
+    final logic = create(book);
+    logic.refreshTranslations();
+    final first = book.translationPage(1, 0),
+        second = book.translationPage(1, 1);
+    expect(TranslationPreparation.instance.isForeground(first), isTrue);
+    final scope = logic.translationScope;
+    logic.index = 2;
+    expect(scope.isCancelled, isTrue);
+    expect(TranslationPreparation.instance.isForeground(first), isFalse);
+    expect(TranslationPreparation.instance.isForeground(second), isTrue);
+    logic.resetPreloadState();
+    expect(TranslationPreparation.instance.isForeground(second), isFalse);
   });
 }

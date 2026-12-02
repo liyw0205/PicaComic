@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -17,8 +18,10 @@ import 'translation_provider.dart';
 import 'translation_glossary.dart';
 import 'translation_display_settings.dart';
 import 'translation_style.dart';
+import 'translation_preparation.dart';
 
 part 'translation_library.dart';
+part 'translation_page_run.dart';
 
 typedef PageIdentity = ({
   String source,
@@ -30,8 +33,10 @@ typedef ReadPageText = Future<List<TextBlock>> Function(RgbaImage image);
 typedef TranslateLines = Future<List<String>> Function(List<String> lines);
 
 class PageTranslation extends ChangeNotifier {
-  PageTranslation(this._path, this.readText, {this.renderStyle})
-      : _connection = sqlite3.open(_path) {
+  PageTranslation(this._path, this.readText,
+      {this.renderStyle, TranslationPreparation? preparation})
+      : preparation = preparation ?? TranslationPreparation.instance,
+        _connection = sqlite3.open(_path) {
     _db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, '
         'digest TEXT NOT NULL, blocks TEXT NOT NULL)');
     _db.execute('CREATE TABLE IF NOT EXISTS books (source TEXT NOT NULL, '
@@ -51,6 +56,7 @@ class PageTranslation extends ChangeNotifier {
   Database get _db => _connection ?? (throw const TranslationError('翻译库正在恢复'));
   bool _restoring = false;
   final ReadPageText readText;
+  final TranslationPreparation preparation;
   final TranslationStyle Function()? renderStyle;
   TranslationStyle get _style =>
       renderStyle?.call() ?? const TranslationStyle();
@@ -78,8 +84,16 @@ class PageTranslation extends ChangeNotifier {
     notifyListeners();
   }
 
-  final _running = <String, Future<Uint8List?>>{};
-  final _cacheReads = <Future<Uint8List?>>{};
+  final _running = <String, _TranslationPageRun>{};
+  final _cacheReads = <String, _TranslationPageRun>{};
+  static final _sendZoneKey = Object();
+  /// Deferred callers invoke this only after validating the provider snapshot.
+  static void markSending() {
+    TranslationScope.current?.check();
+    final void Function()? send = Zone.current[_sendZoneKey];
+    send?.call();
+  }
+
   String _id(PageIdentity p, String lang) =>
       jsonEncode([p.source, p.book, p.chapter, p.index, lang]);
   String _renderPrefix(String id, String digest) =>
@@ -95,26 +109,101 @@ class PageTranslation extends ChangeNotifier {
 
   Future<Uint8List?> translate(PageIdentity page, String language,
       Future<Uint8List> Function() original, TranslateLines request,
-      {bool replace = false, void Function()? onJoin, String? bookTitle}) {
+      {bool replace = false,
+      void Function()? onJoin,
+      void Function()? beforeSend,
+      bool manualSendBoundary = false,
+      TranslationScope? scope,
+      String? bookTitle}) {
     if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
+    scope ??= TranslationScope.current;
+    if (scope?.isCancelled == true) {
+      return Future.error(const TranslationCancelledException());
+    }
     if (bookTitle != null) {
       _db.execute('INSERT OR REPLACE INTO books VALUES (?, ?, ?)',
           [page.source, page.book, bookTitle]);
     }
     final id = _id(page, language);
-    if (_running.containsKey(id)) onJoin?.call();
-    return _running[id] ??=
-        _translate(id, page, original, request, replace).whenComplete(() {
-      _running.remove(id);
-    });
+    final existing = _running[id];
+    if (existing != null) {
+      if (existing.scope.isCancelled) {
+        return existing.settled.future.then((_) => translate(
+            page, language, original, request,
+            replace: replace,
+            onJoin: onJoin,
+            beforeSend: beforeSend,
+            manualSendBoundary: manualSendBoundary,
+            scope: scope,
+            bookTitle: bookTitle));
+      }
+      onJoin?.call();
+      return existing.join(scope, beforeSend);
+    }
+    return _start(
+        _running,
+        id,
+        page,
+        scope,
+        beforeSend,
+        (run) => _translate(id, page, original, (lines) async {
+              if (!manualSendBoundary) run.markSending();
+              return runZoned(() => request(lines),
+                  zoneValues: {_sendZoneKey: run.markSending});
+            }, replace));
   }
 
-  Future<Uint8List?> cachedImage(PageIdentity page, String language,
-      Future<Uint8List> Function() original) {
+  Future<Uint8List?> cachedImage(
+      PageIdentity page, String language, Future<Uint8List> Function() original,
+      {TranslationScope? scope}) {
     if (_restoring) return Future.value(null);
-    final pending = _cachedImage(page, language, original);
-    _cacheReads.add(pending);
-    return pending.whenComplete(() => _cacheReads.remove(pending));
+    scope ??= TranslationScope.current;
+    final id = _id(page, language);
+    final existing = _cacheReads[id];
+    if (existing != null) {
+      if (existing.scope.isCancelled) {
+        return existing.settled.future
+            .then((_) => cachedImage(page, language, original, scope: scope));
+      }
+      return existing.join(scope, null);
+    }
+    if (_db.select(
+        "SELECT 1 FROM results WHERE id=? AND blocks!='[]'", [id]).isEmpty)
+      return Future.value(null);
+    return _start(_cacheReads, id, page, scope, null,
+        (_) => _cachedImage(page, language, original));
+  }
+
+  Future<Uint8List?> _start(
+      Map<String, _TranslationPageRun> map,
+      String id,
+      PageIdentity page,
+      TranslationScope? scope,
+      void Function()? beforeSend,
+      Future<Uint8List?> Function(_TranslationPageRun run) body) {
+    if (scope?.isCancelled == true) {
+      return Future.error(const TranslationCancelledException());
+    }
+    final run = _TranslationPageRun();
+    map[id] = run;
+    final result = run.join(scope, beforeSend);
+    unawaited(() async {
+      try {
+        run.finish(await preparation.run(page, run.scope, () => body(run)));
+      } catch (error, stack) {
+        run.fail(
+            error is OcrWorkerBusyException
+                ? TranslationBusyError(error.message)
+                : error is OcrWorkerException
+                    ? TranslationError(error.message)
+                    : error,
+            stack);
+      } finally {
+        if (identical(map[id], run)) map.remove(id);
+        run.settled.complete();
+      }
+    }());
+    return result;
   }
 
   Future<Uint8List?> _cachedImage(PageIdentity page, String language,
@@ -129,8 +218,10 @@ class PageTranslation extends ChangeNotifier {
     try {
       bytes = await original();
     } catch (_) {
+      TranslationScope.current?.check();
       return _imageFor(id, digest, null);
     }
+    TranslationScope.current?.check();
     if (await Isolate.run(() => sha256.convert(bytes).toString()) != digest)
       return null;
     return _imageFor(id, digest, bytes);
@@ -151,6 +242,7 @@ class PageTranslation extends ChangeNotifier {
     final ownsDecoded = decoded == null;
     try {
       while (true) {
+        TranslationScope.current?.check();
         final row = _db.select(
             'SELECT digest, blocks FROM results WHERE id=?', [id]).firstOrNull;
         if (row == null || row['digest'] != digest || row['blocks'] == '[]')
@@ -177,6 +269,7 @@ class PageTranslation extends ChangeNotifier {
         if (image != null) return image;
         if (bytes == null) return null;
         decoded ??= await decodePage(bytes);
+        TranslationScope.current?.check();
         image = await renderTranslatedPage(decoded.image, _unpack(raw),
             style: style, pixels: decoded.rgba);
         if (!current()) continue;
@@ -200,6 +293,7 @@ class PageTranslation extends ChangeNotifier {
     try {
       bytes = await original();
     } catch (_) {
+      TranslationScope.current?.check();
       if (!replace && row != null) {
         if (row['blocks'] == '[]') return null;
         final saved = await _imageFor(id, row['digest'] as String, null);
@@ -207,7 +301,9 @@ class PageTranslation extends ChangeNotifier {
       }
       rethrow;
     }
+    TranslationScope.current?.check();
     final digest = await Isolate.run(() => sha256.convert(bytes).toString());
+    TranslationScope.current?.check();
     final hit = !replace && row != null && row['digest'] == digest;
     if (hit) {
       if (row['blocks'] == '[]') return null;
@@ -215,6 +311,7 @@ class PageTranslation extends ChangeNotifier {
     }
     final decoded = await decodePage(bytes);
     try {
+      TranslationScope.current?.check();
       final blocks =
           await _translateBlocks(page, digest, decoded.rgba, request);
       // A manual retranslation can render differently for the same original.
@@ -250,6 +347,7 @@ class PageTranslation extends ChangeNotifier {
       ];
       _put(key, digest, original);
     }
+    TranslationScope.current?.check();
     if (original.isEmpty) return [];
     final texts = await request(original.map((b) => b.original).toList());
     if (texts.length != original.length) {
@@ -282,9 +380,9 @@ class PageTranslation extends ChangeNotifier {
   Future<void> beginRestore() async {
     _restoring = true;
     // Drain reads too: they can rebuild a rendered cache after loading an image.
-    for (final pending in [..._running.values, ..._cacheReads]) {
+    for (final pending in [..._running.values, ..._cacheReads.values]) {
       try {
-        await pending;
+        await pending.settled.future;
       } catch (_) {}
     }
   }
@@ -311,7 +409,7 @@ class PageTranslation extends ChangeNotifier {
     if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
     for (final pending in _running.values.toList()) {
       try {
-        await pending;
+        await pending.settled.future;
       } catch (_) {
         // Failed translations have no result to preserve.
       }

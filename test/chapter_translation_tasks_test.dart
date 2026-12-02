@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/foundation/page_translation/chapter_tasks.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:pica_comic/foundation/page_translation/translation_preparation.dart';
 
 void main() {
   late Directory root;
@@ -129,5 +130,113 @@ void main() {
     await queue.idle;
     expect(requests, ['a', 'a']);
     expect(queue.list().first.state, ChapterState.paused);
+  });
+
+  test(
+      'current page selection is dynamic and yields after three priority pages',
+      () async {
+    final attempted = <int>[];
+    final priority = <int>[4, 5, 6, 7];
+    final queue = ChapterTasks(
+        getPath(),
+        (_) async => (i, send) async {
+              send();
+              attempted.add(i);
+              if (i == 0) priority.insert(0, 8);
+            },
+        priorityPages: (_) => priority);
+    addTearDown(queue.dispose);
+    queue.enqueue('a', 'a', {}, 9);
+    await queue.idle;
+    expect(attempted, [4, 5, 6, 0, 8, 7, 1, 2, 3]);
+  });
+
+  test('pause and immediate resume do not revive the old unsent operation',
+      () async {
+    final started = Completer<void>();
+    var requests = 0;
+    final queue = ChapterTasks(
+        getPath(),
+        (_) async => (i, send) async {
+              final scope = TranslationScope.current!;
+              if (!started.isCompleted) {
+                started.complete();
+                final cancelled = Completer<void>();
+                scope.addListener(cancelled.complete);
+                await cancelled.future;
+              }
+              scope.check();
+              send();
+              requests++;
+            });
+    addTearDown(queue.dispose);
+    queue.enqueue('a', 'a', {}, 1);
+    await started.future;
+    queue.pause('a');
+    queue.resume('a');
+    await queue.idle;
+    expect((requests, queue.list().single.state), (1, ChapterState.finished));
+  });
+
+  test('visible chapter can run next without interrupting the active request',
+      () async {
+    final started = Completer<void>(), release = Completer<void>();
+    final attempted = <String>[];
+    final queue = ChapterTasks(
+        getPath(),
+        (task) async => (i, send) async {
+              send();
+              attempted.add('${task.id}:$i');
+              if (attempted.length == 1) {
+                started.complete();
+                await release.future;
+              }
+            },
+        priorityPages: (task) => task.id == 'b' ? [2] : []);
+    addTearDown(queue.dispose);
+    queue.enqueue('a', 'a', {}, 2);
+    await started.future;
+    queue.enqueue('b', 'b', {}, 3);
+    expect(attempted, ['a:0']);
+    release.complete();
+    await queue.idle;
+    expect(attempted, ['a:0', 'b:2', 'b:0', 'b:1', 'a:1']);
+    expect(
+        queue.list().map((t) => t.state), everyElement(ChapterState.finished));
+  });
+
+  test(
+      'priority chapter yields after three pages to the oldest background chapter',
+      () async {
+    final attempted = <String>[];
+    final queue = ChapterTasks(
+        getPath(),
+        (task) async => (i, send) async {
+              send();
+              attempted.add('${task.id}:$i');
+            },
+        priorityPages: (task) => task.id == 'b' ? [0, 1, 2, 3, 4] : []);
+    addTearDown(queue.dispose);
+    queue.enqueue('a', 'a', {}, 2);
+    queue.enqueue('b', 'b', {}, 5);
+    await queue.idle;
+    expect(attempted, ['b:0', 'b:1', 'b:2', 'a:0', 'b:3', 'b:4', 'a:1']);
+  });
+
+  test('busy errors after sending require explicit retry, never pending resume',
+      () async {
+    final queue = ChapterTasks(
+        getPath(),
+        (_) async => (i, send) async {
+              send();
+              throw const TranslationBusyError();
+            });
+    addTearDown(queue.dispose);
+    queue.enqueue('a', 'a', {}, 1);
+    await queue.idle;
+    expect(queue.list().single.failed, 1);
+    queue.resume('a');
+    await queue.idle;
+    expect(queue.list().single.failed, 1);
   });
 }

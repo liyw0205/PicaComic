@@ -69,15 +69,21 @@ class ComicReadingPageLogic extends StateController {
   int _displayGeneration = 0;
   bool _observingTasks = false;
   bool _observingStyle = false;
+  TranslationScope translationScope = TranslationScope();
+  TranslationScope _displayScope = TranslationScope();
+  var _visibleTranslationPages = <PageIdentity>{};
 
   void _translationStyleChanged() {
     final page = translatedIndex;
     final language = translatedLanguage;
     translatedImage = null;
     autoImages.clear();
+    _displayScope.cancel();
+    _displayScope = TranslationScope();
     _displayGeneration++;
     refreshTranslations();
     final generation = _displayGeneration;
+    final scope = _displayScope;
     update();
     if (page == null ||
         language == null ||
@@ -90,7 +96,8 @@ class ComicReadingPageLogic extends StateController {
         final bytes = await PageTranslation.instance.cachedImage(
             data.translationPage(chapter, page),
             language,
-            () => data.translationBytes(chapter, page, url));
+            () => data.translationBytes(chapter, page, url),
+            scope: scope);
         if (isDisposed || generation != _displayGeneration) return;
         translatedImage = bytes == null ? null : MemoryImage(bytes);
         update();
@@ -116,6 +123,8 @@ class ComicReadingPageLogic extends StateController {
       _observingTasks = false;
     }
     _refreshTimer?.cancel();
+    _displayScope.cancel();
+    _displayScope = TranslationScope();
     _displayGeneration++;
     autoLanguage = null;
     autoImages.clear();
@@ -123,10 +132,25 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void refreshTranslations() {
+    final (first, count) = visibleImageRange;
+    final pages = {
+      for (var i = first.clamp(0, urls.length);
+          i < (first + count).clamp(0, urls.length);
+          i++)
+        data.translationPage(order, i)
+    };
+    if (pages.length != _visibleTranslationPages.length ||
+        !pages.containsAll(_visibleTranslationPages)) {
+      translationScope.cancel();
+      translationScope = TranslationScope();
+      _visibleTranslationPages = pages;
+    }
+    TranslationPreparation.instance.setVisible(this, pages);
     final language = autoLanguage;
     if (language == null || urls.isEmpty) return;
     final generation = ++_displayGeneration;
-    final (first, count) = visibleImageRange;
+    _displayScope.cancel();
+    final scope = _displayScope = TranslationScope();
     autoImages
         .removeWhere((index, _) => index < first || index >= first + count);
     _refreshTimer?.cancel();
@@ -134,6 +158,11 @@ class ComicReadingPageLogic extends StateController {
       for (var i = first.clamp(0, urls.length);
           i < (first + count).clamp(0, urls.length);
           i++) {
+        if (generation != _displayGeneration ||
+            isDisposed ||
+            scope.isCancelled) {
+          return;
+        }
         if (originalIndex == i || autoImages.containsKey(i)) continue;
         try {
           final chapter = order;
@@ -141,7 +170,8 @@ class ComicReadingPageLogic extends StateController {
           final bytes = await PageTranslation.instance.cachedImage(
               data.translationPage(chapter, i),
               language,
-              () => data.translationBytes(chapter, i, url));
+              () => data.translationBytes(chapter, i, url),
+              scope: scope);
           if (generation != _displayGeneration || isDisposed) return;
           if (bytes != null) {
             autoImages[i] = MemoryImage(bytes);
@@ -168,6 +198,10 @@ class ComicReadingPageLogic extends StateController {
 
   void resetPreloadState() {
     disableTranslationDisplay();
+    translationScope.cancel();
+    translationScope = TranslationScope();
+    _visibleTranslationPages.clear();
+    TranslationPreparation.instance.clearVisible(this);
     translatedImage = null;
     translatedIndex = null;
     readerImages.reset();
@@ -182,6 +216,9 @@ class ComicReadingPageLogic extends StateController {
       _observingStyle = false;
     }
     disableTranslationDisplay();
+    translationScope.cancel();
+    _visibleTranslationPages.clear();
+    TranslationPreparation.instance.clearVisible(this);
     _loadGeneration++;
     loadInFlight = false;
     readerImages.dispose();

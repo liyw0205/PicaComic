@@ -55,6 +55,7 @@ import '../../foundation/page_translation/translation_display_settings.dart';
 import '../../foundation/page_translation/translation_provider.dart';
 import '../../foundation/page_translation/page_translation.dart';
 import '../../foundation/page_translation/chapter_tasks.dart';
+import '../../foundation/page_translation/translation_preparation.dart';
 import 'dart:convert' show jsonEncode;
 
 part 'eps_view.dart';
@@ -482,6 +483,7 @@ class ComicReadingPage extends StatelessWidget {
         logic.errorMessage = res.errorMessage;
       } else {
         logic.urls = res.data;
+        logic.refreshTranslations();
       }
       logic.isLoading = false;
       logic.update();

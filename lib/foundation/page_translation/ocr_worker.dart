@@ -13,6 +13,10 @@ class OcrWorkerException implements Exception {
   String toString() => message;
 }
 
+class OcrWorkerBusyException extends OcrWorkerException {
+  const OcrWorkerBusyException() : super('OCR 队列繁忙，请稍后重试');
+}
+
 /// Single native worker, with bounded admission and no automatic job retries.
 class OcrWorker {
   OcrWorker({
@@ -52,7 +56,7 @@ class OcrWorker {
       return Future.error(const OcrWorkerException('OCR 图片大小无效'));
     }
     if (_pending >= maxPending) {
-      return Future.error(const OcrWorkerException('OCR 队列繁忙，请稍后重试'));
+      return Future.error(const OcrWorkerBusyException());
     }
     _idle?.cancel();
     _pending++;
