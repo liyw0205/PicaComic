@@ -121,6 +121,10 @@ class PicacgComicPage extends BaseComicPage<ComicItem> {
   int? get pages => data?.pagesCount;
 
   @override
+  ReadingData? get translationBook =>
+      data == null ? null : PicacgReadingData(data!.title, id, data!.eps);
+
+  @override
   void read(History? history) {
     unawaited(_read(history));
   }

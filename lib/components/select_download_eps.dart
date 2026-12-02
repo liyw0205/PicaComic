@@ -3,11 +3,15 @@ import 'package:pica_comic/tools/translations.dart';
 
 class SelectDownloadChapter extends StatefulWidget {
   const SelectDownloadChapter(this.eps, this.finishSelect, this.downloadedEps,
-      {Key? key})
+      {Key? key,
+      this.title = '下载漫画',
+      this.allLabel = '下载全部',
+      this.selectedLabel = '下载选择'})
       : super(key: key);
   final List<String> eps;
   final void Function(List<int>) finishSelect;
   final List<int> downloadedEps;
+  final String title, allLabel, selectedLabel;
 
   @override
   State<SelectDownloadChapter> createState() => _SelectDownloadChapterState();
@@ -30,7 +34,7 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
           Padding(
             padding: const EdgeInsets.fromLTRB(0, 16, 0, 16),
             child: Text(
-              "下载漫画".tl,
+              widget.title.tl,
               style: const TextStyle(fontSize: 22),
             ),
           ),
@@ -108,7 +112,7 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
                           : () {
                               widget.finishSelect(available);
                             },
-                      child: Text("下载全部".tl)),
+                      child: Text(widget.allLabel.tl)),
                 ),
                 const SizedBox(
                   width: 16,
@@ -120,7 +124,7 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
                           : () {
                               widget.finishSelect(selected);
                             },
-                      child: Text("下载选择".tl)),
+                      child: Text(widget.selectedLabel.tl)),
                 ),
                 const SizedBox(
                   width: 16,

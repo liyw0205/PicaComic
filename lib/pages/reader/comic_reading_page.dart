@@ -14,6 +14,7 @@ import 'package:photo_view/photo_view_gallery.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/components/custom_slider.dart';
+import 'package:pica_comic/components/select_download_eps.dart';
 import 'package:pica_comic/components/scrollable_list/src/item_positions_listener.dart';
 import 'package:pica_comic/components/scrollable_list/src/scrollable_positioned_list.dart';
 import 'package:pica_comic/components/window_frame.dart';
@@ -49,6 +50,8 @@ import 'reader_image_controller.dart';
 import 'translation_settings_dialog.dart';
 import '../../foundation/page_translation/translation_provider.dart';
 import '../../foundation/page_translation/page_translation.dart';
+import '../../foundation/page_translation/chapter_tasks.dart';
+import 'dart:convert' show jsonEncode;
 
 part 'eps_view.dart';
 
@@ -67,6 +70,8 @@ part 'reading_type.dart';
 part 'reading_settings.dart';
 
 part 'reading_data.dart';
+
+part 'chapter_translation.dart';
 
 ///阅读器
 class ComicReadingPage extends StatelessWidget {
@@ -476,6 +481,11 @@ class ComicReadingPage extends StatelessWidget {
       }
       logic.isLoading = false;
       logic.update();
+      if (!res.error &&
+          logic.urls.isNotEmpty &&
+          ReaderTranslationTasks.available) {
+        unawaited(restoreBookTranslation(logic, chapter, loadGeneration));
+      }
       if (logic.jumpToLastPageOnChapterLoad) {
         logic.jumpToLastPageOnChapterLoad = false;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -506,6 +516,27 @@ class ComicReadingPage extends StatelessWidget {
 
   Widget buildEpsView() {
     return EpsView(readingData);
+  }
+
+  Future<void> restoreBookTranslation(
+      ComicReadingPageLogic logic, int chapter, int generation) async {
+    try {
+      if (!ReaderTranslationTasks.queue
+          .enabled(readingData.sourceKey, readingData.id)) return;
+      final config = await TranslationConfig.load();
+      if (config == null ||
+          logic.isDisposed ||
+          generation != logic.loadGeneration ||
+          !ReaderTranslationTasks.queue
+              .enabled(readingData.sourceKey, readingData.id)) return;
+      logic.enableTranslationDisplay(config.target);
+      ReaderTranslationTasks.enqueue(
+          readingData, chapter, logic.urls.length, config);
+    } catch (_) {
+      if (!logic.isDisposed && generation == logic.loadGeneration) {
+        showToast(message: '无法恢复本书翻译'.tl);
+      }
+    }
   }
 
   void openEpsDrawer() {

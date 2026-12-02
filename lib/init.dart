@@ -7,6 +7,8 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
+import 'package:pica_comic/pages/reader/comic_reading_page.dart'
+    show ReaderTranslationTasks;
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/secret_store.dart';
@@ -97,6 +99,8 @@ final _startup = StartupCoordinator([
     if (App.isMobile) await Workmanager().initialize(onStart);
   }, essential: false),
   const StartupStep('cache cleanup', startClearCache,
+      essential: false, deferUntilReady: true),
+  StartupStep('translation tasks', () async => ReaderTranslationTasks.restore(),
       essential: false, deferUntilReady: true),
 ], onStepFinished: (stage, elapsed, failure) {
   RuntimeMetrics.record(

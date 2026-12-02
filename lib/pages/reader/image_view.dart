@@ -438,6 +438,8 @@ extension ImageExt on ComicReadingPage {
       ReadingType type, ComicReadingPageLogic logic, int index, String target) {
     final translated = logic.translatedImage;
     if (translated != null && logic.translatedIndex == index) return translated;
+    final auto = logic.autoImages[index];
+    if (auto != null && logic.originalIndex != index) return auto;
     return logic.readerImages.imageFor(index);
   }
 

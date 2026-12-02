@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'foundation/page_translation/page_translation.dart';
 import 'foundation/page_translation/translation_provider.dart';
+import 'pages/reader/comic_reading_page.dart' show ReaderTranslationTasks;
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/settings_schema.dart';
 import 'package:pica_comic/foundation/secret_store.dart';
@@ -462,6 +463,9 @@ Future<void> clearAppdata() async {
     final oldAppdata = appdata;
     await oldAppdata._settingsWriteQueue;
     if (Platform.isAndroid) {
+      if (await File(ReaderTranslationTasks.path).exists()) {
+        await ReaderTranslationTasks.queue.clear();
+      }
       await SecretStoreRegistry.instance.delete(TranslationConfig.storageKey);
     }
     if (await File('${App.dataPath}/page_translation.db').exists()) {

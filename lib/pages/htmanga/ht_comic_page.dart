@@ -127,6 +127,11 @@ class HtComicPage extends BaseComicPage<HtComicInfo> {
   int? get pages => data?.chapters?.isNotEmpty != true ? data?.pages : null;
 
   @override
+  ReadingData? get translationBook => data == null
+      ? null
+      : HtReadingData(data!.title, data!.target, data!.chapters);
+
+  @override
   void read(History? history) {
     final comic = data;
     if (comic == null) return;

@@ -583,6 +583,10 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
   }
 
   @override
+  ReadingData? get translationBook =>
+      data == null ? null : EhReadingData(data!);
+
+  @override
   void read(History? history) {
     unawaited(_read(history));
   }

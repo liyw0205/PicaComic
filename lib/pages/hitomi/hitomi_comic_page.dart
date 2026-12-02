@@ -86,6 +86,11 @@ class HitomiComicPage extends BaseComicPage<HitomiComic> {
   }
 
   @override
+  ReadingData? get translationBook => data == null
+      ? null
+      : HitomiReadingData(data!.title, data!.target, data!.files, link);
+
+  @override
   void read(History? history) {
     unawaited(_read(history));
   }

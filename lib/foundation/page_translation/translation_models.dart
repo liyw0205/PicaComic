@@ -42,6 +42,7 @@ class TranslationModels {
       dictionary: '${directory.path}/dict.txt');
 
   Future<void>? _installing;
+  final _verified = <String, DateTime>{};
   Future<void> ensureInstalled() =>
       _installing ??= _install().whenComplete(() => _installing = null);
 
@@ -53,11 +54,16 @@ class TranslationModels {
     try {
       for (final (name, size, hash, url) in files) {
         final file = File('${directory.path}/$name');
+        final stat = await file.stat();
+        if (stat.size == size && _verified[name] == stat.modified) continue;
         Future<bool> valid(File f) async =>
             await f.exists() &&
             await f.length() == size &&
             (await sha256.bind(f.openRead()).first).toString() == hash;
-        if (await valid(file)) continue;
+        if (await valid(file)) {
+          _verified[name] = stat.modified;
+          continue;
+        }
         await setNetworkProxy();
         final part = File('${file.path}.part');
         try {
@@ -68,6 +74,7 @@ class TranslationModels {
           });
           if (!await valid(part)) throw const FormatException('模型校验失败');
           await part.rename(file.path);
+          _verified[name] = await file.lastModified();
         } finally {
           if (await part.exists()) await part.delete();
         }

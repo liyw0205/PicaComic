@@ -1,0 +1,105 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/foundation/page_translation/chapter_tasks.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+void main() {
+  late Directory root;
+  String getPath() => '${root.path}/tasks.db';
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('pica-chapter-');
+  });
+  tearDown(() => root.delete(recursive: true));
+
+  test('completed pages survive failure, rate limiting and retry', () async {
+    final attempted = <int>[];
+    var failing = true;
+    final queue = ChapterTasks(
+        getPath(),
+        (_) async => (i, send) async {
+              send();
+              attempted.add(i);
+              if (i >= 1 && failing) throw StateError('429');
+            });
+    addTearDown(queue.dispose);
+    queue.enqueue('a', 'a', {}, 6);
+    queue.enqueue('a', 'same chapter', {}, 6);
+    await queue.idle;
+    final paused = queue.list().single;
+    expect((paused.state, paused.done, paused.failed),
+        (ChapterState.paused, 1, 3));
+    expect(attempted, [0, 1, 2, 3]);
+    failing = false;
+    queue.resume('a');
+    await queue.idle;
+    expect(attempted, [0, 1, 2, 3, 4, 5]);
+    expect(queue.failedPages('a'), [1, 2, 3]);
+    queue.retryPage('a', 3);
+    await queue.idle;
+    expect(queue.failedPages('a'), [1, 2]);
+    queue.resume('a', retryFailures: true);
+    await queue.idle;
+    expect(attempted, [0, 1, 2, 3, 4, 5, 3, 1, 2]);
+    expect(queue.list().single.done, 6);
+  });
+
+  test('stop before sending leaves page pending', () async {
+    final started = Completer<void>(), resume = Completer<void>();
+    var requests = 0;
+    final queue = ChapterTasks(
+        getPath(),
+        (_) async => (i, send) async {
+              if (!started.isCompleted) started.complete();
+              await resume.future;
+              send();
+              requests++;
+            });
+    addTearDown(queue.dispose);
+    queue.enqueue('a', 'a', {}, 2);
+    await started.future;
+    queue.cancel('a');
+    resume.complete();
+    await queue.idle;
+    expect(requests, 0);
+    expect(queue.list().single.state, ChapterState.cancelled);
+    queue.resume('a');
+    await queue.idle;
+    expect(requests, 2);
+  });
+
+  test(
+      'process recovery resumes unsent pages and quarantines outstanding requests',
+      () async {
+    final attempted = <int>[];
+    Future<ProcessTranslationPage> prepare(ChapterTask task) async =>
+        (i, send) async {
+          send();
+          attempted.add(i);
+        };
+    final first = ChapterTasks(getPath(), prepare);
+    first.setEnabled('source', 'book', true);
+    first.enqueue('a', 'a', {}, 3);
+    first.pause('a');
+    await first.idle;
+    first.dispose();
+    final interrupted = sqlite3.open(getPath());
+    interrupted.execute("UPDATE chapters SET state='running'");
+    interrupted.execute("UPDATE work SET state='done' WHERE page=0");
+    interrupted.execute("UPDATE work SET state='sending' WHERE page=1");
+    interrupted.dispose();
+    final restored = ChapterTasks(getPath(), prepare);
+    expect(restored.enabled('source', 'book'), isTrue);
+    expect(restored.enabled('other', 'book'), isFalse);
+    addTearDown(restored.dispose);
+    restored.start();
+    await restored.idle;
+    expect(attempted, [2]);
+    expect(restored.list().single.uncertain, 1);
+    restored.resume('a', retryFailures: true);
+    await restored.idle;
+    expect(attempted, [2, 1]);
+    expect(restored.list().single.state, ChapterState.finished);
+  });
+}

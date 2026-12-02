@@ -186,6 +186,13 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
   int? get pages => data?.pages;
 
   @override
+  ReadingData? get translationBook => data == null
+      ? null
+      : CustomReadingData(data!.target, data!.title,
+          ComicSource.find(sourceKey), data!.chapters,
+          sourceKeyOverride: sourceKey);
+
+  @override
   void read(History? history) {
     unawaited(_read(history));
   }
@@ -837,8 +844,8 @@ class ComicPageLogic<T extends Object> extends StateController {
           HistoryManager().isOpen) {
         unawaited(HistoryManager()
             .addBrowsingHistory(
-              History.fromModel(model: model, ep: 0, page: 0),
-            )
+          History.fromModel(model: model, ep: 0, page: 0),
+        )
             .catchError((Object error, StackTrace stack) {
           LogManager.addLog(LogLevel.error, 'Browsing History',
               'Failed to save visit: ${safeNetworkError(error)}\n$stack');
@@ -919,6 +926,8 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
   void tapOnTag(String tag, String key);
 
   void read(History? history);
+
+  ReadingData? get translationBook => null;
 
   void download();
 
@@ -1520,6 +1529,13 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
                 unawaited(_quickFavorite(logic));
               }),
               if (width >= 500) buildItem("下载".tl, Icons.download, download),
+              if (ReaderTranslationTasks.available)
+                buildItem('预翻译'.tl, Icons.translate, () {
+                  final book = translationBook;
+                  if (book != null)
+                    unawaited(
+                        ReaderTranslationTasks.chooseChapters(context, book));
+                }),
               if (onLike != null)
                 buildItem(likeCount ?? "喜欢".tl,
                     isLiked ? Icons.favorite : Icons.favorite_border, onLike!),

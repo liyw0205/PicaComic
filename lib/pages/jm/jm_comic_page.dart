@@ -149,6 +149,12 @@ class JmComicPage extends BaseComicPage<JmComicInfo> {
   }
 
   @override
+  ReadingData? get translationBook => data == null
+      ? null
+      : JmReadingData(
+          data!.name, data!.id, data!.series.values.toList(), data!.epNames);
+
+  @override
   void read(History? history) {
     unawaited(_read(history));
   }

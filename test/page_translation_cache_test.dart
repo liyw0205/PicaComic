@@ -56,8 +56,11 @@ void main() {
     try {
       final first = engine.translate(page, 'en', () async => original, request);
       await started.future;
-      final duplicate =
-          engine.translate(page, 'en', () async => original, request);
+      var joined = false;
+      final duplicate = engine.translate(
+          page, 'en', () async => original, request,
+          onJoin: () => joined = true);
+      expect(joined, isTrue);
       release.complete();
       final image = (await first)!;
       expect(await duplicate, image);
@@ -80,6 +83,15 @@ void main() {
               () async => throw const SocketException('offline'), request),
           image);
       await CacheManager().deleteKeyword('translation-v1-');
+      expect(await engine.cachedImage(page, 'en', () async => original), image);
+      expect(
+          await engine.cachedImage(
+              page, 'en', () async => Uint8List.fromList([...original, 0])),
+          isNull);
+      expect(
+          await engine.cachedImage(
+              page, 'ja', () => fail('no result to redraw')),
+          isNull);
       expect(await engine.translate(page, 'en', () async => original, request),
           image);
       expect((ocr, requests), (1, 1));

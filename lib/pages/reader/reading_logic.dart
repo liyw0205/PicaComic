@@ -61,6 +61,66 @@ class ComicReadingPageLogic extends StateController {
   MemoryImage? translatedImage;
   int? translatedIndex;
   int? translatingGeneration;
+  String? autoLanguage;
+  int? originalIndex;
+  final autoImages = <int, MemoryImage>{};
+  Timer? _refreshTimer;
+  int _displayGeneration = 0;
+  bool _observingTasks = false;
+
+  void enableTranslationDisplay(String language) {
+    autoLanguage = language;
+    originalIndex = null;
+    if (!_observingTasks) {
+      ReaderTranslationTasks.queue.addListener(refreshTranslations);
+      _observingTasks = true;
+    }
+    refreshTranslations();
+  }
+
+  void disableTranslationDisplay() {
+    if (_observingTasks) {
+      ReaderTranslationTasks.queue.removeListener(refreshTranslations);
+      _observingTasks = false;
+    }
+    _refreshTimer?.cancel();
+    _displayGeneration++;
+    autoLanguage = null;
+    autoImages.clear();
+    originalIndex = null;
+  }
+
+  void refreshTranslations() {
+    final language = autoLanguage;
+    if (language == null || urls.isEmpty) return;
+    final generation = ++_displayGeneration;
+    final (first, count) = visibleImageRange;
+    autoImages
+        .removeWhere((index, _) => index < first || index >= first + count);
+    _refreshTimer?.cancel();
+    _refreshTimer = Timer(const Duration(milliseconds: 80), () async {
+      for (var i = first.clamp(0, urls.length);
+          i < (first + count).clamp(0, urls.length);
+          i++) {
+        if (originalIndex == i || autoImages.containsKey(i)) continue;
+        try {
+          final chapter = order;
+          final url = urls[i];
+          final bytes = await PageTranslation.instance.cachedImage(
+              data.translationPage(chapter, i),
+              language,
+              () => data.translationBytes(chapter, i, url));
+          if (generation != _displayGeneration || isDisposed) return;
+          if (bytes != null) {
+            autoImages[i] = MemoryImage(bytes);
+            update();
+          }
+        } catch (_) {
+          // The original stays visible if a cached translation cannot be read.
+        }
+      }
+    });
+  }
 
   List<bool> get requestedLoadingItems => readerImages.requested;
 
@@ -75,6 +135,7 @@ class ComicReadingPageLogic extends StateController {
   bool get savingImageFavorite => _imageFavoriteGeneration == loadGeneration;
 
   void resetPreloadState() {
+    disableTranslationDisplay();
     translatedImage = null;
     translatedIndex = null;
     readerImages.reset();
@@ -83,6 +144,7 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void releaseImageTasks() {
+    disableTranslationDisplay();
     _loadGeneration++;
     loadInFlight = false;
     readerImages.dispose();
@@ -162,6 +224,7 @@ class ComicReadingPageLogic extends StateController {
       } else {
         if (readerImages.updateWindow(visible.first,
             visibleCount: visible.last - visible.first + 1)) {
+          refreshTranslations();
           update();
         }
       }
@@ -229,6 +292,7 @@ class ComicReadingPageLogic extends StateController {
     if (urls.isNotEmpty) {
       final (first, count) = visibleImageRange;
       readerImages.updateWindow(first, visibleCount: count);
+      refreshTranslations();
     }
     for (var element in _indexChangeCallbacks) {
       element(value);

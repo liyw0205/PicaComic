@@ -417,7 +417,8 @@ extension ToolBar on ComicReadingPage {
   Widget _translationMenu(BuildContext context, ComicReadingPageLogic logic) {
     final index = logic.index - 1;
     final showing =
-        logic.translatedImage != null && logic.translatedIndex == index;
+        logic.translatedImage != null && logic.translatedIndex == index ||
+            logic.autoImages.containsKey(index) && logic.originalIndex != index;
     final busy = logic.translatingGeneration == logic.loadGeneration;
     return PopupMenuButton<String>(
       tooltip: '图片翻译'.tl,
@@ -437,6 +438,16 @@ extension ToolBar on ComicReadingPage {
             enabled: !busy && index >= 0 && index < logic.urls.length,
             child: Text('重新翻译当前页'.tl)),
         PopupMenuItem(
+            value: 'chapter',
+            enabled: !busy && logic.urls.isNotEmpty,
+            child: Text('预翻译本章'.tl)),
+        PopupMenuItem(value: 'tasks', child: Text('翻译任务'.tl)),
+        CheckedPopupMenuItem(
+            value: 'book',
+            checked: logic.autoLanguage != null,
+            enabled: !busy && logic.urls.isNotEmpty,
+            child: Text('按书自动翻译'.tl)),
+        PopupMenuItem(
             value: 'settings', enabled: !busy, child: Text('图片翻译设置'.tl)),
       ],
     );
@@ -445,7 +456,12 @@ extension ToolBar on ComicReadingPage {
   Future<void> _handleTranslation(BuildContext context,
       ComicReadingPageLogic logic, int index, String action) async {
     if (!_isCurrentReader(logic)) return;
+    if (action == 'tasks') {
+      App.to(context, () => const ChapterTranslationTasksPage());
+      return;
+    }
     if (action == 'original') {
+      logic.originalIndex = index;
       logic.translatedImage = null;
       logic.translatedIndex = null;
       logic.update();
@@ -470,26 +486,36 @@ extension ToolBar on ComicReadingPage {
         await config.save();
         if (action == 'settings') return;
       }
-      if (!current() || index < 0 || index >= urls.length) return;
-      final id = (
-        source: readingData.sourceKey,
-        book: readingData.id,
-        chapter: (order > 0
-                ? readingData.eps?.keys.elementAtOrNull(order - 1)
-                : null) ??
-            order.toString(),
-        index: index
-      );
-      final result =
-          await PageTranslation.instance.translate(id, config.target, () async {
-        await for (final data
-            in readingData.loadImage(order, index, urls[index])) {
-          if (data.finished) {
-            return data.data ?? await data.getFile().readAsBytes();
-          }
+      if (!current()) return;
+      if (action == 'book') {
+        final enabled = logic.autoLanguage == null;
+        ReaderTranslationTasks.queue
+            .setEnabled(readingData.sourceKey, readingData.id, enabled);
+        if (enabled) {
+          logic.enableTranslationDisplay(config.target);
+          ReaderTranslationTasks.enqueue(
+              readingData, order, urls.length, config);
+        } else {
+          logic.disableTranslationDisplay();
+          logic.translatedImage = null;
         }
-        throw const TranslationError('原图加载失败');
-      }, config.translate, replace: action == 'replace');
+        logic.update();
+        return;
+      }
+      if (action == 'chapter') {
+        ReaderTranslationTasks.enqueue(readingData, order, urls.length, config);
+        if (context.mounted)
+          App.to(context, () => const ChapterTranslationTasksPage());
+        return;
+      }
+      if (index < 0 || index >= urls.length) return;
+      final id = readingData.translationPage(order, index);
+      final result = await PageTranslation.instance.translate(
+          id,
+          config.target,
+          () => readingData.translationBytes(order, index, urls[index]),
+          config.translate,
+          replace: action == 'replace');
       if (!current()) return;
       logic.translatedIndex = index;
       logic.translatedImage = result == null ? null : MemoryImage(result);

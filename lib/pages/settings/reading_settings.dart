@@ -21,6 +21,12 @@ class _ReadingSettingsState extends State<ReadingSettings> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (ReaderTranslationTasks.available)
+          ListTile(
+              leading: const Icon(Icons.translate),
+              title: Text('翻译任务'.tl),
+              onTap: () =>
+                  App.to(context, () => const ChapterTranslationTasksPage())),
         SelectSetting(
           leading: const Icon(Icons.chrome_reader_mode),
           title: "阅读模式".tl,
@@ -71,7 +77,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
                       divisions: 20,
                       value: int.parse(appdata.settings[33]).toDouble(),
                       overlayColor: WidgetStateColor.resolveWith(
-                              (states) => Colors.transparent),
+                          (states) => Colors.transparent),
                       onChanged: (v) {
                         if (v == 0) return;
                         appdata.settings[33] = v.toInt().toString();
@@ -107,7 +113,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
           settingsIndex: 18,
           icon: const Icon(Icons.brightness_4),
         ),
-        if(App.isAndroid)
+        if (App.isAndroid)
           SelectSetting(
             leading: const Icon(Icons.screen_lock_rotation),
             title: "固定屏幕方向".tl,
@@ -125,10 +131,12 @@ class _ReadingSettingsState extends State<ReadingSettings> {
         SelectSetting(
           leading: const Icon(Icons.image_outlined),
           title: "图片预加载".tl,
-          initialValue: ["0", "1", "2", "3", "4", "5", "10", "15"].indexOf(appdata.settings[28]),
+          initialValue: ["0", "1", "2", "3", "4", "5", "10", "15"]
+              .indexOf(appdata.settings[28]),
           values: const ["0", "1", "2", "3", "4", "5", "10", "15"],
           onChanged: (i) {
-            appdata.settings[28] = ["0", "1", "2", "3", "4", "5", "10", "15"][i];
+            appdata.settings[28] =
+                ["0", "1", "2", "3", "4", "5", "10", "15"][i];
             appdata.updateSettings();
           },
         ),
@@ -152,7 +160,9 @@ class _ReadingSettingsState extends State<ReadingSettings> {
           settingsIndex: 81,
           icon: const Icon(Icons.dark_mode),
         ),
-        Padding(padding: EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom))
+        Padding(
+            padding:
+                EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom))
       ],
     );
   }

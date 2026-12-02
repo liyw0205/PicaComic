@@ -150,6 +150,10 @@ class NhentaiComicPage extends BaseComicPage<NhentaiComic> {
   String? get subTitle => data?.subTitle;
 
   @override
+  ReadingData? get translationBook =>
+      data == null ? null : NhentaiReadingData(data!.title, data!.id);
+
+  @override
   void read(History? history) {
     unawaited(_read(history));
   }

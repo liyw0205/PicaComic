@@ -44,12 +44,42 @@ class PageTranslation {
 
   Future<Uint8List?> translate(PageIdentity page, String language,
       Future<Uint8List> Function() original, TranslateLines request,
-      {bool replace = false}) {
+      {bool replace = false, void Function()? onJoin}) {
     final id = _id(page, language);
+    if (_running.containsKey(id)) onJoin?.call();
     return _running[id] ??=
         _translate(id, page, original, request, replace).whenComplete(() {
       _running.remove(id);
     });
+  }
+
+  Future<Uint8List?> cachedImage(PageIdentity page, String language,
+      Future<Uint8List> Function() original) async {
+    final id = _id(page, language);
+    final row = _db.select(
+        "SELECT digest, blocks FROM results WHERE id=? AND blocks!='[]'",
+        [id]).firstOrNull;
+    if (row == null) return null;
+    final String digest = row['digest'];
+    Uint8List bytes;
+    try {
+      bytes = await original();
+    } catch (_) {
+      return _rendered(id, digest);
+    }
+    if (await Isolate.run(() => sha256.convert(bytes).toString()) != digest)
+      return null;
+    final hit = await _rendered(id, digest);
+    if (hit != null) return hit;
+    final decoded = await decodePage(bytes);
+    try {
+      final image =
+          await renderTranslatedPage(decoded.image, _unpack(row['blocks']));
+      await CacheManager().writeCache(_renderKey(id, digest), image);
+      return image;
+    } finally {
+      decoded.dispose();
+    }
   }
 
   Future<Uint8List?> _rendered(String id, String digest) async {
