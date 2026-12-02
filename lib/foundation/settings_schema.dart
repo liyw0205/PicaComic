@@ -1,3 +1,5 @@
+import 'page_translation/translation_style.dart';
+
 class SettingsSchema {
   static const version = 1;
 
@@ -108,6 +110,11 @@ class SettingsSchema {
             scale.isFinite &&
             scale >= 0.5 &&
             scale <= 3);
+    try {
+      TranslationStyle.decode(result[93]);
+    } on FormatException {
+      check(93, false);
+    }
     return result;
   }
 }

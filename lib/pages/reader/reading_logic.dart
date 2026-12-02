@@ -60,6 +60,7 @@ class ComicReadingPageLogic extends StateController {
   final readerImages = ReaderImageController();
   MemoryImage? translatedImage;
   int? translatedIndex;
+  String? translatedLanguage;
   int? translatingGeneration;
   String? autoLanguage;
   int? originalIndex;
@@ -67,6 +68,37 @@ class ComicReadingPageLogic extends StateController {
   Timer? _refreshTimer;
   int _displayGeneration = 0;
   bool _observingTasks = false;
+  bool _observingStyle = false;
+
+  void _translationStyleChanged() {
+    final page = translatedIndex;
+    final language = translatedLanguage;
+    translatedImage = null;
+    autoImages.clear();
+    _displayGeneration++;
+    refreshTranslations();
+    final generation = _displayGeneration;
+    update();
+    if (page == null ||
+        language == null ||
+        page >= urls.length ||
+        originalIndex == page) return;
+    final chapter = order;
+    final url = urls[page];
+    unawaited(() async {
+      try {
+        final bytes = await PageTranslation.instance.cachedImage(
+            data.translationPage(chapter, page),
+            language,
+            () => data.translationBytes(chapter, page, url));
+        if (isDisposed || generation != _displayGeneration) return;
+        translatedImage = bytes == null ? null : MemoryImage(bytes);
+        update();
+      } catch (_) {
+        // Keep the original visible when a new style cannot be rendered.
+      }
+    }());
+  }
 
   void enableTranslationDisplay(String language) {
     autoLanguage = language;
@@ -144,6 +176,11 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void releaseImageTasks() {
+    if (_observingStyle) {
+      TranslationDisplaySettings.instance
+          .removeListener(_translationStyleChanged);
+      _observingStyle = false;
+    }
     disableTranslationDisplay();
     _loadGeneration++;
     loadInFlight = false;
@@ -203,6 +240,8 @@ class ComicReadingPageLogic extends StateController {
 
   ComicReadingPageLogic(
       this.order, this.data, int initialPage, this.updateHistory) {
+    TranslationDisplaySettings.instance.addListener(_translationStyleChanged);
+    _observingStyle = true;
     if (initialPage <= 0) {
       initialPage = 1;
     }

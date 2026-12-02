@@ -443,6 +443,7 @@ extension ToolBar on ComicReadingPage {
             child: Text('预翻译本章'.tl)),
         PopupMenuItem(value: 'tasks', child: Text('翻译任务'.tl)),
         PopupMenuItem(value: 'glossary', child: Text('本书术语表'.tl)),
+        PopupMenuItem(value: 'display', child: Text('译文显示'.tl)),
         CheckedPopupMenuItem(
             value: 'book',
             checked: logic.autoLanguage != null,
@@ -457,6 +458,10 @@ extension ToolBar on ComicReadingPage {
   Future<void> _handleTranslation(BuildContext context,
       ComicReadingPageLogic logic, int index, String action) async {
     if (!_isCurrentReader(logic)) return;
+    if (action == 'display') {
+      await showTranslationDisplaySettings(context);
+      return;
+    }
     if (action == 'tasks') {
       App.to(context, () => const ChapterTranslationTasksPage());
       return;
@@ -537,6 +542,8 @@ extension ToolBar on ComicReadingPage {
           replace: action == 'replace');
       if (!current()) return;
       logic.translatedIndex = index;
+      logic.translatedLanguage = config.target;
+      logic.originalIndex = null;
       logic.translatedImage = result == null ? null : MemoryImage(result);
       logic.update();
       if (result == null) showToast(message: '本页没有需要替换的文字'.tl);

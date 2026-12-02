@@ -31,6 +31,11 @@ class _ReadingSettingsState extends State<ReadingSettings> {
           title: Text('翻译库'.tl),
           onTap: () => App.to(context, () => const TranslationLibraryPage()),
         ),
+        ListTile(
+          leading: const Icon(Icons.format_size),
+          title: Text('译文显示'.tl),
+          onTap: () => showTranslationDisplaySettings(context),
+        ),
         if (ReaderTranslationTasks.available)
           ListTile(
               leading: const Icon(Icons.translate),

@@ -51,6 +51,7 @@ import '../../network/res.dart';
 import '../../network/update.dart';
 import '../update_dialog.dart';
 import 'translation_library_page.dart';
+import '../reader/translation_display_dialog.dart';
 import '../../foundation/page_translation/translation_provider.dart';
 import '../../network/webdav.dart';
 import '../../tools/background_service.dart';

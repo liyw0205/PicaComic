@@ -15,6 +15,8 @@ import 'page_renderer.dart';
 import 'translation_models.dart';
 import 'translation_provider.dart';
 import 'translation_glossary.dart';
+import 'translation_display_settings.dart';
+import 'translation_style.dart';
 
 part 'translation_library.dart';
 
@@ -28,7 +30,7 @@ typedef ReadPageText = Future<List<TextBlock>> Function(RgbaImage image);
 typedef TranslateLines = Future<List<String>> Function(List<String> lines);
 
 class PageTranslation extends ChangeNotifier {
-  PageTranslation(this._path, this.readText)
+  PageTranslation(this._path, this.readText, {this.renderStyle})
       : _connection = sqlite3.open(_path) {
     _db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, '
         'digest TEXT NOT NULL, blocks TEXT NOT NULL)');
@@ -43,12 +45,15 @@ class PageTranslation extends ChangeNotifier {
     final models = TranslationModels.instance;
     await models.ensureInstalled();
     return recognizePage(image, models.paths);
-  });
+  }, renderStyle: () => TranslationDisplaySettings.instance.style);
   final String _path;
   Database? _connection;
   Database get _db => _connection ?? (throw const TranslationError('翻译库正在恢复'));
   bool _restoring = false;
   final ReadPageText readText;
+  final TranslationStyle Function()? renderStyle;
+  TranslationStyle get _style =>
+      renderStyle?.call() ?? const TranslationStyle();
   void _changed() => notifyListeners();
   TranslationGlossary glossary(String source, String book, String language) {
     if (_connection == null) return TranslationGlossary({});
@@ -77,8 +82,16 @@ class PageTranslation extends ChangeNotifier {
   final _cacheReads = <Future<Uint8List?>>{};
   String _id(PageIdentity p, String lang) =>
       jsonEncode([p.source, p.book, p.chapter, p.index, lang]);
-  String _renderKey(String id, String digest) =>
+  String _renderPrefix(String id, String digest) =>
       'translation-v1-${sha256.convert(utf8.encode(id))}-$digest';
+  String _renderKey(
+          String id, String digest, String raw, TranslationStyle style) =>
+      '${_renderPrefix(id, digest)}-render2-'
+      '${sha256.convert(utf8.encode(raw))}-'
+      '${sha256.convert(utf8.encode(style.encode()))}';
+
+  Future<void> _deleteRenders(String id, String digest) =>
+      CacheManager().deleteKeyword(_renderPrefix(id, digest));
 
   Future<Uint8List?> translate(PageIdentity page, String language,
       Future<Uint8List> Function() original, TranslateLines request,
@@ -116,30 +129,62 @@ class PageTranslation extends ChangeNotifier {
     try {
       bytes = await original();
     } catch (_) {
-      return _rendered(id, digest);
+      return _imageFor(id, digest, null);
     }
     if (await Isolate.run(() => sha256.convert(bytes).toString()) != digest)
       return null;
-    final hit = await _rendered(id, digest);
-    if (hit != null) return hit;
-    final decoded = await decodePage(bytes);
-    try {
-      final image =
-          await renderTranslatedPage(decoded.image, _unpack(row['blocks']));
-      await CacheManager().writeCache(_renderKey(id, digest), image);
-      return image;
-    } finally {
-      decoded.dispose();
-    }
+    return _imageFor(id, digest, bytes);
   }
 
-  Future<Uint8List?> _rendered(String id, String digest) async {
-    final path = await CacheManager().findCache(_renderKey(id, digest));
+  Future<Uint8List?> _rendered(String key) async {
+    final path = await CacheManager().findCache(key);
     if (path == null) return null;
     try {
       return await File(path).readAsBytes();
     } on FileSystemException {
       return null;
+    }
+  }
+
+  Future<Uint8List?> _imageFor(String id, String digest, Uint8List? bytes,
+      {DecodedPage? decoded}) async {
+    final ownsDecoded = decoded == null;
+    try {
+      while (true) {
+        final row = _db.select(
+            'SELECT digest, blocks FROM results WHERE id=?', [id]).firstOrNull;
+        if (row == null || row['digest'] != digest || row['blocks'] == '[]')
+          return null;
+        final raw = row['blocks'] as String;
+        final style = _style;
+        bool current() {
+          final latest = _db.select(
+              'SELECT digest, blocks FROM results WHERE id=?',
+              [id]).firstOrNull;
+          return latest != null &&
+              latest['digest'] == digest &&
+              latest['blocks'] == raw &&
+              _style == style;
+        }
+
+        final key = _renderKey(id, digest, raw, style);
+        var image = await _rendered(key);
+        // Existing default-style images remain usable offline after upgrading.
+        if (image == null && style == const TranslationStyle()) {
+          image = await _rendered(_renderPrefix(id, digest));
+        }
+        if (!current()) continue;
+        if (image != null) return image;
+        if (bytes == null) return null;
+        decoded ??= await decodePage(bytes);
+        image = await renderTranslatedPage(decoded.image, _unpack(raw),
+            style: style);
+        if (!current()) continue;
+        await CacheManager().writeCache(key, image);
+        if (current()) return image;
+      }
+    } finally {
+      if (ownsDecoded) decoded?.dispose();
     }
   }
 
@@ -157,7 +202,7 @@ class PageTranslation extends ChangeNotifier {
     } catch (_) {
       if (!replace && row != null) {
         if (row['blocks'] == '[]') return null;
-        final saved = await _rendered(id, row['digest'] as String);
+        final saved = await _imageFor(id, row['digest'] as String, null);
         if (saved != null) return saved;
       }
       rethrow;
@@ -166,23 +211,17 @@ class PageTranslation extends ChangeNotifier {
     final hit = !replace && row != null && row['digest'] == digest;
     if (hit) {
       if (row['blocks'] == '[]') return null;
-      final saved = await _rendered(id, digest);
-      if (saved != null) return saved;
+      return _imageFor(id, digest, bytes);
     }
     final decoded = await decodePage(bytes);
     try {
-      final blocks = hit
-          ? _unpack(row['blocks'] as String)
-          : await _translateBlocks(page, digest, decoded.rgba, request);
-      if (!hit) {
-        _put(id, digest, blocks);
-        // A manual retranslation can render differently for the same original.
-        await CacheManager().delete(_renderKey(id, digest));
-      }
+      final blocks =
+          await _translateBlocks(page, digest, decoded.rgba, request);
+      // A manual retranslation can render differently for the same original.
+      await _deleteRenders(id, digest);
+      _put(id, digest, blocks);
       if (blocks.isEmpty) return null;
-      final image = await renderTranslatedPage(decoded.image, blocks);
-      await CacheManager().writeCache(_renderKey(id, digest), image);
-      return image;
+      return await _imageFor(id, digest, bytes, decoded: decoded);
     } finally {
       decoded.dispose();
     }

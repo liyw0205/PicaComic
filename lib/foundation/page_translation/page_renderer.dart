@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/painting.dart';
 
 import 'ocr_types.dart';
+import 'translation_style.dart';
 
 /// One block of a page with its translation: everything needed to draw the
 /// translated page again without running OCR or a translation request.
@@ -119,10 +120,11 @@ class BlockLayout {
 }
 
 /// Fits [block]'s translation into its area on a page of [pageSize]: the
-/// largest type that fits, never larger than the original lettering. When
+/// largest type that fits, relative to the original lettering and scale. When
 /// even the smallest size overflows, the plate grows downwards and upwards
 /// around the block.
-BlockLayout layoutBlock(TranslatedBlock block, ui.Size pageSize) {
+BlockLayout layoutBlock(TranslatedBlock block, ui.Size pageSize,
+    {TranslationStyle style = const TranslationStyle()}) {
   var rect = ui.Rect.fromLTRB(
       block.rect.left.toDouble(),
       block.rect.top.toDouble(),
@@ -141,15 +143,22 @@ BlockLayout layoutBlock(TranslatedBlock block, ui.Size pageSize) {
               .map((line) => block.vertical ? line.width : line.height)
               .reduce((a, b) => a + b) /
           block.lineRects.length;
-  var largest = (thickness * 0.85).clamp(10.0, 72.0);
-  const smallest = 9.0;
+  var largest = (thickness * 0.85).clamp(10.0, 72.0) * style.scale;
+  final smallest = 9.0 * style.scale;
 
   TextPainter paint(double size) {
     return TextPainter(
       text: TextSpan(
         text: block.translation,
         style: TextStyle(
-          color: ui.Color(0xFF000000 | block.foreground),
+          color: ui.Color(0xFF000000 |
+              switch (style.plate) {
+                TranslationPlate.sampled => block.foreground,
+                TranslationPlate.white => 0,
+                TranslationPlate.black => 0xffffff,
+              }),
+          fontFamily: style.fontFamily,
+          fontFamilyFallback: const ['sans-serif', 'Noto Sans CJK SC'],
           fontSize: size,
           height: 1.2,
           fontWeight: FontWeight.w500,
@@ -205,20 +214,22 @@ BlockLayout layoutBlock(TranslatedBlock block, ui.Size pageSize) {
 /// Draws [blocks] over [base] and returns the result as PNG bytes. Each block
 /// is covered with a plate in the bubble's colour and the translation is set
 /// on it in the ink's colour.
-Future<Uint8List> renderTranslatedPage(
-    ui.Image base, List<TranslatedBlock> blocks) async {
-  var size = ui.Size(base.width.toDouble(), base.height.toDouble());
-  var recorder = ui.PictureRecorder();
-  var canvas = ui.Canvas(recorder, ui.Offset.zero & size);
-  canvas.drawImage(base, ui.Offset.zero, ui.Paint());
+void paintTranslatedBlocks(ui.Canvas canvas, ui.Size size,
+    List<TranslatedBlock> blocks, TranslationStyle style) {
   for (var block in blocks) {
     if (block.translation.trim().isEmpty) continue;
-    var layout = layoutBlock(block, size);
+    var layout = layoutBlock(block, size, style: style);
     var plate = layout.plate;
     canvas.drawRRect(
-      ui.RRect.fromRectAndRadius(
-          plate, ui.Radius.circular(plate.shortestSide * 0.12)),
-      ui.Paint()..color = ui.Color(0xFF000000 | block.background),
+      ui.RRect.fromRectAndRadius(plate,
+          ui.Radius.circular(style.rounded ? plate.shortestSide * 0.12 : 0)),
+      ui.Paint()
+        ..color = ui.Color(0xFF000000 |
+            switch (style.plate) {
+              TranslationPlate.sampled => block.background,
+              TranslationPlate.white => 0xffffff,
+              TranslationPlate.black => 0,
+            }),
     );
     layout.painter.paint(
       canvas,
@@ -229,6 +240,16 @@ Future<Uint8List> renderTranslatedPage(
     );
     layout.painter.dispose();
   }
+}
+
+Future<Uint8List> renderTranslatedPage(
+    ui.Image base, List<TranslatedBlock> blocks,
+    {TranslationStyle style = const TranslationStyle()}) async {
+  var size = ui.Size(base.width.toDouble(), base.height.toDouble());
+  var recorder = ui.PictureRecorder();
+  var canvas = ui.Canvas(recorder, ui.Offset.zero & size);
+  canvas.drawImage(base, ui.Offset.zero, ui.Paint());
+  paintTranslatedBlocks(canvas, size, blocks, style);
   var picture = recorder.endRecording();
   var image = await picture.toImage(base.width, base.height);
   try {

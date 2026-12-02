@@ -87,20 +87,25 @@ extension TranslationLibrary on PageTranslation {
     }
     await _waitFor(entry.id);
     if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
-    final current = _db.select('SELECT digest, blocks FROM results WHERE id=?',
-        [entry.id]).firstOrNull;
-    if (current == null ||
-        current['digest'] != entry.digest ||
-        current['blocks'] != entry.rawBlocks) {
-      throw const TranslationError('译文已经更新，请重新打开后编辑');
+    bool unchanged() {
+      final current = _db.select(
+          'SELECT digest, blocks FROM results WHERE id=?',
+          [entry.id]).firstOrNull;
+      return current != null &&
+          current['digest'] == entry.digest &&
+          current['blocks'] == entry.rawBlocks;
     }
+
+    if (!unchanged()) throw const TranslationError('译文已经更新，请重新打开后编辑');
+    await _deleteRenders(entry.id, entry.digest);
+    if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
+    if (!unchanged()) throw const TranslationError('译文已经更新，请重新打开后编辑');
     final updated = [
       for (var i = 0; i < translations.length; i++)
         {...entry.blocks[i].toJson(), 'translation': translations[i].trim()}
     ];
     _db.execute('UPDATE results SET blocks=? WHERE id=?',
         [jsonEncode(updated), entry.id]);
-    await CacheManager().delete(_renderKey(entry.id, entry.digest));
     _changed();
   }
 
@@ -119,7 +124,7 @@ extension TranslationLibrary on PageTranslation {
       _db.execute('DELETE FROM results WHERE id=?', [id]);
     }
     for (final (id, digest) in cached) {
-      await CacheManager().delete(_renderKey(id, digest));
+      await _deleteRenders(id, digest);
     }
     _changed();
   }

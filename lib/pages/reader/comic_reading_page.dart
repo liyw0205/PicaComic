@@ -50,6 +50,8 @@ import 'package:pica_comic/tools/translations.dart';
 import '../jm/jm_comments_page.dart';
 import 'reader_image_controller.dart';
 import 'translation_settings_dialog.dart';
+import 'translation_display_dialog.dart';
+import '../../foundation/page_translation/translation_display_settings.dart';
 import '../../foundation/page_translation/translation_provider.dart';
 import '../../foundation/page_translation/page_translation.dart';
 import '../../foundation/page_translation/chapter_tasks.dart';

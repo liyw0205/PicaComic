@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 
 import '../../foundation/page_translation/translation_provider.dart';
 import '../../tools/translations.dart';
+import 'translation_display_dialog.dart';
 
 class TranslationSettingsDialog extends StatefulWidget {
   const TranslationSettingsDialog(this.config, {super.key, this.client});
@@ -333,6 +334,13 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
                           onChanged: busy
                               ? null
                               : (value) => setState(() => target = value!)),
+                      ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.format_size),
+                          title: Text('译文显示'.tl),
+                          onTap: busy
+                              ? null
+                              : () => showTranslationDisplaySettings(context)),
                     ],
                     if (loading || saving || testing != null)
                       const LinearProgressIndicator(),
