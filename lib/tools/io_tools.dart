@@ -320,7 +320,7 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
         }
         if (categories?.contains(BackupCategory.translationCredentials) ==
             true) {
-          final config = await TranslationConfig.load();
+          final config = await TranslationProfiles.load();
           if (config == null || !config.valid) throw StateError('没有可备份的翻译服务配置');
           await File('${stage.path}/translation-provider.json')
               .writeAsString(jsonEncode(config.toJson()), flush: true);
@@ -550,7 +550,7 @@ Future<DataImportResult> importDataResult(String? filePath,
           includes(BackupCategory.translationCredentials) &&
               File('${extracted.path}/translation-provider.json').existsSync();
       final translationConfig = importTranslationConfig
-          ? TranslationConfig.decode(
+          ? TranslationProfiles.decode(
               await File('${extracted.path}/translation-provider.json')
                   .readAsString())
           : null;

@@ -824,7 +824,7 @@ Future<Map<String, dynamic>> extractDataBackup(String source, Directory root,
     final translationConfig = File('${root.path}/translation-provider.json');
     if (translationConfig.existsSync()) {
       final config =
-          TranslationConfig.decode(await translationConfig.readAsString());
+          TranslationProfiles.decode(await translationConfig.readAsString());
       if (!config.valid) throw const FormatException('备份中的翻译服务配置无效');
     }
     if (selective &&

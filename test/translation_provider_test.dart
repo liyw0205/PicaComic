@@ -138,6 +138,59 @@ void main() {
         '{"lines":["hello","world"]}');
   });
 
+  test(
+      'custom prompt and glossary reach every model service with JSON constraints',
+      () async {
+    for (final service in [
+      TranslationService.openai,
+      TranslationService.claude,
+      TranslationService.gemini
+    ]) {
+      adapter.response = switch (service) {
+        TranslationService.claude => {
+            'content': [
+              {'type': 'text', 'text': '{"translations":["translated"]}'}
+            ]
+          },
+        TranslationService.gemini => {
+            'candidates': [
+              {
+                'finishReason': 'STOP',
+                'content': {
+                  'parts': [
+                    {'text': '{"translations":["translated"]}'}
+                  ]
+                }
+              }
+            ]
+          },
+        _ => {
+            'choices': [
+              {
+                'message': {'content': '{"translations":["translated"]}'}
+              }
+            ]
+          }
+      };
+      final cfg = TranslationConfig(service.base, 'm', 'key', 'English',
+          service: service, prompt: 'Keep dialogue concise.');
+      expect(
+          await cfg.translate(['name'],
+              client: client, glossary: TranslationGlossary({'name': 'Name'})),
+          ['translated']);
+      final data = adapter.requests.last.data as Map;
+      final instruction = switch (service) {
+        TranslationService.claude => data['system'] as String,
+        TranslationService.gemini =>
+          data['systemInstruction']['parts'][0]['text'] as String,
+        _ => data['messages'][0]['content'] as String
+      };
+      expect(instruction, contains('Keep dialogue concise.'));
+      expect(instruction, contains('same count and order'));
+      expect(instruction, contains('"name":"Name"'));
+    }
+  });
+
   test('Claude uses Messages headers and concatenates text blocks only',
       () async {
     adapter.response = {

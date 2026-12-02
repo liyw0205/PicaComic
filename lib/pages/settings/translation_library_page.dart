@@ -11,9 +11,8 @@ Future<void> configureTranslation(BuildContext context) async {
   try {
     final config = await TranslationConfig.load();
     if (!context.mounted) return;
-    final updated = await showDialog<TranslationConfig>(
+    await showDialog<TranslationConfig>(
         context: context, builder: (_) => TranslationSettingsDialog(config));
-    if (updated != null) await updated.save();
   } catch (_) {
     if (context.mounted)
       ScaffoldMessenger.maybeOf(context)

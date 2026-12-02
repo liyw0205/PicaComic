@@ -500,7 +500,6 @@ extension ToolBar on ComicReadingPage {
             context: context,
             builder: (_) => TranslationSettingsDialog(config));
         if (config == null) return;
-        await config.save();
         if (action == 'settings') return;
       }
       if (!current()) return;

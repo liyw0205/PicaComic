@@ -25,8 +25,8 @@ void main() {
     final book = NhentaiReadingData('Test book', '1');
     const config =
         TranslationConfig('https://example.org', 'test', 'secret', 'English');
-    void enqueueAndPause() {
-      ReaderTranslationTasks.enqueue(book, 1, 2, config);
+    void enqueueAndPause([TranslationConfig value = config]) {
+      ReaderTranslationTasks.enqueue(book, 1, 2, value);
       for (final task in queue.list()) {
         queue.pause(task.id);
       }
@@ -57,6 +57,16 @@ void main() {
             .firstWhere((item) => item.id == task.id)
             .context['glossary'],
         {'name': 'Name'});
+    const withPrompt = TranslationConfig(
+        'https://example.org', 'test', 'secret', 'English',
+        prompt: 'Use short dialogue.', profileId: 'named');
+    enqueueAndPause(withPrompt);
+    await queue.idle;
+    final configured = queue.list().first;
+    expect(configured.context['profile'], 'named');
+    expect(configured.context['prompt'], 'Use short dialogue.');
+    expect(configured.context.toString(), isNot(contains('secret')));
+    expect(queue.list().length, 4);
     await library.clearResults();
     expect(
         library.glossary('nhentai', '1', 'English').terms, {'name': 'Renamed'});

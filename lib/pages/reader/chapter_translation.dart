@@ -79,11 +79,8 @@ class ReaderTranslationTasks {
 
   static Future<ProcessTranslationPage> _prepare(ChapterTask task) async {
     final c = task.context;
-    final config = await TranslationConfig.load();
-    if (config == null ||
-        config.base != c['base'] ||
-        config.model != c['model'] ||
-        config.service.name != (c['service'] ?? 'openai')) {
+    final config = (await TranslationProfiles.load())?.forTask(c);
+    if (config == null) {
       throw StateError('Provider changed');
     }
     final book = _book(c['book']);
@@ -98,11 +95,17 @@ class ReaderTranslationTasks {
       await PageTranslation.instance.translate(
           book.translationPage(order, index),
           c['target'],
-          () => book.translationBytes(order, index, urls[index]), (lines) {
+          () => book.translationBytes(order, index, urls[index]),
+          (lines) async {
+        final current = (await TranslationProfiles.load())?.forTask(c);
+        if (current == null) {
+          queue.pause(task.id);
+          // The queue's send boundary stops this page without marking failure.
+          beforeSend();
+          throw StateError('Provider unavailable');
+        }
         beforeSend();
-        return config
-            .forTarget(c['target'])
-            .translate(lines, glossary: glossary);
+        return current.translate(lines, glossary: glossary);
       }, onJoin: beforeSend, bookTitle: book.title);
     };
   }
@@ -120,6 +123,8 @@ class ReaderTranslationTasks {
       config.base,
       config.model,
       if (config.service != TranslationService.openai) config.service.name,
+      if (config.profileId != null) {'profile': config.profileId},
+      if (config.prompt.isNotEmpty) {'prompt': config.prompt},
       if (glossary.terms.isNotEmpty) glossary.revision
     ]);
     queue.enqueue(
@@ -131,6 +136,8 @@ class ReaderTranslationTasks {
           'base': config.base,
           'model': config.model,
           'service': config.service.name,
+          if (config.profileId != null) 'profile': config.profileId,
+          'prompt': config.prompt,
           'target': config.target,
           'glossary': glossary.terms
         },
@@ -154,7 +161,6 @@ class ReaderTranslationTasks {
             context: context,
             builder: (_) => const TranslationSettingsDialog(null));
         if (config == null) return;
-        await config.save();
       }
       var failed = 0;
       for (final i in selected) {

@@ -176,6 +176,24 @@ void main() {
     expect(library.libraryEntries().single.page.book, 'keep');
   });
 
+  test('credential archive round-trips every profile and the active selection',
+      () async {
+    await TranslationProfiles('b', [
+      const TranslationProfile('a', 'Local', oldConfig),
+      const TranslationProfile('b', 'Imported', newConfig)
+    ]).save();
+    final path =
+        await export('profiles', {BackupCategory.translationCredentials});
+    await TranslationProfiles(
+        'a', [const TranslationProfile('a', 'Only', oldConfig)]).save();
+    expect(await importDataResult(path), DataImportResult.imported);
+    final profiles = (await TranslationProfiles.load())!;
+    expect(profiles.entries.map((entry) => entry.name), ['Local', 'Imported']);
+    expect(profiles.entries.first.config.key, 'local-key');
+    expect(profiles.activeConfig.key, 'backup-key');
+    expect(profiles.active, 'b');
+  });
+
   test('failed secure storage restores both live database and old credentials',
       () async {
     insert('incoming', 'incoming text');
