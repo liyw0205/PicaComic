@@ -6,6 +6,7 @@ import 'package:flutter/painting.dart';
 
 import 'ocr_types.dart';
 import 'translation_style.dart';
+import 'page_inpaint.dart';
 
 /// One block of a page with its translation: everything needed to draw the
 /// translated page again without running OCR or a translation request.
@@ -215,49 +216,135 @@ BlockLayout layoutBlock(TranslatedBlock block, ui.Size pageSize,
 /// is covered with a plate in the bubble's colour and the translation is set
 /// on it in the ink's colour.
 void paintTranslatedBlocks(ui.Canvas canvas, ui.Size size,
-    List<TranslatedBlock> blocks, TranslationStyle style) {
-  for (var block in blocks) {
+    List<TranslatedBlock> blocks, TranslationStyle style,
+    {Set<int> erased = const {}}) {
+  for (var index = 0; index < blocks.length; index++) {
+    final block = blocks[index];
     if (block.translation.trim().isEmpty) continue;
-    var layout = layoutBlock(block, size, style: style);
+    final clean = erased.contains(index);
+    var layout = layoutBlock(block, size,
+        style: clean ? style.copyWith(plate: TranslationPlate.sampled) : style);
     var plate = layout.plate;
-    canvas.drawRRect(
-      ui.RRect.fromRectAndRadius(plate,
-          ui.Radius.circular(style.rounded ? plate.shortestSide * 0.12 : 0)),
-      ui.Paint()
-        ..color = ui.Color(0xFF000000 |
-            switch (style.plate) {
-              TranslationPlate.sampled => block.background,
-              TranslationPlate.white => 0xffffff,
-              TranslationPlate.black => 0,
-            }),
+    if (!clean) {
+      canvas.drawRRect(
+        ui.RRect.fromRectAndRadius(plate,
+            ui.Radius.circular(style.rounded ? plate.shortestSide * 0.12 : 0)),
+        ui.Paint()
+          ..color = ui.Color(0xFF000000 |
+              switch (style.plate) {
+                TranslationPlate.sampled => block.background,
+                TranslationPlate.white => 0xffffff,
+                TranslationPlate.black => 0,
+              }),
+      );
+    }
+    final offset = ui.Offset(
+      plate.left + (plate.width - layout.painter.width) / 2,
+      plate.top + (plate.height - layout.painter.height) / 2,
     );
-    layout.painter.paint(
-      canvas,
-      ui.Offset(
-        plate.left + (plate.width - layout.painter.width) / 2,
-        plate.top + (plate.height - layout.painter.height) / 2,
-      ),
-    );
+    if (clean) {
+      final text = layout.painter.text! as TextSpan;
+      final foreground = block.foreground;
+      final luminance = ((foreground >> 16) & 255) * 299 +
+          ((foreground >> 8) & 255) * 587 +
+          (foreground & 255) * 114;
+      final outline = TextPainter(
+          text: TextSpan(
+              text: text.text,
+              style: text.style!.copyWith(
+                  foreground: ui.Paint()
+                    ..style = ui.PaintingStyle.stroke
+                    ..strokeWidth = math.max(1, text.style!.fontSize! * 0.08)
+                    ..strokeJoin = ui.StrokeJoin.round
+                    ..color = luminance < 128000
+                        ? const ui.Color(0xddffffff)
+                        : const ui.Color(0xdd000000))),
+          textAlign: layout.painter.textAlign,
+          textDirection: layout.painter.textDirection)
+        ..layout(maxWidth: layout.painter.width);
+      outline.paint(canvas, offset);
+      outline.dispose();
+    }
+    layout.painter.paint(canvas, offset);
     layout.painter.dispose();
   }
 }
 
 Future<Uint8List> renderTranslatedPage(
     ui.Image base, List<TranslatedBlock> blocks,
-    {TranslationStyle style = const TranslationStyle()}) async {
+    {TranslationStyle style = const TranslationStyle(),
+    RgbaImage? pixels,
+    InpaintPage? inpaint}) async {
+  ui.Image? cleaned;
+  var erased = <int>{};
+  if (style.removal == TranslationRemoval.local &&
+      pixels != null &&
+      blocks.any((block) => block.translation.trim().isNotEmpty)) {
+    try {
+      final result = await (inpaint ?? PageInpainter.erase)(pixels, [
+        for (var i = 0; i < blocks.length; i++)
+          if (blocks[i].translation.trim().isNotEmpty)
+            (
+              block: i,
+              lines: blocks[i].lineRects.isEmpty
+                  ? [blocks[i].rect]
+                  : blocks[i].lineRects
+            )
+      ]);
+      if (result.erased.isNotEmpty) {
+        cleaned = await _imageFromPixels(result.image);
+        erased = result.erased;
+      }
+    } catch (_) {
+      // Local removal is optional; the untouched base supports plate fallback.
+    }
+  }
+  try {
+    try {
+      return await _renderPage(cleaned ?? base, blocks, style, erased);
+    } catch (_) {
+      if (cleaned == null) rethrow;
+      return await _renderPage(base, blocks, style, const {});
+    }
+  } finally {
+    cleaned?.dispose();
+  }
+}
+
+Future<ui.Image> _imageFromPixels(RgbaImage pixels) async {
+  final buffer = await ui.ImmutableBuffer.fromUint8List(pixels.pixels);
+  ui.ImageDescriptor? descriptor;
+  ui.Codec? codec;
+  try {
+    descriptor = ui.ImageDescriptor.raw(buffer,
+        width: pixels.width,
+        height: pixels.height,
+        pixelFormat: ui.PixelFormat.rgba8888);
+    codec = await descriptor.instantiateCodec();
+    return (await codec.getNextFrame()).image;
+  } finally {
+    codec?.dispose();
+    descriptor?.dispose();
+    buffer.dispose();
+  }
+}
+
+Future<Uint8List> _renderPage(ui.Image base, List<TranslatedBlock> blocks,
+    TranslationStyle style, Set<int> erased) async {
   var size = ui.Size(base.width.toDouble(), base.height.toDouble());
   var recorder = ui.PictureRecorder();
   var canvas = ui.Canvas(recorder, ui.Offset.zero & size);
   canvas.drawImage(base, ui.Offset.zero, ui.Paint());
-  paintTranslatedBlocks(canvas, size, blocks, style);
+  paintTranslatedBlocks(canvas, size, blocks, style, erased: erased);
   var picture = recorder.endRecording();
-  var image = await picture.toImage(base.width, base.height);
+  ui.Image? image;
   try {
+    image = await picture.toImage(base.width, base.height);
     var data = await image.toByteData(format: ui.ImageByteFormat.png);
     if (data == null) throw Exception('cannot encode the translated page');
     return data.buffer.asUint8List();
   } finally {
-    image.dispose();
+    image?.dispose();
     picture.dispose();
   }
 }

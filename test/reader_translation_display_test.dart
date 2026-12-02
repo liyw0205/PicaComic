@@ -112,8 +112,8 @@ void main() {
     logic.enableTranslationDisplay('en');
     await book.started.future;
     logic.index = 2;
-    await TranslationDisplaySettings.instance
-        .save(const TranslationStyle(plate: TranslationPlate.white));
+    await TranslationDisplaySettings.instance.save(const TranslationStyle(
+        plate: TranslationPlate.white, removal: TranslationRemoval.local));
     logic.index = 1;
     book.gate!.complete();
     await until(() => logic.autoImages.containsKey(0));

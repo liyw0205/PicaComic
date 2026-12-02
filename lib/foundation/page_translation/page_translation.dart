@@ -178,7 +178,7 @@ class PageTranslation extends ChangeNotifier {
         if (bytes == null) return null;
         decoded ??= await decodePage(bytes);
         image = await renderTranslatedPage(decoded.image, _unpack(raw),
-            style: style);
+            style: style, pixels: decoded.rgba);
         if (!current()) continue;
         await CacheManager().writeCache(key, image);
         if (current()) return image;

@@ -61,6 +61,13 @@ void main() {
       'preview changes are drafts, cancel discards and reset restores defaults',
       (tester) async {
     await open(tester);
+    await tester.tap(find.byKey(const ValueKey('translation-removal-plate')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('本地消除').last);
+    await tester.pumpAndSettle();
+    expect(find.text('回退色块'), findsOneWidget);
+    await tester
+        .ensureVisible(find.byKey(const ValueKey('translation-plate-sampled')));
     await tester.tap(find.byKey(const ValueKey('translation-plate-sampled')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('黑底白字').last);
@@ -69,10 +76,13 @@ void main() {
         .widget<CustomPaint>(find.byKey(const ValueKey('translation-preview')))
         .painter! as TranslationStylePreview;
     expect(painter.style.plate, TranslationPlate.black);
+    expect(painter.style.removal, TranslationRemoval.local);
     expect(TranslationDisplaySettings.instance.style, const TranslationStyle());
     await tester.tap(find.byTooltip('恢复默认值'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('translation-plate-sampled')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey('translation-removal-plate')),
         findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
@@ -87,6 +97,12 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await open(tester);
+    await tester
+        .ensureVisible(find.byKey(const ValueKey('translation-removal-plate')));
+    await tester.tap(find.byKey(const ValueKey('translation-removal-plate')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('本地消除').last);
+    await tester.pumpAndSettle();
     await tester
         .ensureVisible(find.byKey(const ValueKey('translation-plate-sampled')));
     await tester.tap(find.byKey(const ValueKey('translation-plate-sampled')));
@@ -110,10 +126,28 @@ void main() {
     expect(changes, 1);
     expect(TranslationDisplaySettings.instance.style.plate,
         TranslationPlate.white);
+    expect(TranslationDisplaySettings.instance.style.removal,
+        TranslationRemoval.local);
     appdata = Appdata();
     await tester.runAsync(() async => appdata.readData());
     expect(TranslationDisplaySettings.instance.style.plate,
         TranslationPlate.white);
+    expect(TranslationDisplaySettings.instance.style.removal,
+        TranslationRemoval.local);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('cancelling local removal leaves the persisted mode untouched',
+      (tester) async {
+    await open(tester);
+    await tester.tap(find.byKey(const ValueKey('translation-removal-plate')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('本地消除').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(appdata.settings[93], isEmpty);
+    expect(TranslationDisplaySettings.instance.style.removal,
+        TranslationRemoval.plate);
   });
 }

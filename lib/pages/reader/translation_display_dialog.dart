@@ -55,6 +55,25 @@ class _TranslationDisplayState extends State<TranslationDisplayDialog> {
                       key: const ValueKey('translation-preview'),
                       painter: TranslationStylePreview(style))),
               const SizedBox(height: 16),
+              DropdownButtonFormField<TranslationRemoval>(
+                  key: ValueKey('translation-removal-${style.removal.name}'),
+                  initialValue: style.removal,
+                  isExpanded: true,
+                  decoration: InputDecoration(labelText: '原文消除'.tl),
+                  items: [
+                    for (final value in TranslationRemoval.values)
+                      DropdownMenuItem(
+                          value: value,
+                          child: Text(switch (value) {
+                            TranslationRemoval.plate => '色块遮盖'.tl,
+                            TranslationRemoval.local => '本地消除'.tl,
+                          }))
+                  ],
+                  onChanged: saving
+                      ? null
+                      : (value) => setState(
+                          () => style = style.copyWith(removal: value))),
+              const SizedBox(height: 16),
               DropdownButtonFormField<TranslationFont>(
                   key: ValueKey('translation-font-${style.font.name}'),
                   initialValue: style.font,
@@ -96,7 +115,10 @@ class _TranslationDisplayState extends State<TranslationDisplayDialog> {
                   key: ValueKey('translation-plate-${style.plate.name}'),
                   initialValue: style.plate,
                   isExpanded: true,
-                  decoration: InputDecoration(labelText: '原文遮盖'.tl),
+                  decoration: InputDecoration(
+                      labelText: style.removal == TranslationRemoval.local
+                          ? '回退色块'.tl
+                          : '原文遮盖'.tl),
                   items: [
                     for (final value in TranslationPlate.values)
                       DropdownMenuItem(
@@ -143,6 +165,10 @@ class TranslationStylePreview extends CustomPainter {
     canvas.drawRect(
         Offset.zero & size, Paint()..color = const Color(0xffeeeeee));
     final width = size.width.round();
+    if (style.removal == TranslationRemoval.local) {
+      canvas.drawRect(Rect.fromLTWH(16, 24, size.width - 32, 112),
+          Paint()..color = const Color(0xfffff4cc));
+    }
     paintTranslatedBlocks(
         canvas,
         size,
@@ -156,7 +182,9 @@ class TranslationStylePreview extends CustomPainter {
               background: 0xfff4cc,
               foreground: 0x222222),
         ],
-        style);
+        style,
+        erased:
+            style.removal == TranslationRemoval.local ? const {0} : const {});
   }
 
   @override

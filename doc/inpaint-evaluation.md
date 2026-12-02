@@ -1,6 +1,6 @@
 # 原文消除评估
 
-日期：2026-12-02。对应整合方案的 2b 批次，评估 CCBKV 固定提交 `f656aa86dd4c90232e99172361e0f88d8a29c62c`。这是采用方案的依据，当前应用尚未提供智能消除开关。
+日期：2026-12-02。对应整合方案的 2b 批次，评估 CCBKV 固定提交 `f656aa86dd4c90232e99172361e0f88d8a29c62c`。下方上游实测是采用方案的依据；`v4.3.104` 接入可选本地消除，默认仍使用色块。
 
 ## 实际实现
 
@@ -46,3 +46,17 @@ git fetch https://github.com/CCBKV/PicaComic.git f656aa86dd4c90232e99172361e0f88
 5. 在此基础上再评估 OCR、图片读取和翻译请求的独立并发上限；按实测开放参数，继续保持连续失败暂停及结果未知请求手动重试。
 
 参考源码：[消除算法](https://github.com/CCBKV/PicaComic/blob/f656aa86dd4c90232e99172361e0f88d8a29c62c/lib/foundation/image_translation/inpaint.dart)、[实际调用](https://github.com/CCBKV/PicaComic/blob/f656aa86dd4c90232e99172361e0f88d8a29c62c/lib/foundation/image_translation/translation_pipeline.dart)、[渲染器](https://github.com/CCBKV/PicaComic/blob/f656aa86dd4c90232e99172361e0f88d8a29c62c/lib/foundation/image_translation/page_renderer.dart)。
+
+## 本项目接入验证
+
+`v4.3.104` 保留上游 MIT 出处，新增 `page_inpaint.dart` 管理工作 isolate、复杂背景检查和预算；原图不变，逐行遮罩全部通过后才修改整块。每页累计窗口预算 400 万像素，包括拒绝前已经尝试的窗口，防止大量小文字框的 padding 累积。页面边缘的背景采样排除 OCR 框内部，避免把被裁剪的原文笔画误当背景；横穿边界的线稿仍拒绝。内部独立线稿与 OCR 框偏差不能靠边界采样完全判断，因此本地消除不默认开启。
+
+运行本项目实际 worker 的固定中英日文样页检查：
+
+```sh
+dart tool/verify_page_inpaint.dart
+```
+
+结果写入 `build/inpaint-verification/report.json`、`comparison.png`；Android 发布 CI 同样执行此命令。样页为既有人工漫画样式 fixture，文字区域显式指定，不运行 OCR，也不冒充真实漫画全流程。800 × 1100 页面四个块均接受，阈值统计的前景像素由 3,860 / 3,890 / 2,617 / 1,386 降至零；文字框外（允许 3 像素扩张）的像素变化为零。对照图已检查，气泡边界、灰色背景纹理和黑底保留。此次 Termux Dart 3.12.2 JIT 单次 worker 耗时约 96.9 ms，包含 isolate 启动与像素传递，不作为 release 性能结论。
+
+`test/page_inpaint_test.dart` 覆盖纯色、简单渐变、黑底、网点/线稿回退、页面边缘竖排粗体、累计窗口预算、整块原子接受、原图不变、空译文跳过和异常色块回退。显示设置及阅读器测试覆盖窄屏保存、取消、模式缓存隔离、零 OCR/翻译请求、快滑返回与旧响应拒绝。真实复杂页视觉、release 内存与帧耗时继续归入性能评估，不能据此宣称全部复杂背景安全恢复。

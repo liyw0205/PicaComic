@@ -122,6 +122,8 @@ jobs:
         run: |
           echo "FLUTTER_TEST_PERFORMANCE=$FLUTTER_TEST_PERFORMANCE"
           bash tool/run_flutter_tests.sh
+      - name: Verify local text removal on multilingual sample
+        run: dart tool/verify_page_inpaint.dart
       - name: Install native curl test dependency
         run: |
           sudo apt-get update

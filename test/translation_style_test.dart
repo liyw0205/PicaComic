@@ -68,13 +68,18 @@ void main() {
         plate: TranslationPlate.black,
         rounded: false);
     expect(TranslationStyle.decode(saved.encode()), saved);
+    const local = TranslationStyle(removal: TranslationRemoval.local);
+    expect(TranslationStyle.decode(local.encode()), local);
+    expect(TranslationStyle.decode(saved.encode()).removal,
+        TranslationRemoval.plate);
     for (final raw in [
       '{}',
       'null',
       '[]',
       saved.encode().replaceFirst('1.5', '100'),
       saved.encode().replaceFirst('serif', 'unknown'),
-      saved.encode().replaceFirst('false', 'null')
+      saved.encode().replaceFirst('false', 'null'),
+      local.encode().replaceFirst('local', 'unknown'),
     ]) {
       final settings = [...defaults]..[93] = raw;
       expect(() => SettingsSchema.decode(settings, defaults, strict: true),
@@ -100,6 +105,11 @@ void main() {
         black);
     style = const TranslationStyle();
     expect(await engine.cachedImage(page, 'en', offline), first);
+    style = const TranslationStyle(removal: TranslationRemoval.local);
+    expect(await engine.cachedImage(page, 'en', offline), isNull);
+    expect(
+        await engine.cachedImage(page, 'en', () async => original), isNotNull);
+    expect(await engine.cachedImage(page, 'en', offline), isNotNull);
     expect((ocr, requests), (1, 1));
   });
 
