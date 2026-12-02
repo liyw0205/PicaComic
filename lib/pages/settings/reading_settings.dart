@@ -38,6 +38,11 @@ class _ReadingSettingsState extends State<ReadingSettings> {
         ),
         if (ReaderTranslationTasks.available)
           ListTile(
+              leading: const Icon(Icons.speed),
+              title: Text('翻译性能'.tl),
+              onTap: () => showTranslationPerformanceSettings(context)),
+        if (ReaderTranslationTasks.available)
+          ListTile(
               leading: const Icon(Icons.translate),
               title: Text('翻译任务'.tl),
               onTap: () =>

@@ -537,7 +537,9 @@ extension ToolBar on ComicReadingPage {
           id,
           config.target,
           () => readingData.translationBytes(order, index, urls[index]),
-          (lines) => config!.translate(lines, glossary: glossary),
+          (lines) => config!.translate(lines,
+              glossary: glossary, beforeSend: PageTranslation.markSending),
+          manualSendBoundary: true,
           scope: logic.translationScope,
           bookTitle: readingData.title,
           replace: action == 'replace');

@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'translation_provider.dart';
+import 'translation_error.dart';
 
 class TranslationCancelledException implements Exception {
   const TranslationCancelledException();

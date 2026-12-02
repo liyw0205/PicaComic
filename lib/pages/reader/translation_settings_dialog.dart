@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import '../../foundation/page_translation/translation_provider.dart';
 import '../../tools/translations.dart';
 import 'translation_display_dialog.dart';
+import 'translation_performance_dialog.dart';
 
 class TranslationSettingsDialog extends StatefulWidget {
   const TranslationSettingsDialog(this.config, {super.key, this.client});
@@ -341,6 +342,14 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
                           onTap: busy
                               ? null
                               : () => showTranslationDisplaySettings(context)),
+                      ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.speed),
+                          title: Text('翻译性能'.tl),
+                          onTap: busy
+                              ? null
+                              : () =>
+                                  showTranslationPerformanceSettings(context)),
                     ],
                     if (loading || saving || testing != null)
                       const LinearProgressIndicator(),

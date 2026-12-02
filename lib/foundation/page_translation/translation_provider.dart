@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -5,6 +6,12 @@ import 'package:dio/dio.dart';
 import '../../network/http_client.dart';
 import '../secret_store.dart';
 import 'translation_glossary.dart';
+import 'translation_error.dart';
+import 'translation_preparation.dart';
+import 'translation_requests.dart';
+import 'translation_performance_settings.dart';
+
+export 'translation_error.dart';
 
 part 'translation_profiles.dart';
 
@@ -251,9 +258,48 @@ class TranslationConfig {
   Future<List<String>> translate(List<String> lines,
       {Dio? client,
       CancelToken? cancelToken,
-      TranslationGlossary? glossary}) async {
+      TranslationGlossary? glossary,
+      FutureOr<void> Function()? beforeSend,
+      TranslationRequests? requests}) async {
     if (lines.isEmpty) return [];
     if (!valid) throw const TranslationError('请检查服务地址、模型、Key 和目标语言');
+    if (requests == null) TranslationPerformanceSettings.instance.apply();
+    final parent = TranslationScope.current;
+    final scope = TranslationScope();
+    var settled = false;
+    void cancel() => scope.cancel();
+    parent?.check();
+    parent?.addListener(cancel);
+    if (cancelToken?.isCancelled == true) scope.cancel();
+    if (cancelToken != null) {
+      unawaited(cancelToken.whenCancel.then((_) {
+        if (!settled) scope.cancel();
+      }));
+    }
+    try {
+      return await (requests ?? TranslationRequests.instance).run(
+          () => _translate(lines,
+              client: client,
+              cancelToken: cancelToken,
+              glossary: glossary,
+              beforeSend: beforeSend),
+          scope: scope);
+    } on TranslationCancelledException {
+      if (cancelToken?.isCancelled == true) {
+        throw const TranslationError('已取消翻译');
+      }
+      rethrow;
+    } finally {
+      settled = true;
+      parent?.removeListener(cancel);
+    }
+  }
+
+  Future<List<String>> _translate(List<String> lines,
+      {Dio? client,
+      CancelToken? cancelToken,
+      TranslationGlossary? glossary,
+      FutureOr<void> Function()? beforeSend}) async {
     if (client == null) await setNetworkProxy();
     final dio = client ??
         Dio(BaseOptions(
@@ -277,11 +323,16 @@ class TranslationConfig {
     }
     final input = jsonEncode({'lines': lines});
     try {
+      TranslationScope.current?.check();
+      if (beforeSend != null) await beforeSend();
+      TranslationScope.current?.check();
+      if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
       if (service == TranslationService.google) {
         final translated = <String>[];
         final lang =
             ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'][languages.indexOf(target)];
         for (final line in lines) {
+          TranslationScope.current?.check();
           final protected = glossary?.protect(line);
           final result = await dio.get<Object?>(endpoint!.toString(),
               cancelToken: cancelToken,
@@ -417,11 +468,4 @@ class TranslationConfig {
     }
     throw const TranslationError('翻译服务的回复与原文条数或格式不符');
   }
-}
-
-class TranslationError implements Exception {
-  const TranslationError(this.message);
-  final String message;
-  @override
-  String toString() => message;
 }

@@ -126,14 +126,16 @@ class ReaderTranslationTasks {
           c['target'],
           () => book.translationBytes(order, index, urls[index]),
           (lines) async {
-        final current = (await TranslationProfiles.load())?.forTask(c);
-        if (current == null) {
-          queue.pause(task.id);
-          TranslationScope.current?.check();
-          throw const TranslationError('翻译配置暂不可用');
-        }
-        PageTranslation.markSending();
-        return current.translate(lines, glossary: glossary);
+        return config.translate(lines, glossary: glossary,
+            beforeSend: () async {
+          final current = (await TranslationProfiles.load())?.forTask(c);
+          if (current == null || current.key != config.key) {
+            queue.pause(task.id);
+            TranslationScope.current?.check();
+            throw const TranslationError('翻译配置暂不可用');
+          }
+          PageTranslation.markSending();
+        });
       },
           beforeSend: beforeSend,
           manualSendBoundary: true,
