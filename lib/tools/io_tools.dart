@@ -503,6 +503,7 @@ Future<DataImportResult> importDataResult(String? filePath,
         '${App.dataPath}/local_favorite.db': mergedFavoritePath,
         '${App.dataPath}/local_favorite.db.deletions':
             '$mergedFavoritePath.deletions',
+        '${App.dataPath}/local_favorite.db.marks': '$mergedFavoritePath.marks',
         '${App.dataPath}/history.db': mergedHistoryPath,
         '${App.dataPath}/settings': '${work.path}/settings',
         '${App.dataPath}/settings.bak': '${work.path}/settings.bak',

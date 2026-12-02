@@ -30,6 +30,11 @@ abstract class ComicTile extends StatelessWidget {
 
   FavoriteItem? get favoriteItem => null;
 
+  WorkKey? get markKey {
+    final item = favoriteItem;
+    return item == null ? null : favoriteWorkKey(item);
+  }
+
   ActionFunc? get read => null;
 
   bool get enableLongPressed => true;
@@ -61,7 +66,7 @@ abstract class ComicTile extends StatelessWidget {
             child = Dialog(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 400),
-                child: Column(
+                child: SingleChildScrollView(child: Column(
                   key: const Key("1"),
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -74,6 +79,14 @@ abstract class ComicTile extends StatelessWidget {
                       ),
                     ),
                     const Divider(),
+                    if (markKey case final key?)
+                      ListTile(
+                          leading: const Icon(Icons.label_outline),
+                          title: Text('阅读标记'.tl),
+                          onTap: () {
+                            context.pop();
+                            showReadingMarkEditor(App.globalContext!, [key]);
+                          }),
                     ListTile(
                       leading: const Icon(Icons.article),
                       title: Text("查看详情".tl),
@@ -130,7 +143,7 @@ abstract class ComicTile extends StatelessWidget {
                       height: 16,
                     ),
                   ],
-                ),
+                )),
               ),
             );
           } else {
@@ -199,6 +212,10 @@ abstract class ComicTile extends StatelessWidget {
           text: "阅读".tl,
           onClick: () => Future.microtask(read!),
         ),
+      if (markKey case final key?)
+        DesktopMenuEntry(
+            text: '阅读标记'.tl,
+            onClick: () => showReadingMarkEditor(App.globalContext!, [key])),
       DesktopMenuEntry(
         text: "搜索".tl,
         onClick: () => Future.microtask(
@@ -232,6 +249,43 @@ abstract class ComicTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final key = markKey;
+    final tile = _buildTile(context);
+    if (key == null) return tile;
+    final manager = LocalFavoritesManager();
+    return ValueListenableBuilder<int>(
+        valueListenable: manager.marksVersion,
+        child: tile,
+        builder: (context, _, child) {
+          final mark = manager.readingMark(key);
+          if (mark.isEmpty) return child!;
+          final label = [
+            if (mark.state != ReadingState.unread) mark.state.label.tl,
+            ...mark.labels
+          ].join(' · ');
+          return Stack(children: [
+            child!,
+            Positioned(
+                right: 8,
+                top: 8,
+                left: 48,
+                child: Align(
+                    alignment: Alignment.topRight,
+                    child: IgnorePointer(
+                        child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 5, vertical: 2),
+                      color: Theme.of(context).colorScheme.secondaryContainer,
+                      child: Text(label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelSmall),
+                    )))),
+          ]);
+        });
+  }
+
+  Widget _buildTile(BuildContext context) {
     var type = appdata.settings[44].split(',').first;
     Widget child;
     bool detailedMode;

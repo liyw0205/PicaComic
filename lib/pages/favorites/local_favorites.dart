@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:pica_comic/tools/tags_translation.dart';
 import 'package:pica_comic/pages/download_page.dart';
 import 'main_favorites_page.dart';
+import 'reading_mark_editor.dart';
 import 'network_to_local.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/components/components.dart';
@@ -408,6 +409,9 @@ class LocalFavoriteTile extends ComicTile {
 
   final FavoriteItem comic;
 
+  @override
+  WorkKey? get markKey => favoriteWorkKey(comic);
+
   final String folderName;
 
   final void Function() onDelete;
@@ -550,6 +554,10 @@ class LocalFavoriteTile extends ComicTile {
       App.globalContext!,
       Offset(details.globalPosition.dx, details.globalPosition.dy),
       [
+        if (markKey case final key?)
+          DesktopMenuEntry(
+              text: '阅读标记'.tl,
+              onClick: () => showReadingMarkEditor(context, [key])),
         DesktopMenuEntry(
           text: "查看".tl,
           onClick: () =>
@@ -622,7 +630,7 @@ class LocalFavoriteTile extends ComicTile {
         builder: (context) => Dialog(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 400),
-                child: Column(
+                child: SingleChildScrollView(child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -634,6 +642,13 @@ class LocalFavoriteTile extends ComicTile {
                       ),
                     ),
                     const Divider(),
+                    if (markKey case final key?)
+                      ListTile(leading: const Icon(Icons.label_outline),
+                        title: Text('阅读标记'.tl),
+                        onTap: () {
+                          App.back(context);
+                          showReadingMarkEditor(App.globalContext!, [key]);
+                        }),
                     ListTile(
                       leading: const Icon(Icons.article),
                       title: Text("查看详情".tl),
@@ -697,7 +712,7 @@ class LocalFavoriteTile extends ComicTile {
                       height: 16,
                     ),
                   ],
-                ),
+                )),
               ),
             ));
   }

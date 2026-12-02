@@ -79,6 +79,9 @@ class _FavoriteDetailPage extends BaseComicPage<ComicInfoData> {
   String get id => 'fixture';
 
   @override
+  String get sourceKey => 'picacg';
+
+  @override
   String get downloadedId => 'fixture';
 
   @override

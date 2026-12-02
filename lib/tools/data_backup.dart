@@ -705,6 +705,8 @@ Future<Map<String, dynamic>> extractDataBackup(String source, Directory root,
       }
     }
     final favoriteDeletions = File('${root.path}/local_favorite.db.deletions');
+    final marks = File('${root.path}/local_favorite.db.marks');
+    if (marks.existsSync()) checkBackupDatabase(marks.path, 'works');
     if (favoriteDeletions.existsSync()) {
       checkBackupDatabase(favoriteDeletions.path, 'deleted_items');
     }

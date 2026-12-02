@@ -25,6 +25,7 @@ import 'package:pica_comic/pages/favorites/local_favorites.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/pages/search_result_page.dart';
 import 'package:pica_comic/tools/tags_translation.dart';
+import 'package:pica_comic/pages/favorites/reading_mark_editor.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'show_image_page.dart';
 import 'package:share_plus/share_plus.dart';
@@ -1529,6 +1530,17 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
                 unawaited(_quickFavorite(logic));
               }),
               if (width >= 500) buildItem("下载".tl, Icons.download, download),
+              ValueListenableBuilder<int>(
+                valueListenable: LocalFavoritesManager().marksVersion,
+                builder: (context, _, child) {
+                  final key = workKey(sourceKey, id);
+                  final mark = LocalFavoritesManager().readingMark(key);
+                  return buildItem(
+                      mark.isEmpty ? '阅读标记'.tl : mark.state.label.tl,
+                      Icons.label_outline,
+                      () => showReadingMarkEditor(context, [key]));
+                },
+              ),
               if (ReaderTranslationTasks.available)
                 buildItem('预翻译'.tl, Icons.translate, () {
                   final book = translationBook;

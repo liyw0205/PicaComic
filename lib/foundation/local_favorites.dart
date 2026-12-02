@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
@@ -26,6 +27,8 @@ import 'package:sqlite3/sqlite3.dart';
 import 'dart:io';
 import '../network/base_comic.dart';
 import '../network/webdav.dart';
+
+part 'reading_marks.dart';
 
 String getCurTime() {
   return DateTime.now()
@@ -102,6 +105,12 @@ final class FavoriteType {
 
   ComicSource get comicSource =>
       comicSourceOrNull ?? (throw "Comic Source Not Found");
+
+  String? get markSource =>
+      _legacyBuiltInTypes.entries
+          .firstWhereOrNull((e) => e.value == _canonicalBuiltInKey)
+          ?.key ??
+      comicSourceOrNull?.key;
 
   String get name {
     if (comicType != ComicType.other) {
@@ -351,6 +360,8 @@ class LocalFavoritesManager {
 
   late Database _db;
   late String _deletionsPath;
+  final marksVersion = ValueNotifier<int>(0);
+  Map<WorkKey, ReadingMark>? _marksCache;
 
   bool _isOpen = false;
 
@@ -359,6 +370,7 @@ class LocalFavoritesManager {
   static String _identifier(String name) => '"${name.replaceAll('"', '""')}"';
 
   void close() {
+    _marksCache = null;
     if (_isOpen) {
       _db.dispose();
       _isOpen = false;
@@ -368,6 +380,7 @@ class LocalFavoritesManager {
 
   Future<void> snapshotTo(String path) => DataMaintenance.run(() {
         _db.execute('VACUUM INTO ?;', [path]);
+        _db.execute('VACUUM marks INTO ?;', ['$path.marks']);
         final deletions = sqlite3.open(_deletionsPath, mode: OpenMode.readOnly);
         try {
           deletions.execute('VACUUM INTO ?;', ['$path.deletions']);
@@ -391,6 +404,7 @@ class LocalFavoritesManager {
     _deletionsPath = '$path.deletions';
     _db = sqlite3.open(path);
     _db.execute('ATTACH DATABASE ? AS deletions;', [_deletionsPath]);
+    _db.execute('ATTACH DATABASE ? AS marks;', ['$path.marks']);
     _isOpen = true;
     _db.createFunction(
       functionName: 'pica_lower',
@@ -399,6 +413,7 @@ class LocalFavoritesManager {
       function: (arguments) => (arguments.single as String?)?.toLowerCase(),
     );
     _checkAndCreate();
+    marksVersion.value++;
     if (importLegacy) await readData();
   }
 
@@ -418,6 +433,11 @@ class LocalFavoritesManager {
 
   void _checkAndCreate() {
     _transaction(() {
+      _db.execute('''CREATE TABLE IF NOT EXISTS marks.works (
+        source TEXT NOT NULL, target TEXT NOT NULL, state INTEGER NOT NULL,
+        labels TEXT NOT NULL, updated_at INTEGER NOT NULL,
+        PRIMARY KEY (source, target)
+      )''');
       final tables = _getTablesWithDB();
       if (!tables.contains('folder_sync')) {
         _db.execute("""
@@ -664,6 +684,7 @@ class LocalFavoritesManager {
                 );
               }
             }
+            _mergeReadingMarks('$sourcePath.marks');
             final existingFolders = folderNames.toSet();
             for (final folder in folders.keys) {
               final entries = folders[folder]!;
@@ -700,6 +721,7 @@ class LocalFavoritesManager {
           sourceDeletions?.dispose();
           source.dispose();
           _modifiedAfterLastCache = true;
+          _invalidateMarks();
         }
       }, suppressSync: true, operationName: 'favorites-import');
 
@@ -1290,7 +1312,12 @@ class LocalFavoritesManager {
             _db.execute('DROP TABLE ${_identifier(folder)};');
           }
           _db.execute('delete from folder_sync; delete from folder_order;');
+          _db.execute(
+              "UPDATE marks.works SET state = 0, labels = '[]', "
+              "updated_at = max(updated_at + 1, ?)",
+              [DateTime.now().microsecondsSinceEpoch]);
         });
+        _invalidateMarks();
         _modifiedAfterLastCache = true;
         await saveData();
       });

@@ -18,6 +18,7 @@ import "local_favorites.dart";
 import "local_search_page.dart";
 import "network_favorite_page.dart";
 import "random_favorite.dart";
+import "reading_mark_editor.dart";
 
 class FavoritesPageController extends StateController {
   String? current;
@@ -29,6 +30,18 @@ class FavoritesPageController extends StateController {
   FavoriteData? networkData;
 
   var selectedComics = <FavoriteItem>[];
+  ReadingState? filterState;
+  String? filterLabel;
+
+  List<FavoriteItem> visibleComics(List<FavoriteItem> items) {
+    if (filterState == null && filterLabel == null) return items;
+    final store = LocalFavoritesManager();
+    return items.where((item) {
+      final mark = store.readingMark(favoriteWorkKey(item));
+      return (filterState == null || mark.state == filterState) &&
+          (filterLabel == null || mark.labels.contains(filterLabel));
+    }).toList();
+  }
 
   var openComicMenuFuncs = <FavoriteItem, Function>{};
 
@@ -83,7 +96,9 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
   @override
   Widget build(BuildContext context) {
     return StateBuilder<FavoritesPageController>(builder: (controller) {
-      return buildPage(context);
+      return ValueListenableBuilder<int>(
+          valueListenable: LocalFavoritesManager().marksVersion,
+          builder: (context, _, child) => buildPage(context));
     });
   }
 
@@ -192,20 +207,34 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
             const SizedBox(
               width: 8,
             ),
-            Text(
+            Expanded(
+                child: Text(
               "已选择 @num 个项目".tlParams(
                   {"num": controller.selectedComics.length.toString()}),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 16),
-            ).paddingBottom(3),
-            const Spacer(),
+            ).paddingBottom(3)),
+            IconButton(
+                icon: const Icon(Icons.label_outline),
+                tooltip: '阅读标记'.tl,
+                onPressed: () async {
+                  await showReadingMarkEditor(
+                      context,
+                      controller.selectedComics
+                          .map(favoriteWorkKey)
+                          .whereType<WorkKey>());
+                  controller.selectedComics.clear();
+                  controller.update();
+                }),
             Tooltip(
               message: "全选".tl,
               child: IconButton(
                 icon: const Icon(Icons.select_all),
                 onPressed: () {
-                  controller.selectedComics = LocalFavoritesManager()
-                      .getAllComics(controller.current!)
-                      .toList();
+                  controller.selectedComics = controller.visibleComics(
+                      LocalFavoritesManager()
+                          .getAllComics(controller.current!));
                   controller.update();
                 },
               ),
@@ -289,6 +318,40 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
             if (!controller.selectingFolder &&
                 controller.isNetwork == false &&
                 folder != null) ...[
+              PopupMenuButton<Object>(
+                tooltip: '按标记筛选'.tl,
+                icon: Icon(Icons.filter_list,
+                    color: controller.filterState != null ||
+                            controller.filterLabel != null
+                        ? iconColor
+                        : null),
+                onSelected: (value) {
+                  if (value is ReadingState) {
+                    controller.filterState =
+                        controller.filterState == value ? null : value;
+                  } else if (value is String) {
+                    controller.filterLabel =
+                        controller.filterLabel == value ? null : value;
+                  } else {
+                    controller.filterState = null;
+                    controller.filterLabel = null;
+                  }
+                  controller.update();
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(value: false, child: Text('全部'.tl)),
+                  for (final state in ReadingState.values)
+                    CheckedPopupMenuItem(
+                        value: state,
+                        checked: controller.filterState == state,
+                        child: Text(state.label.tl)),
+                  for (final label in LocalFavoritesManager().readingLabels)
+                    CheckedPopupMenuItem(
+                        value: label,
+                        checked: controller.filterLabel == label,
+                        child: Text(label)),
+                ],
+              ),
               IconButton(
                 tooltip: '搜索当前收藏夹'.tl,
                 icon: const Icon(Icons.search),
@@ -302,8 +365,8 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
                     ? null
                     : () => openRandomFavorite(
                         context,
-                        localFavoritePicks(
-                            LocalFavoritesManager().getAllComics(folder))),
+                        localFavoritePicks(controller.visibleComics(
+                            LocalFavoritesManager().getAllComics(folder)))),
               ),
             ],
             if (controller.selectingFolder)
@@ -402,6 +465,8 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
             onTap: () {
               controller.current = data;
               controller.isNetwork = false;
+              controller.filterState = null;
+              controller.filterLabel = null;
               controller.selectingFolder = false;
               controller.update();
               appdata.implicitData[0] = "0;0;$data";
@@ -793,7 +858,9 @@ class _ComicsPageViewState extends StateWithController<ComicsPageView> {
   }
 
   Widget buildFolderComics(String folder) {
-    if (comics.isEmpty) {
+    final visible =
+        StateController.find<FavoritesPageController>().visibleComics(comics);
+    if (visible.isEmpty) {
       return buildEmptyView();
     }
 
@@ -823,11 +890,11 @@ class _ComicsPageViewState extends StateWithController<ComicsPageView> {
                     primary: false,
                     controller: controller,
                     gridDelegate: SliverGridDelegateWithComics(),
-                    itemCount: comics.length,
+                    itemCount: visible.length,
                     padding: EdgeInsets.zero,
                     physics: physic,
                     itemBuilder: (BuildContext context, int index) {
-                      var comic = comics[index];
+                      var comic = visible[index];
                       var tile = LocalFavoriteTile(
                         key: ValueKey(comic.toString()),
                         comic,
