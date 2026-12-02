@@ -800,6 +800,11 @@ void main() {
       'f_cats': '2',
       'f_srdd': '3',
     });
+    await network.search('query', languageIndex: 0);
+    expect(network.requests.last.queryParameters['f_search'], 'query');
+    await network.search('query', languageIndex: 2);
+    expect(network.requests.last.queryParameters['f_search'],
+        'query language:english');
     await expectHistory(['query', 'newer']);
   });
 }

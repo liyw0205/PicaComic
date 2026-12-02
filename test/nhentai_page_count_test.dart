@@ -352,6 +352,15 @@ void main() {
     await nhentai.categoryComicsData!.load('yaoi', '/tag/yaoi', [''], 1);
     expect(adapter.requests.last.uri.queryParameters['query'],
         'tag:"yaoi" language:chinese');
+
+    final session = nhentai.searchPageData!.createSession!(0);
+    await session('tag:"glasses"', 1, ['']);
+    expect(adapter.requests.last.uri.queryParameters['query'],
+        'tag:"glasses" -tag:"yaoi"');
+    appdata.settings[69] = '3';
+    await session('tag:"glasses"', 2, ['']);
+    expect(adapter.requests.last.uri.queryParameters['query'],
+        'tag:"glasses" -tag:"yaoi"');
     expect(appdata.searchHistory, ['user search', 'later search']);
   });
 

@@ -474,12 +474,16 @@ class SearchPageData {
 
   final SearchFunction? loadPage;
 
+  /// Optional per-search pagination state and default-language snapshot.
+  final SearchFunction Function(int languageIndex)? createSession;
+
   final bool enableLanguageFilter;
 
   final bool enableTagsSuggestions;
 
   const SearchPageData(this.searchOptions, this.loadPage)
       : enableLanguageFilter = false,
+        createSession = null,
         customOptionsBuilder = null,
         overrideSearchResultBuilder = null,
         customResultsBuilder = null,
@@ -488,6 +492,7 @@ class SearchPageData {
   const SearchPageData.named({
     this.searchOptions,
     this.loadPage,
+    this.createSession,
     this.enableLanguageFilter = false,
     this.customOptionsBuilder,
     this.overrideSearchResultBuilder,

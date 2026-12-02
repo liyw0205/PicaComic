@@ -188,20 +188,12 @@ final ehentai = ComicSource.named(
     ),
   ],
   searchPageData: SearchPageData.named(
+    createSession: _createEhentaiSearchSession,
     loadPage: (keyword, page, options) {
       if (page == 1) {
         _EhentaiGalleriesLoader.clean();
         _EhentaiGalleriesLoader.instances['search:$keyword'] =
-            _EhentaiGalleriesLoader(
-          firstPageLoader: () => EhNetwork().search(
-            keyword,
-            fCats: int.tryParse(options.elementAtOrNull(0) ?? ''),
-            startPages: int.tryParse(options.elementAtOrNull(1) ?? ''),
-            endPages: int.tryParse(options.elementAtOrNull(2) ?? ''),
-            minStars: int.tryParse(options.elementAtOrNull(3) ?? ''),
-            expunged: int.tryParse(options.elementAtOrNull(4) ?? ''),
-          ),
-        );
+            _ehentaiSearchLoader(keyword, options);
       }
       return _EhentaiGalleriesLoader.instances['search:$keyword']!(page);
     },
@@ -623,6 +615,34 @@ _EhentaiGalleriesLoader _favoriteLoader(String? folder, [String? keyword]) =>
     _EhentaiGalleriesLoader(firstPageLoader: () => EhNetwork().getGalleries(
         ehFavoritesUri(EhNetwork().ehBaseUrl, folder, keyword).toString(),
         favoritePage: true));
+
+_EhentaiGalleriesLoader _ehentaiSearchLoader(
+    String keyword, List<String> options,
+    {int? languageIndex}) {
+  final snapshot = List<String>.of(options);
+  return _EhentaiGalleriesLoader(
+    firstPageLoader: () => EhNetwork().search(
+      keyword,
+      fCats: int.tryParse(snapshot.elementAtOrNull(0) ?? ''),
+      startPages: int.tryParse(snapshot.elementAtOrNull(1) ?? ''),
+      endPages: int.tryParse(snapshot.elementAtOrNull(2) ?? ''),
+      minStars: int.tryParse(snapshot.elementAtOrNull(3) ?? ''),
+      expunged: int.tryParse(snapshot.elementAtOrNull(4) ?? ''),
+      languageIndex: languageIndex,
+    ),
+  );
+}
+
+SearchFunction _createEhentaiSearchSession(int languageIndex) {
+  _EhentaiGalleriesLoader? loader;
+  return (keyword, page, options) {
+    if (page == 1 || loader == null) {
+      loader =
+          _ehentaiSearchLoader(keyword, options, languageIndex: languageIndex);
+    }
+    return loader!(page);
+  };
+}
 
 class _EhentaiGalleriesLoader {
   static final instances = <String, _EhentaiGalleriesLoader>{};

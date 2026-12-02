@@ -1,0 +1,457 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/data_maintenance.dart';
+import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/read_progress_filter.dart';
+import 'package:pica_comic/network/base_comic.dart';
+import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/pages/pre_search_page.dart';
+import 'package:pica_comic/pages/search_result_page.dart';
+import 'package:pica_comic/tools/translations.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+BaseComic comic(String key, String id) =>
+    CustomComic(id, '', '', id, [], '', key);
+
+ComicSource source(String key, SearchFunction load, {bool options = false}) =>
+    ComicSource.named(
+      key: key,
+      name: key,
+      filePath: 'fixture',
+      searchPageData: SearchPageData.named(
+        loadPage: load,
+        enableLanguageFilter: key == 'nhentai',
+        searchOptions: options
+            ? [
+                SearchOptions(
+                    LinkedHashMap.of(
+                        {'recent': 'Recent', 'popular': 'Popular'}),
+                    'Sort')
+              ]
+            : null,
+      ),
+      comicTileBuilderOverride: (context, item, _) => InkWell(
+        key: ValueKey('$key/${item.id}'),
+        onTap: () => unawaited(Navigator.of(context).push<void>(
+            MaterialPageRoute(
+                builder: (_) => ComicPage(sourceKey: key, id: item.id)))),
+        child: Center(child: Text('$key/${item.id}')),
+      ),
+      comicPageBuilder: (_, id, __) =>
+          Scaffold(appBar: AppBar(), body: Text('detail:$key/$id')),
+    );
+
+Future<void> pump(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+  await tester.pump();
+}
+
+void testSearchWidgets(
+        String description, Future<void> Function(WidgetTester) body) =>
+    testWidgets(description, (tester) async {
+      await tester.runAsync(() async {
+        try {
+          await body(tester);
+        } finally {
+          await tester.pumpWidget(const SizedBox());
+          await DataMaintenance.waitForIdle();
+        }
+      });
+    });
+
+void main() {
+  AppTranslation.translations = {};
+  late List<ComicSource> oldSources;
+  late List<String> oldSettings;
+  late List<String> oldHistory;
+  late List<String> oldBlocking;
+  late Directory root;
+
+  setUpAll(() async {
+    root = await Directory.systemTemp.createTemp('aggregate-page-tests-');
+    App.dataPath = root.path;
+    App.cachePath = root.path;
+    await DataMaintenance.waitForIdle();
+  });
+  tearDownAll(() => root.delete(recursive: true));
+
+  setUp(() {
+    oldSources = ComicSource.sources;
+    oldSettings = List.of(appdata.settings);
+    oldHistory = List.of(appdata.searchHistory);
+    oldBlocking = List.of(appdata.blockingKeyword);
+    SharedPreferences.setMockInitialValues({});
+    appdata.settings[25] = '0';
+    appdata.settings[44] = '0,1.0';
+    appdata.settings[69] = '0';
+    appdata.settings[83] = '1';
+    appdata.settings[92] = '0';
+    appdata.settings[100] = '';
+    appdata.blockingKeyword.clear();
+    appdata.searchHistory.clear();
+  });
+  tearDown(() {
+    ComicSource.sources = oldSources;
+    appdata.settings = oldSettings;
+    appdata.searchHistory
+      ..clear()
+      ..addAll(oldHistory);
+    appdata.blockingKeyword
+      ..clear()
+      ..addAll(oldBlocking);
+  });
+
+  Future<void> open(WidgetTester tester, {Widget? home}) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
+      home: home ?? const AggregatedSearchPage(keyword: 'query'),
+    ));
+    await pump(tester);
+  }
+
+  testSearchWidgets(
+      'views share one search and same-ID results open their own source',
+      (tester) async {
+    var calls = 0;
+    ComicSource.sources = [
+      for (final key in ['a', 'b'])
+        source(key, (_, __, ___) async {
+          calls++;
+          return Res([comic(key, 'same')], subData: 1);
+        }),
+      ComicSource.named(
+          key: 'custom',
+          name: 'custom',
+          filePath: 'fixture',
+          searchPageData: SearchPageData.named(
+              customResultsBuilder: (_, __, ___) => const Text('custom-only'))),
+    ];
+    await open(tester);
+    expect(calls, 2);
+    await tester.tap(find.text('合并'));
+    await pump(tester);
+    expect(find.text('a/same'), findsOneWidget);
+    expect(find.text('b/same'), findsOneWidget);
+    expect(find.textContaining('custom'), findsNothing);
+    await tester.tap(find.text('b/same'));
+    await pump(tester);
+    expect(find.text('detail:b/same'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('分源'));
+    await pump(tester);
+    expect(calls, 2);
+    expect(tester.takeException(), isNull);
+  });
+
+  testSearchWidgets(
+      'a slow source does not block another source paging in merged view',
+      (tester) async {
+    final slow = Completer<Res<List<BaseComic>>>();
+    final pages = <int>[];
+    ComicSource.sources = [
+      source('a', (_, page, __) async {
+        pages.add(page);
+        return Res([comic('a', '$page')], subData: 2);
+      }),
+      source('b', (_, __, ___) => slow.future),
+    ];
+    await open(tester);
+    await tester.tap(find.text('合并'));
+    await pump(tester);
+    await tester.tap(find.byTooltip('a: 加载更多'));
+    await pump(tester);
+    expect(pages, [1, 2]);
+    expect(find.text('a/2'), findsOneWidget);
+    slow.complete(Res([comic('b', 'done')], subData: 1));
+    await pump(tester);
+    expect(find.text('b/done'), findsOneWidget);
+  });
+
+  testSearchWidgets(
+      'source errors preserve successful results and retry the failed page',
+      (tester) async {
+    final pages = <int>[];
+    var fail = true;
+    ComicSource.sources = [
+      source('a', (_, page, __) async {
+        pages.add(page);
+        if (page == 2 && fail) {
+          fail = false;
+          return const Res.error('fixture failure');
+        }
+        return Res([comic('a', '$page')], subData: 2);
+      })
+    ];
+    await open(tester);
+    await tester.tap(find.text('加载更多'));
+    await pump(tester);
+    expect(find.text('fixture failure'), findsOneWidget);
+    expect(find.text('a/1'), findsOneWidget);
+    await tester.tap(find.byTooltip('重试'));
+    await pump(tester);
+    expect(pages, [1, 2, 2]);
+    expect(find.text('a/2'), findsOneWidget);
+    expect(find.text('fixture failure'), findsNothing);
+  });
+
+  testSearchWidgets(
+      'new keyword discards late results and source selection preserves the keyword',
+      (tester) async {
+    final old = Completer<Res<List<BaseComic>>>();
+    final words = <String>[];
+    ComicSource.sources = [
+      source('a', (word, _, __) {
+        words.add(word);
+        return word == 'query'
+            ? old.future
+            : Future.value(Res([comic('a', word)], subData: 1));
+      }),
+      source('b', (word, _, __) async => Res([comic('b', word)], subData: 1)),
+    ];
+    await open(tester);
+    await tester.enterText(find.byType(TextField), 'new');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await pump(tester);
+    old.complete(Res([comic('a', 'stale')], subData: 1));
+    await pump(tester);
+    expect(find.text('a/new'), findsOneWidget);
+    expect(find.text('a/stale'), findsNothing);
+    await tester.tap(find.byTooltip('搜索来源'));
+    await pump(tester);
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'b'));
+    await tester.tap(find.text('确认'));
+    await pump(tester);
+    expect(words, ['query', 'new', 'new']);
+    expect(find.text('b/new'), findsNothing);
+    expect(find.text('a/new'), findsOneWidget);
+  });
+
+  testSearchWidgets(
+      'options and language snapshots survive switching to single-source search',
+      (tester) async {
+    final calls = <(String, String)>[];
+    ComicSource.sources = [
+      source('nhentai', (word, _, options) async {
+        calls.add((word, options.single));
+        return Res([comic('nhentai', 'one')], subData: 1);
+      }, options: true)
+    ];
+    await open(tester,
+        home: const AggregatedSearchPage(
+          keyword: 'tag',
+          initialLanguageIndex: 2,
+          initialOptions: {
+            'nhentai': ['popular']
+          },
+        ));
+    expect(calls.single, ('tag language:english', 'popular'));
+    await tester.tap(find.byTooltip('搜索选项'));
+    await pump(tester);
+    await tester.tap(find.text('Recent'));
+    await tester.tap(find.text('确认'));
+    await pump(tester);
+    expect(calls.last, ('tag language:english', 'recent'));
+    await tester.tap(find.byTooltip('单源搜索'));
+    await pump(tester);
+    expect(find.byType(SearchResultPage), findsOneWidget);
+    expect(calls.last, ('tag language:english', 'recent'));
+    expect(calls.length, 3);
+    Navigator.of(tester.element(find.byType(SearchResultPage))).pop();
+    await tester.pumpAndSettle();
+    expect(calls.length, 3);
+  });
+
+  testSearchWidgets(
+      'presearch opens the aggregate flow through the existing target selector',
+      (tester) async {
+    final calls = <String>[];
+    ComicSource.sources = [
+      source('a', (word, _, __) async {
+        calls.add(word);
+        return const Res([], subData: 1);
+      })
+    ];
+    await open(tester, home: PreSearchPage(initialValue: 'entry'));
+    await tester.tap(find.byTooltip('聚合搜索'));
+    await pump(tester);
+    expect(find.byType(AggregatedSearchPage), findsOneWidget);
+    expect(calls, ['entry']);
+    await tester.pageBack();
+    await pump(tester);
+  });
+
+  testSearchWidgets(
+      'filtered empty pages can continue and progress remains isolated by source',
+      (tester) async {
+    {
+      final dir = await Directory.systemTemp.createTemp('aggregate-progress-');
+      final oldCache = HistoryManager.cache;
+      final history = HistoryManager.create();
+      try {
+        HistoryManager.cache = history;
+        await history.init(
+            databasePath: '${dir.path}/history.db', importLegacy: false);
+        await history.addHistory(History(const HistoryType(5), DateTime(2026),
+            'read', '', '', 1, 100, 'read', {}, 100));
+        appdata.settings[100] =
+            const ReadProgressFilterSettings(enabled: true).encode();
+        appdata.blockingKeyword.add('blocked');
+        ComicSource.sources = [
+          source(
+              'nhentai',
+              (_, page, __) async => Res([
+                    if (page == 1) ...[
+                      comic('nhentai', 'read'),
+                      comic('nhentai', 'blocked')
+                    ] else
+                      comic('nhentai', 'next'),
+                  ], subData: 2)),
+          source('other',
+              (_, __, ___) async => Res([comic('other', 'read')], subData: 1)),
+        ];
+        await open(tester);
+        expect(find.text('nhentai/read'), findsNothing);
+        expect(find.text('nhentai/blocked'), findsNothing);
+        expect(find.text('other/read'), findsOneWidget);
+        await tester.tap(find.text('加载更多'));
+        await pump(tester);
+        expect(find.text('nhentai/next'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+        await DataMaintenance.waitForIdle();
+      } finally {
+        history.close();
+        HistoryManager.cache = oldCache;
+        await dir.delete(recursive: true);
+      }
+    }
+  });
+
+  testSearchWidgets(
+      'stop prevents queued sources from starting and resume keeps completed results',
+      (tester) async {
+    final gates = List.generate(4, (_) => Completer<Res<List<BaseComic>>>());
+    final calls = <int>[];
+    ComicSource.sources = [
+      for (var i = 0; i < 4; i++)
+        source('$i', (_, __, ___) {
+          calls.add(i);
+          return gates[i].future;
+        }),
+    ];
+    await open(tester);
+    expect(calls, [0, 1, 2]);
+    await tester.tap(find.byTooltip('停止'));
+    gates[0].complete(Res([comic('0', 'done')], subData: 1));
+    await pump(tester);
+    expect(calls, [0, 1, 2]);
+    expect(find.text('0/done'), findsOneWidget);
+    await tester.tap(find.byTooltip('继续'));
+    await pump(tester);
+    expect(calls, [0, 1, 2, 3]);
+    for (var i = 1; i < 4; i++) {
+      gates[i].complete(Res([comic('$i', 'done')], subData: 1));
+    }
+    await pump(tester);
+  });
+
+  testSearchWidgets(
+      'language changes use the submitted keyword while preserving an unsubmitted edit',
+      (tester) async {
+    final words = <String>[];
+    ComicSource.sources = [
+      source('nhentai', (word, _, __) async {
+        words.add(word);
+        return const Res([], subData: 1);
+      })
+    ];
+    await open(tester);
+    await tester.enterText(find.byType(TextField), 'draft');
+    await tester.tap(find.byTooltip('语言'));
+    await pump(tester);
+    await tester.tap(find.text('english'));
+    await pump(tester);
+    expect(words, ['query', 'query language:english']);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'draft');
+    SearchResultPage.updateDefaultLanguage(3);
+    await pump(tester);
+    expect(words.last, 'query language:japanese');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await pump(tester);
+    expect(words.last, 'draft language:japanese');
+  });
+
+  testSearchWidgets(
+      'switching views and returning from a book preserves each scroll position without requests',
+      (tester) async {
+    var calls = 0;
+    ComicSource.sources = [
+      source('a', (_, __, ___) async {
+        calls++;
+        return Res(List.generate(100, (i) => comic('a', '$i')), subData: 1);
+      })
+    ];
+    await open(tester);
+    await tester.drag(
+        find.byType(CustomScrollView).first, const Offset(0, -1100));
+    await tester.pumpAndSettle();
+    ScrollController scroll() => tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+        .controller!;
+    final separate = scroll().offset;
+    expect(separate, greaterThan(0));
+    await tester.tap(find.text('合并'));
+    await pump(tester);
+    expect(scroll().offset, 0);
+    await tester.drag(
+        find.byType(CustomScrollView).first, const Offset(0, -600));
+    await tester.pumpAndSettle();
+    final merged = scroll().offset;
+    final tile = find
+        .byType(InkWell)
+        .evaluate()
+        .firstWhere((element) => element.widget.key is ValueKey<String>);
+    await tester.tap(find.byWidget(tile.widget));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('detail:a/'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(scroll().offset, merged);
+    await tester.tap(find.text('分源'));
+    await pump(tester);
+    expect(scroll().offset, separate);
+    expect(calls, 1);
+  });
+
+  testSearchWidgets(
+      'narrow screens and large text keep search and source controls usable',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    ComicSource.sources = [
+      source('a long source name for wrapping',
+          (_, __, ___) async => const Res([], subData: 2),
+          options: true)
+    ];
+    await open(tester);
+    await tester.tap(find.text('合并'));
+    await pump(tester);
+    await tester.tap(find.byTooltip('搜索来源'));
+    await pump(tester);
+    expect(tester.takeException(), isNull);
+  });
+}

@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/aggregated_search.dart';
 import 'package:pica_comic/foundation/pair.dart';
+import 'package:pica_comic/foundation/read_progress_filter.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/eh_network/tag_settings.dart';
 import 'package:pica_comic/network/eh_network/tag_stack.dart';
@@ -21,6 +24,8 @@ import 'package:pica_comic/pages/pre_search_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/tags_translation.dart';
 import 'package:pica_comic/tools/translations.dart';
+
+part 'aggregated_search_page.dart';
 
 class _SearchPageComicList extends ComicsPage<BaseComic> {
   const _SearchPageComicList({
@@ -103,6 +108,7 @@ class SearchResultPage extends StatefulWidget {
     super.key,
     required this.keyword,
     this.options = const [],
+    this.initialLanguageIndex,
     required this.sourceKey,
   });
 
@@ -110,12 +116,17 @@ class SearchResultPage extends StatefulWidget {
 
   final List<String> options;
 
+  final int? initialLanguageIndex;
+
   final String sourceKey;
 
   static final Set<_SearchResultPageState> _activePages = {};
 
   static void updateDefaultLanguage(int languageIndex) {
     for (final page in _activePages.toList()) {
+      page.updateDefaultLanguage(languageIndex);
+    }
+    for (final page in AggregatedSearchPage._activePages.toList()) {
       page.updateDefaultLanguage(languageIndex);
     }
   }
@@ -128,7 +139,8 @@ class _SearchResultPageState extends State<SearchResultPage> {
   var controller = TextEditingController();
   bool _showFab = true;
   late String keyword = widget.keyword.trim();
-  late int languageIndex = int.tryParse(appdata.settings[69]) ?? 0;
+  late int languageIndex =
+      widget.initialLanguageIndex ?? int.tryParse(appdata.settings[69]) ?? 0;
 
   OverlayEntry? get suggestionOverlay => suggestionsController.entry;
   late _SuggestionsController suggestionsController;
@@ -710,11 +722,14 @@ class _SearchOptions extends StatefulWidget {
     required this.current,
     required this.sourceKey,
     required this.onChanged,
+    this.languageIndex,
   });
 
   final List<String> current;
 
   final String sourceKey;
+
+  final int? languageIndex;
 
   final void Function(List<String>) onChanged;
 
@@ -765,7 +780,8 @@ class _SearchOptionsState extends State<_SearchOptions> {
       );
     } else {
       final searchOptions = data.searchOptions ?? <SearchOptions>[];
-      final languageIndex = int.tryParse(appdata.settings[69]) ?? 0;
+      final languageIndex =
+          widget.languageIndex ?? int.tryParse(appdata.settings[69]) ?? 0;
       for (int i = 0; i < searchOptions.length; i++) {
         final option = searchOptions[i];
         if (shouldHideSourceLanguageOption(

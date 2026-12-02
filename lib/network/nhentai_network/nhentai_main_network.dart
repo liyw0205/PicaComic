@@ -1034,9 +1034,10 @@ class NhentaiNetwork {
   }
 
   Future<Res<List<NhentaiComicBrief>>> _search(
-      String keyword, int page, NhentaiSort sort) async {
+      String keyword, int page, NhentaiSort sort,
+      {int? languageIndex}) async {
     keyword = NhentaiTagSettings.searchQuery(
-        keyword, int.tryParse(appdata.settings[69]) ?? 0);
+        keyword, languageIndex ?? int.tryParse(appdata.settings[69]) ?? 0);
     final queryParameters = {
       "query": keyword,
       "page": page.toString(),
@@ -1090,6 +1091,10 @@ class NhentaiNetwork {
       [NhentaiSort sort = NhentaiSort.recent]) async {
     return _search(keyword, page, sort);
   }
+
+  Future<Res<List<NhentaiComicBrief>>> searchWithLanguage(
+          String keyword, int page, NhentaiSort sort, int languageIndex) =>
+      _search(keyword, page, sort, languageIndex: languageIndex);
 
   Future<Res<NhentaiComic>> getComicInfo(String id) async {
     final apiUrl = id == ""

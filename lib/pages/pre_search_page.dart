@@ -583,6 +583,26 @@ class PreSearchPage extends StatelessWidget {
             ListTile(
               title: Text("目标".tl),
               subtitle: sources.isEmpty ? Text("没有可用的搜索源".tl) : null,
+              trailing: IconButton(
+                tooltip: '聚合搜索'.tl,
+                icon: const Icon(Icons.manage_search),
+                onPressed: sources.any(
+                        (source) => source.searchPageData?.loadPage != null)
+                    ? () => unawaited(
+                        Navigator.of(context).push<void>(MaterialPageRoute(
+                            builder: (_) => AggregatedSearchPage(
+                                  keyword: controller.text.trim(),
+                                  initialOptions: {
+                                    logic.target: List.of(logic.options)
+                                  },
+                                  initialLanguageIndex: logic.language == null
+                                      ? null
+                                      : searchLanguages
+                                              .indexOf(logic.language!) +
+                                          1,
+                                ))))
+                    : null,
+              ),
             ),
             Wrap(
               children: [

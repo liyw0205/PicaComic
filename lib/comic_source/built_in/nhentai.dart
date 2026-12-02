@@ -150,6 +150,9 @@ final nhentai = ComicSource.named(
   ],
   idMatcher: RegExp(r"^(\d+|nh\d+|nhentai\d+)$"),
   searchPageData: SearchPageData.named(
+    createSession: (languageIndex) => (keyword, page, options) =>
+        NhentaiNetwork().searchWithLanguage(
+            keyword, page, NhentaiSort.fromValue(options[0]), languageIndex),
     loadPage: (keyword, page, options) {
       return NhentaiNetwork()
           .search(keyword, page, NhentaiSort.fromValue(options[0]));

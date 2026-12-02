@@ -1061,10 +1061,11 @@ class EhNetwork {
       int? startPages,
       int? endPages,
       int? minStars,
-      int? expunged}) async {
+      int? expunged,
+      int? languageIndex}) async {
     keyword = keyword.replaceAll(RegExp(r"\s+"), " ").trim();
     keyword = withDefaultSearchLanguage(
-        keyword, int.tryParse(appdata.settings[69]) ?? 0);
+        keyword, languageIndex ?? int.tryParse(appdata.settings[69]) ?? 0);
     if (keyword.contains(" | ")) {
       var keywords = _splitKeyword(keyword);
       var newKeywords = <String>[];
