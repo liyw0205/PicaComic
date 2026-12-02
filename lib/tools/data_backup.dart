@@ -8,6 +8,90 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 const backupManifestName = 'backup-manifest.json';
+
+enum BackupCategory {
+  settings('设置'),
+  favorites('收藏与阅读标记'),
+  reading('阅读历史'),
+  browsing('浏览记录'),
+  images('图片收藏'),
+  downloads('下载内容'),
+  sources('漫画源配置'),
+  cookies('登录 Cookie');
+
+  const BackupCategory(this.title);
+  final String title;
+  bool get sensitive => this == sources || this == cookies;
+}
+
+Set<BackupCategory> inspectBackupCategories(Directory root, Map payload) {
+  bool has(String name) => File('${root.path}/$name').existsSync();
+  final result = <BackupCategory>{
+    if (payload.containsKey('settings')) BackupCategory.settings,
+    if (has('local_favorite.db') || has('localFavorite'))
+      BackupCategory.favorites,
+    if (payload['history'] is List) BackupCategory.reading,
+    if (has('cookies.db')) BackupCategory.cookies,
+  };
+  for (final dir in root.listSync().whereType<Directory>()) {
+    final name = dir.uri.pathSegments.where((part) => part.isNotEmpty).last;
+    if (name == 'favorite_images' && payload.containsKey('backupCategories'))
+      continue;
+    result.add(name == 'comic_source'
+        ? BackupCategory.sources
+        : BackupCategory.downloads);
+  }
+  if (has('history.db')) {
+    final db = sqlite3.open('${root.path}/history.db', mode: OpenMode.readOnly);
+    try {
+      final tables = db
+          .select("SELECT name FROM sqlite_master WHERE type='table'")
+          .map((r) => r['name'])
+          .toSet();
+      if (tables.contains('history')) result.add(BackupCategory.reading);
+      if (tables.contains('browsing_history'))
+        result.add(BackupCategory.browsing);
+      if (tables.contains('image_favorites')) result.add(BackupCategory.images);
+    } finally {
+      db.dispose();
+    }
+  }
+  if (payload['backupCategories'] case final List declared) {
+    result.removeWhere((category) => !declared.contains(category.name));
+  }
+  return result;
+}
+
+Future<void> copyFavoriteImages(
+    String historyPath, Directory from, Directory to) async {
+  if (await FileSystemEntity.type(from.path, followLinks: false) !=
+      FileSystemEntityType.directory) return;
+  final db = sqlite3.open(historyPath, mode: OpenMode.readOnly);
+  late final List<String> names;
+  try {
+    if (db
+        .select(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='image_favorites'")
+        .isEmpty) return;
+    names = db
+        .select('SELECT DISTINCT cover FROM image_favorites')
+        .map((r) => r['cover'] as String)
+        .toList();
+  } finally {
+    db.dispose();
+  }
+  final fileName = RegExp(r'^[a-f0-9]{64}(?:\.[a-zA-Z0-9]{1,12})?$');
+  for (final name in names.where(fileName.hasMatch)) {
+    final file = File('${from.path}/$name');
+    if (await FileSystemEntity.type(file.path, followLinks: false) !=
+        FileSystemEntityType.file) continue;
+    if (await fileDigest(file) != name.split('.').first) {
+      throw const FormatException('Invalid favorite image digest');
+    }
+    await copyBackupEntity(file.path, '${to.path}/$name');
+  }
+}
+
 const _backupMaxFiles = 100000;
 const _backupSettingsBytes = 16 * 1024 * 1024;
 const _backupManifestBytes = 64 * 1024 * 1024;
@@ -87,7 +171,7 @@ void snapshotDatabase(String source, String destination) {
 }
 
 Future<void> writeBackupManifest(Directory root,
-    {Map<String, Object?>? revision}) async {
+    {Map<String, Object?>? revision, bool selective = false}) async {
   final files = <String, Object>{};
   final sensitive = <String>[];
   await for (final entity in root.list(recursive: true, followLinks: false)) {
@@ -108,7 +192,7 @@ Future<void> writeBackupManifest(Directory root,
   }
   await File('${root.path}/$backupManifestName').writeAsString(
       jsonEncode({
-        'formatVersion': 1,
+        'formatVersion': selective ? 2 : 1,
         'files': files,
         if (sensitive.isNotEmpty) 'sensitive': sensitive,
         if (revision != null) 'revision': revision,
@@ -663,7 +747,8 @@ Future<Map<String, dynamic>> extractDataBackup(String source, Directory root,
     if (manifestFile.existsSync()) {
       manifest = Map<String, dynamic>.from(
           jsonDecode(await manifestFile.readAsString()) as Map);
-      if (manifest['formatVersion'] != 1 || manifest['files'] is! Map) {
+      if (![1, 2].contains(manifest['formatVersion']) ||
+          manifest['files'] is! Map) {
         throw const FormatException('Unsupported backup format');
       }
       final listed = Map<String, dynamic>.from(manifest['files'] as Map);
@@ -686,10 +771,20 @@ Future<Map<String, dynamic>> extractDataBackup(String source, Directory root,
       }
     }
     final data = jsonDecode(await File('${root.path}/appdata').readAsString());
-    if (data is! Map ||
-        data['settings'] is! List ||
-        (data['settings'] as List).isEmpty ||
-        (data['settings'] as List).any((e) => e is! String)) {
+    if (data is! Map) throw const FormatException('Invalid backup data');
+    final selective = manifest['formatVersion'] == 2;
+    final declared = data['backupCategories'];
+    if (selective &&
+        (declared is! List ||
+            declared.isEmpty ||
+            declared
+                .any((v) => !BackupCategory.values.any((c) => c.name == v)))) {
+      throw const FormatException('Invalid backup categories');
+    }
+    if ((!selective || declared.contains(BackupCategory.settings.name)) &&
+        (data['settings'] is! List ||
+            (data['settings'] as List).isEmpty ||
+            (data['settings'] as List).any((e) => e is! String))) {
       throw const FormatException('Invalid backup settings');
     }
     for (final entry in {
@@ -700,7 +795,9 @@ Future<Map<String, dynamic>> extractDataBackup(String source, Directory root,
       final file = File('${root.path}/${entry.key}');
       if (file.existsSync()) {
         checkBackupDatabase(file.path, entry.value);
-      } else if (manifest.isNotEmpty && entry.key != 'cookies.db') {
+      } else if (manifest.isNotEmpty &&
+          !selective &&
+          entry.key != 'cookies.db') {
         throw FormatException('Missing ${entry.key}');
       }
     }
@@ -709,6 +806,11 @@ Future<Map<String, dynamic>> extractDataBackup(String source, Directory root,
     if (marks.existsSync()) checkBackupDatabase(marks.path, 'works');
     if (favoriteDeletions.existsSync()) {
       checkBackupDatabase(favoriteDeletions.path, 'deleted_items');
+    }
+    if (selective &&
+        inspectBackupCategories(root, data).length !=
+            (declared as List).toSet().length) {
+      throw const FormatException('Missing selected backup data');
     }
     return manifest;
   } catch (_) {

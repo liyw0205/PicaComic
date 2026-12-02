@@ -204,6 +204,31 @@ class HistoryManager {
         _db.execute('VACUUM INTO ?;', [path]);
       });
 
+  Future<void> snapshotCategoriesTo(String path,
+          {required bool reading,
+          required bool browsing,
+          required bool images}) =>
+      DataMaintenance.run(() {
+        _db.execute('ATTACH DATABASE ? AS export_history', [path]);
+        try {
+          _transaction(() {
+            // The empty history table identifies this database on import.
+            _db.execute(
+                'CREATE TABLE export_history.history AS '
+                'SELECT * FROM main.history WHERE ?',
+                [reading ? 1 : 0]);
+            if (browsing)
+              _db.execute('CREATE TABLE export_history.browsing_history AS '
+                  'SELECT * FROM main.browsing_history');
+            if (images)
+              _db.execute('CREATE TABLE export_history.image_favorites AS '
+                  'SELECT * FROM main.image_favorites');
+          });
+        } finally {
+          _db.execute('DETACH DATABASE export_history');
+        }
+      });
+
   bool _deferWrite(void Function() operation) {
     if (!DataMaintenance.busy) return false;
     DataMaintenance.run(operation).catchError((Object error, StackTrace stack) {
@@ -256,28 +281,36 @@ class HistoryManager {
   }
 
   /// Merge a validated archive into this connection without modifying its input.
-  Future<void> mergeFrom(String sourcePath) => DataMaintenance.run(() {
+  Future<void> mergeFrom(String sourcePath,
+          {bool reading = true,
+          bool visits = true,
+          bool imageFavorites = true}) =>
+      DataMaintenance.run(() {
         final source = sqlite3.open(sourcePath, mode: OpenMode.readOnly);
         try {
-          final histories = source
-              .select('select * from history;')
-              .map(History.fromRow)
-              .toList();
           final hasBrowsing = source.select(
             "select 1 from sqlite_master where type = 'table' and name = ?;",
             ['browsing_history'],
           ).isNotEmpty;
-          final browsing = hasBrowsing
+          final histories = reading || (visits && !hasBrowsing)
               ? source
-                  .select('select * from browsing_history;')
+                  .select('select * from history;')
                   .map(History.fromRow)
                   .toList()
-              : histories;
+              : <History>[];
+          final browsing = !visits
+              ? const <History>[]
+              : hasBrowsing
+                  ? source
+                      .select('select * from browsing_history;')
+                      .map(History.fromRow)
+                      .toList()
+                  : histories;
           final hasImages = source.select(
             "select 1 from sqlite_master where type = 'table' and name = ?;",
             ['image_favorites'],
           ).isNotEmpty;
-          final images = hasImages
+          final images = imageFavorites && hasImages
               ? source.select('select * from image_favorites;').map((row) {
                   final favorite = ImageFavorite(
                       row['id'],
@@ -291,8 +324,10 @@ class HistoryManager {
               : <ImageFavorite>[];
           var imageFavoritesChanged = false;
           _transaction(() {
-            for (final history in histories) {
-              _insertHistory(history, updateTime: false);
+            if (reading) {
+              for (final history in histories) {
+                _insertHistory(history, updateTime: false);
+              }
             }
             for (final history in browsing) {
               _insertBrowsingHistory(history);
@@ -416,7 +451,8 @@ class HistoryManager {
     }
   }
 
-  Future<void> readDataFromJson(List<dynamic> json) => DataMaintenance.run(() {
+  Future<void> readDataFromJson(List<dynamic> json, {bool visits = true}) =>
+      DataMaintenance.run(() {
         final histories = json
             .map((h) => History.fromMap(Map<String, dynamic>.from(h as Map)))
             .toList();
@@ -424,7 +460,7 @@ class HistoryManager {
           _transaction(() {
             for (final history in histories) {
               _insertHistory(history, updateTime: false);
-              _insertBrowsingHistory(history);
+              if (visits) _insertBrowsingHistory(history);
             }
           });
         } finally {
@@ -486,8 +522,10 @@ class HistoryManager {
         return saveData();
       });
 
-  Future<void> removeBrowsingHistory(History history) => DataMaintenance.run(() {
-        _db.execute('delete from browsing_history where type = ? and target = ?;',
+  Future<void> removeBrowsingHistory(History history) =>
+      DataMaintenance.run(() {
+        _db.execute(
+            'delete from browsing_history where type = ? and target = ?;',
             [history.type.value, history.target]);
         _refreshMePage();
         return saveData();

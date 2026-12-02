@@ -289,35 +289,71 @@ Future<void> checkDownloadPath() async {
 }
 
 Future<String> exportDataToFile(bool includeDownload, String outPath,
-        {Map<String, Object?>? revision, bool includeSensitive = false}) =>
+        {Map<String, Object?>? revision,
+        bool includeSensitive = false,
+        Set<BackupCategory>? categories}) =>
     DataMaintenance.run(() async {
       await appdata.waitForSettingsWrites();
       final stage = await Directory(App.cachePath).createTemp('data-export-');
       final output =
           File('$outPath.partial-${DateTime.now().microsecondsSinceEpoch}');
       try {
-        await File('${stage.path}/appdata').writeAsString(
-            jsonEncode(appdata.toJson(includeSensitive: includeSensitive)),
-            flush: true);
-        await LocalFavoritesManager()
-            .snapshotTo('${stage.path}/local_favorite.db');
-        await HistoryManager().snapshotTo('${stage.path}/history.db');
+        bool includes(BackupCategory c) => categories?.contains(c) ?? true;
+        final payload = includes(BackupCategory.settings)
+            ? appdata.toJson(includeSensitive: includeSensitive)
+            : <String, dynamic>{};
+        if (categories != null)
+          payload['backupCategories'] = categories.map((c) => c.name).toList();
+        await File('${stage.path}/appdata')
+            .writeAsString(jsonEncode(payload), flush: true);
+        if (includes(BackupCategory.favorites))
+          await LocalFavoritesManager()
+              .snapshotTo('${stage.path}/local_favorite.db');
+        final reading = includes(BackupCategory.reading);
+        final browsing = includes(BackupCategory.browsing);
+        final images = includes(BackupCategory.images);
+        if (reading || browsing || images) {
+          final path = '${stage.path}/history.db';
+          if (reading && browsing && images) {
+            await HistoryManager().snapshotTo(path);
+          } else {
+            await HistoryManager().snapshotCategoriesTo(path,
+                reading: reading, browsing: browsing, images: images);
+          }
+          if (categories != null && images) {
+            await copyFavoriteImages(path, Directory('${App.dataPath}/images'),
+                Directory('${stage.path}/favorite_images'));
+          }
+        }
         // Cookies and source configuration can contain reusable credentials.
         // They are included only for the authenticated sync archive; ordinary
         // user exports remain portable without exposing login state.
-        if (includeSensitive) {
+        if ((includeSensitive || categories != null) &&
+            includes(BackupCategory.cookies)) {
           snapshotDatabase(
               '${App.dataPath}/cookies.db', '${stage.path}/cookies.db');
+        }
+        if ((includeSensitive || categories != null) &&
+            includes(BackupCategory.sources)) {
           final sources = Directory('${App.dataPath}/comic_source');
           if (sources.existsSync())
             await copyBackupEntity(sources.path, '${stage.path}/comic_source');
         }
-        if (includeDownload && DownloadManager().path != null) {
+        if (includeDownload &&
+            includes(BackupCategory.downloads) &&
+            DownloadManager().path != null) {
           final downloads = Directory(DownloadManager().path!);
           if (downloads.existsSync())
             await copyBackupEntity(downloads.path, '${stage.path}/download');
         }
-        await writeBackupManifest(stage, revision: revision);
+        if (categories != null &&
+            (categories.isEmpty ||
+                inspectBackupCategories(stage, payload).length !=
+                    categories.length)) {
+          throw StateError('Selected backup data is unavailable');
+        }
+        await writeBackupManifest(stage,
+            revision: revision, selective: categories != null);
         await compute<List<String>, void>((paths) async {
           await writeDataBackupArchive(Directory(paths[0]), paths[1]);
         }, [stage.path, output.path]);
@@ -331,7 +367,8 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
       }
     }, suppressSync: true);
 
-Future<bool> runExportData(bool includeDownload) async {
+Future<bool> runExportData(bool includeDownload,
+    {Set<BackupCategory>? categories}) async {
   Directory? work;
   try {
     work = await Directory(App.cachePath).createTemp('data-share-');
@@ -341,7 +378,7 @@ Future<bool> runExportData(bool includeDownload) async {
       if (result == null) return true;
       outPath = result.path;
     }
-    await exportDataToFile(includeDownload, outPath);
+    await exportDataToFile(includeDownload, outPath, categories: categories);
     if (App.isMobile) {
       await FlutterFileDialog.saveFile(
           params: SaveFileDialogParams(sourceFilePath: outPath));
@@ -392,6 +429,8 @@ Future<bool> importData([String? filePath]) async {
 Future<DataImportResult> importDataResult(String? filePath,
     {bool checkVersion = false,
     bool preserveSettings = false,
+    Future<Set<BackupCategory>?> Function(Set<BackupCategory>)?
+        chooseCategories,
     @visibleForTesting DataImportFilePicker? pickFile}) async {
   if (filePath == null) {
     try {
@@ -410,25 +449,36 @@ Future<DataImportResult> importDataResult(String? filePath,
     DataRestoreTransaction? transaction;
     var stopped = false;
     var committed = false;
+    var importSettings = true;
+    var importFavorites = true;
+    var importHistory = true;
+    var reloadCookies = true;
+    var reloadSources = true;
+    var reloadDownloads = true;
     final trustedRestoreRoots = <String>[
       if (DownloadManager().path != null) DownloadManager().path!,
     ];
 
+    Future<void> reopenDataFiles() async {
+      final futures = [
+        if (importFavorites) LocalFavoritesManager().init(importLegacy: false),
+        if (importHistory) HistoryManager().init(importLegacy: false),
+      ];
+      if (reloadCookies) SingleInstanceCookieJar.instance?.init();
+      await Future.wait(futures);
+    }
+
     Future<void> reopen() async {
-      final favorites = LocalFavoritesManager().init(importLegacy: false);
-      final histories = HistoryManager().init(importLegacy: false);
-      SingleInstanceCookieJar.instance?.init();
-      await favorites;
-      await histories;
-      await ComicSource.reload();
-      await DownloadManager().init();
+      await reopenDataFiles();
+      if (reloadSources) await ComicSource.reload();
+      if (reloadDownloads) await DownloadManager().init();
       stopped = false;
     }
 
     void closeDatabases() {
-      LocalFavoritesManager().close();
-      HistoryManager().close();
-      SingleInstanceCookieJar.instance?.dispose();
+      if (importFavorites) LocalFavoritesManager().close();
+      if (importHistory) HistoryManager().close();
+      if (reloadCookies) SingleInstanceCookieJar.instance?.dispose();
     }
 
     try {
@@ -445,7 +495,7 @@ Future<DataImportResult> importDataResult(String? filePath,
       final payload = Map<String, dynamic>.from(
           jsonDecode(await File('${extracted.path}/appdata').readAsString())
               as Map);
-      final settings = payload['settings'] as List;
+      final settings = payload['settings'] as List? ?? const [];
       final version =
           int.tryParse(settings.elementAtOrNull(46)?.toString() ?? '0');
       if (version == null)
@@ -454,13 +504,35 @@ Future<DataImportResult> importDataResult(String? filePath,
           version <= (int.tryParse(appdata.settings[46]) ?? 0)) {
         return DataImportResult.skipped;
       }
+      Set<BackupCategory>? categories;
+      if (chooseCategories != null || payload.containsKey('backupCategories')) {
+        final available = inspectBackupCategories(extracted, payload);
+        categories = chooseCategories == null
+            ? available
+            : (await chooseCategories(Set.unmodifiable(available)))
+                ?.intersection(available);
+        if (categories == null || categories.isEmpty)
+          return DataImportResult.cancelled;
+      }
+      bool includes(BackupCategory part) => categories?.contains(part) ?? true;
+      importSettings = includes(BackupCategory.settings);
+      importFavorites = includes(BackupCategory.favorites);
+      importHistory = includes(BackupCategory.reading) ||
+          includes(BackupCategory.browsing) ||
+          includes(BackupCategory.images);
+      reloadCookies = includes(BackupCategory.cookies);
+      reloadSources =
+          importSettings || includes(BackupCategory.sources) || reloadCookies;
+      reloadDownloads = reloadSources || includes(BackupCategory.downloads);
       final candidate = Appdata()
         ..settings = List.of(appdata.settings)
         ..firstUse = List.of(appdata.firstUse)
         ..blockingKeyword = List.of(appdata.blockingKeyword)
         ..favoriteTags = Set.of(appdata.favoriteTags);
-      await candidate.readDataFromJson(payload,
-          importHistory: false, persist: false);
+      if (importSettings) {
+        await candidate.readDataFromJson(payload,
+            importHistory: false, persist: false);
+      }
       if (preserveSettings) {
         candidate.settings = List.of(appdata.settings);
         candidate.firstUse = List.of(appdata.firstUse);
@@ -468,62 +540,96 @@ Future<DataImportResult> importDataResult(String? filePath,
       candidate.settings[45] = appdata.settings[45];
       final mergedFavoritePath = '${work.path}/local_favorite.db';
       final mergedHistoryPath = '${work.path}/history.db';
-      await LocalFavoritesManager().snapshotTo(mergedFavoritePath);
-      await HistoryManager().snapshotTo(mergedHistoryPath);
+      if (importFavorites)
+        await LocalFavoritesManager().snapshotTo(mergedFavoritePath);
+      if (importHistory) await HistoryManager().snapshotTo(mergedHistoryPath);
       final favorites = LocalFavoritesManager.create();
       final histories = HistoryManager.create();
       try {
-        await favorites.init(
-            databasePath: mergedFavoritePath, importLegacy: false);
-        await histories.init(
-            databasePath: mergedHistoryPath, importLegacy: false);
-        if (File('${extracted.path}/local_favorite.db').existsSync()) {
+        if (importFavorites)
+          await favorites.init(
+              databasePath: mergedFavoritePath, importLegacy: false);
+        if (importHistory)
+          await histories.init(
+              databasePath: mergedHistoryPath, importLegacy: false);
+        if (importFavorites &&
+            File('${extracted.path}/local_favorite.db').existsSync()) {
           await favorites.mergeFrom('${extracted.path}/local_favorite.db');
         }
-        if (File('${extracted.path}/localFavorite').existsSync()) {
+        if (importFavorites &&
+            File('${extracted.path}/localFavorite').existsSync()) {
           await favorites.mergeLegacyJson('${extracted.path}/localFavorite');
         }
-        if (File('${extracted.path}/history.db').existsSync()) {
-          await histories.mergeFrom('${extracted.path}/history.db');
+        if (importHistory &&
+            File('${extracted.path}/history.db').existsSync()) {
+          await histories.mergeFrom('${extracted.path}/history.db',
+              reading: includes(BackupCategory.reading),
+              visits: includes(BackupCategory.browsing),
+              imageFavorites: includes(BackupCategory.images));
         }
-        if (payload['history'] != null) {
-          await histories.readDataFromJson(payload['history'] as List);
+        if (includes(BackupCategory.reading) && payload['history'] != null) {
+          await histories.readDataFromJson(payload['history'] as List,
+              visits: includes(BackupCategory.browsing));
         }
       } finally {
         favorites.close();
         histories.close();
       }
-      checkBackupDatabase(mergedFavoritePath, 'folder_order');
-      checkBackupDatabase(mergedHistoryPath, 'history');
+      if (importFavorites)
+        checkBackupDatabase(mergedFavoritePath, 'folder_order');
+      if (importHistory) checkBackupDatabase(mergedHistoryPath, 'history');
       await File('${work.path}/settings')
           .writeAsString(jsonEncode(candidate.settings), flush: true);
       await File('${work.path}/settings.bak')
           .writeAsString(jsonEncode(appdata.settings), flush: true);
       final replacements = <String, String>{
-        '${App.dataPath}/local_favorite.db': mergedFavoritePath,
-        '${App.dataPath}/local_favorite.db.deletions':
-            '$mergedFavoritePath.deletions',
-        '${App.dataPath}/local_favorite.db.marks': '$mergedFavoritePath.marks',
-        '${App.dataPath}/history.db': mergedHistoryPath,
-        '${App.dataPath}/settings': '${work.path}/settings',
-        '${App.dataPath}/settings.bak': '${work.path}/settings.bak',
+        if (importFavorites) ...{
+          '${App.dataPath}/local_favorite.db': mergedFavoritePath,
+          '${App.dataPath}/local_favorite.db.deletions':
+              '$mergedFavoritePath.deletions',
+          '${App.dataPath}/local_favorite.db.marks':
+              '$mergedFavoritePath.marks',
+        },
+        if (importHistory) '${App.dataPath}/history.db': mergedHistoryPath,
+        if (importSettings) ...{
+          '${App.dataPath}/settings': '${work.path}/settings',
+          '${App.dataPath}/settings.bak': '${work.path}/settings.bak',
+        },
       };
       for (final name in ['comic_source', 'cookies.db']) {
+        if (!includes(name == 'cookies.db'
+            ? BackupCategory.cookies
+            : BackupCategory.sources)) continue;
         final path = '${extracted.path}/$name';
         if (FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound) {
           replacements['${App.dataPath}/$name'] = path;
         }
       }
-      final dirs = extracted
-          .listSync()
-          .whereType<Directory>()
-          .where((e) =>
-              e.uri.pathSegments.where((p) => p.isNotEmpty).last !=
-              'comic_source')
-          .toList();
-      if (dirs.length > 1)
+      final hasCategories = payload.containsKey('backupCategories');
+      final imageDirectory = Directory('${extracted.path}/favorite_images');
+      if (hasCategories &&
+          includes(BackupCategory.images) &&
+          imageDirectory.existsSync()) {
+        final stagedImages = Directory('${work.path}/favorite-images');
+        final currentImages = Directory('${App.dataPath}/images');
+        if (currentImages.existsSync()) {
+          await copyBackupEntity(currentImages.path, stagedImages.path);
+        }
+        await copyFavoriteImages(
+            '${extracted.path}/history.db', imageDirectory, stagedImages);
+        if (stagedImages.existsSync())
+          replacements[currentImages.path] = stagedImages.path;
+      }
+      final dirs = extracted.listSync().whereType<Directory>().where((e) {
+        final name = e.uri.pathSegments.where((p) => p.isNotEmpty).last;
+        return name != 'comic_source' &&
+            !(hasCategories && name == 'favorite_images');
+      }).toList();
+      if (includes(BackupCategory.downloads) && dirs.length > 1)
         throw const FormatException('Ambiguous download directory');
-      if (dirs.isNotEmpty && DownloadManager().path != null) {
+      if (includes(BackupCategory.downloads) &&
+          dirs.isNotEmpty &&
+          DownloadManager().path != null) {
         final mergedDownloads = '${work.path}/downloads';
         if (Directory(DownloadManager().path!).existsSync()) {
           await copyBackupEntity(DownloadManager().path!, mergedDownloads);
@@ -534,7 +640,7 @@ Future<DataImportResult> importDataResult(String? filePath,
         replacements[DownloadManager().path!] = mergedDownloads;
       }
       await appdata.waitForSettingsWrites();
-      await DownloadManager().dispose();
+      if (reloadDownloads) await DownloadManager().dispose();
       stopped = true;
       transaction = await DataRestoreTransaction.prepare(
           App.dataPath, replacements,
@@ -542,18 +648,16 @@ Future<DataImportResult> importDataResult(String? filePath,
       closeDatabases();
       transaction.apply();
       // Reopen synchronously before the first await after replacing files.
-      final favoriteInit = LocalFavoritesManager().init(importLegacy: false);
-      final historyInit = HistoryManager().init(importLegacy: false);
-      SingleInstanceCookieJar.instance?.init();
-      await favoriteInit;
-      await historyInit;
-      appdata.settings = candidate.settings;
-      appdata.firstUse = candidate.firstUse;
-      appdata.blockingKeyword = candidate.blockingKeyword;
-      appdata.favoriteTags = candidate.favoriteTags;
-      await appdata.writeData(false);
-      await ComicSource.reload();
-      await DownloadManager().init();
+      await reopenDataFiles();
+      if (importSettings) {
+        appdata.settings = candidate.settings;
+        appdata.firstUse = candidate.firstUse;
+        appdata.blockingKeyword = candidate.blockingKeyword;
+        appdata.favoriteTags = candidate.favoriteTags;
+        await appdata.writeData(false);
+      }
+      if (reloadSources) await ComicSource.reload();
+      if (reloadDownloads) await DownloadManager().init();
       stopped = false;
       transaction.commit();
       committed = true;
@@ -569,11 +673,11 @@ Future<DataImportResult> importDataResult(String? filePath,
       Log.error('importData', '${safeNetworkError(e)}\n$s');
       if (!committed && transaction != null) {
         try {
-          await DownloadManager().dispose();
+          if (reloadDownloads) await DownloadManager().dispose();
           stopped = true;
           closeDatabases();
           await transaction.recover();
-          await appdata.readData(throwOnError: true);
+          if (importSettings) await appdata.readData(throwOnError: true);
           await reopen();
         } catch (recoveryError, recoveryStack) {
           Log.error(
@@ -584,12 +688,12 @@ Future<DataImportResult> importDataResult(String? filePath,
       } else if (!committed &&
           File('${App.dataPath}/data-restore/journal.json').existsSync()) {
         try {
-          await DownloadManager().dispose();
+          if (reloadDownloads) await DownloadManager().dispose();
           stopped = true;
           closeDatabases();
           await recoverPendingDataRestore(App.dataPath,
               trustedAllowedRoots: trustedRestoreRoots);
-          await appdata.readData(throwOnError: true);
+          if (importSettings) await appdata.readData(throwOnError: true);
           await reopen();
         } catch (error, stack) {
           Log.error(

@@ -161,6 +161,10 @@ class _AppIcon extends StatelessWidget with _WelcomePageComponents {
             ),
           ),
         ),
+        TextButton.icon(
+            icon: const Icon(Icons.restore),
+            onPressed: () => importDataSetting(context),
+            label: Text('从备份恢复'.tl)),
         buildBottom(context, 0)
       ],
     );

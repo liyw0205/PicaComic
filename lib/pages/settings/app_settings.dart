@@ -987,78 +987,84 @@ void clearUserData(BuildContext context) {
           ));
 }
 
-void exportDataSetting(BuildContext context) {
-  Future<void> export(bool includeDownloads) async {
-    final dialog = showLoadingDialog(context, allowCancel: false);
-    var result = false;
-    try {
-      result = await runExportData(includeDownloads);
-    } catch (e, s) {
-      Log.error("IO", "${safeNetworkError(e)}\n$s");
-      result = false;
-    } finally {
-      dialog.close();
-    }
-    if (!context.mounted) return;
-    showToast(message: result ? "成功导出".tl : "导出失败".tl);
+Future<void> exportDataSetting(BuildContext context) async {
+  final available = BackupCategory.values.toSet();
+  if (!File('${App.dataPath}/cookies.db').existsSync())
+    available.remove(BackupCategory.cookies);
+  if (!Directory('${App.dataPath}/comic_source').existsSync())
+    available.remove(BackupCategory.sources);
+  final downloads = DownloadManager().path;
+  if (downloads == null || !Directory(downloads).existsSync())
+    available.remove(BackupCategory.downloads);
+  final selected = await selectBackupCategories(context, available, '选择要备份的数据');
+  if (selected == null || !context.mounted) return;
+  final progress =
+      showLoadingDialog(context, allowCancel: false, barrierDismissible: false);
+  try {
+    final ok = await runExportData(selected.contains(BackupCategory.downloads),
+        categories: selected);
+    if (context.mounted) showToast(message: (ok ? '成功导出' : '导出失败').tl);
+  } finally {
+    progress.close();
   }
-
-  void startExport(bool includeDownloads) {
-    unawaited(export(includeDownloads));
-  }
-
-  showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-            title: Text("导出用户数据".tl),
-            content: Text("将导出设置, 账号, 历史记录, 下载内容, 本地收藏等数据".tl),
-            actions: [
-              TextButton(
-                  onPressed: () => App.globalBack(), child: Text("取消".tl)),
-              TextButton(
-                  onPressed: () {
-                    App.globalBack();
-                    startExport(false);
-                  },
-                  child: Text("导出不含下载的数据".tl)),
-              TextButton(
-                  onPressed: () {
-                    App.globalBack();
-                    startExport(true);
-                  },
-                  child: Text("导出所有数据".tl))
-            ],
-          ));
 }
 
-void importDataSetting(BuildContext context) {
-  showDialog(
+Future<Set<BackupCategory>?> selectBackupCategories(
+    BuildContext context, Set<BackupCategory> available, String title) {
+  final selected = available
+      .where((category) =>
+          !category.sensitive && category != BackupCategory.downloads)
+      .toSet();
+  return showDialog<Set<BackupCategory>>(
       context: context,
-      builder: (context) => AlertDialog(
-            title: Text("导入用户数据".tl),
-            content: Text("${"将导入设置, 账号, 历史记录, 下载内容, 本地收藏等数据, 现在的所有数据将会被覆盖".tl}"
-                "\n${"如果导入的数据中包含下载数据, 则当前的下载数据也将被覆盖".tl}"),
-            actions: [
-              TextButton(
-                  onPressed: () => App.globalBack(), child: Text("取消".tl)),
-              TextButton(
-                  onPressed: () {
-                    App.globalBack();
-                    var dialog = showLoadingDialog(context, allowCancel: false);
-                    importDataResult(null).then((result) {
-                      dialog.close();
-                      if (result == DataImportResult.imported) {
-                        showToast(message: "成功导入".tl);
-                      } else if (result == DataImportResult.skipped) {
-                        showToast(message: "无需导入".tl);
-                      } else if (result == DataImportResult.failed) {
-                        showToast(message: "导入失败".tl);
-                      }
-                    });
-                  },
-                  child: Text("继续".tl))
-            ],
-          ));
+      builder: (_) => StatefulBuilder(
+          builder: (context, update) => AlertDialog(
+                title: Text(title.tl),
+                content: SingleChildScrollView(
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  for (final category
+                      in BackupCategory.values.where(available.contains))
+                    CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(category.title.tl),
+                        value: selected.contains(category),
+                        onChanged: (value) => update(() {
+                              if (value == true) {
+                                selected.add(category);
+                              } else {
+                                selected.remove(category);
+                              }
+                            })),
+                ])),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: Text('取消'.tl)),
+                  FilledButton(
+                      onPressed: selected.isEmpty
+                          ? null
+                          : () => Navigator.pop(context, selected),
+                      child: Text('继续'.tl)),
+                ],
+              )));
+}
+
+Future<void> importDataSetting(BuildContext context) async {
+  final progress =
+      showLoadingDialog(context, allowCancel: false, barrierDismissible: false);
+  try {
+    final result =
+        await importDataResult(null, chooseCategories: (available) async {
+      if (!context.mounted) return null;
+      return selectBackupCategories(context, available, '选择要恢复的数据');
+    });
+    if (!context.mounted) return;
+    if (result == DataImportResult.imported) showToast(message: '成功导入'.tl);
+    if (result == DataImportResult.failed) showToast(message: '导入失败'.tl);
+  } finally {
+    progress.close();
+  }
 }
 
 Future<void> syncDataSettings(BuildContext context) async {
