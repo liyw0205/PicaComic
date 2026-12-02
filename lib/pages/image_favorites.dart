@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:photo_view/photo_view.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -18,6 +19,9 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
 
 import 'reader/comic_reading_page.dart';
+import 'comic_page.dart';
+
+part 'image_favorites_groups.dart';
 
 class ImageFavoritesPage extends StatefulWidget {
   const ImageFavoritesPage({super.key, this.tileBuilder});
@@ -37,6 +41,8 @@ class _ImageFavoritesPageState extends StateWithController<ImageFavoritesPage> {
   final _scrollController = ScrollController();
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
+  final _groupsKey = GlobalKey<_ImageFavoriteGroupsViewState>();
+  final _selectedImages = <String, ImageFavorite>{};
   Timer? _searchDebounce;
 
   int? _nextCursor;
@@ -46,6 +52,10 @@ class _ImageFavoritesPageState extends StateWithController<ImageFavoritesPage> {
   bool _hasMore = true;
   bool _loading = false;
   bool _searchMode = false;
+  bool _grouped = false;
+  bool _groupsOpened = false;
+  bool _selecting = false;
+  bool _confirming = false;
 
   @override
   Object? get tag => "image_favorites_page";
@@ -103,6 +113,7 @@ class _ImageFavoritesPageState extends StateWithController<ImageFavoritesPage> {
   void refresh() {
     if (!mounted) return;
     _reconcileExternalChanges();
+    _groupsKey.currentState?.refresh();
     super.refresh();
   }
 
@@ -156,11 +167,13 @@ class _ImageFavoritesPageState extends StateWithController<ImageFavoritesPage> {
     }
     final existing = ImageFavoriteManager.existingKeys(_images);
     _images.removeWhere((image) => !existing.contains(image.key));
+    _selectedImages.removeWhere((key, _) => !existing.contains(key));
     _totalCount = ImageFavoriteManager.count(keyword: _keyword);
   }
 
   void _setKeyword(String value) {
     _keyword = value.trim();
+    _selectedImages.clear();
     _searchDebounce?.cancel();
     _searchDebounce = Timer(const Duration(milliseconds: 180), () {
       if (mounted) _reload();
@@ -170,6 +183,7 @@ class _ImageFavoritesPageState extends StateWithController<ImageFavoritesPage> {
   void _toggleSearch() {
     final enabled = !_searchMode;
     _searchDebounce?.cancel();
+    _selectedImages.clear();
     setState(() {
       _searchMode = enabled;
       if (!enabled) {
@@ -195,10 +209,29 @@ class _ImageFavoritesPageState extends StateWithController<ImageFavoritesPage> {
         onChanged: _setKeyword,
       );
     }
-    return Text("${"图片收藏".tl}($_totalCount)");
+    return Text("${"图片收藏".tl}($_totalCount)",
+        maxLines: 1, overflow: TextOverflow.ellipsis);
   }
 
   List<Widget> _buildActions() => [
+        if (!_grouped) ...[
+          IconButton(
+            tooltip: _selecting ? '取消选择'.tl : '选择图片'.tl,
+            icon: Icon(_selecting ? Icons.close : Icons.checklist),
+            onPressed: () => setState(() {
+              _selecting = !_selecting;
+              _selectedImages.clear();
+            }),
+          ),
+          if (_selecting)
+            IconButton(
+              tooltip: '删除所选图片'.tl,
+              icon: const Icon(Icons.delete_outline),
+              onPressed: _selectedImages.isEmpty
+                  ? null
+                  : () => unawaited(_removeSelected()),
+            ),
+        ],
         Tooltip(
           message: "搜索".tl,
           child: IconButton(
@@ -235,6 +268,78 @@ class _ImageFavoritesPageState extends StateWithController<ImageFavoritesPage> {
   }
 
   Widget buildPage() {
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: SegmentedButton<bool>(
+          segments: [
+            ButtonSegment(
+                value: false,
+                icon: const Icon(Icons.image_outlined),
+                label: Text('单图'.tl)),
+            ButtonSegment(
+                value: true,
+                icon: const Icon(Icons.collections_bookmark_outlined),
+                label: Text('漫画'.tl)),
+          ],
+          selected: {_grouped},
+          onSelectionChanged: (value) => setState(() {
+            _grouped = value.single;
+            _groupsOpened = _groupsOpened || _grouped;
+            _selecting = false;
+            _selectedImages.clear();
+          }),
+        ),
+      ),
+      if (_selecting)
+        Row(children: [
+          const SizedBox(width: 16),
+          Text('${'已选择'.tl} ${_selectedImages.length}'),
+          IconButton(
+            tooltip: '选择已加载的图片'.tl,
+            icon: const Icon(Icons.select_all),
+            onPressed: () => setState(() {
+              for (final image in _images) {
+                _selectedImages[image.key] = image;
+              }
+            }),
+          ),
+        ]),
+      Expanded(
+          child: IndexedStack(index: _grouped ? 1 : 0, children: [
+        _buildImages(),
+        if (_groupsOpened)
+          _ImageFavoriteGroupsView(
+            key: _groupsKey,
+            keyword: _keyword,
+            tileBuilder: widget.tileBuilder,
+          )
+        else
+          const SizedBox.shrink(),
+      ])),
+    ]);
+  }
+
+  Future<void> _removeSelected() async {
+    if (_confirming) return;
+    _confirming = true;
+    final selected = _selectedImages.values.toList(growable: false);
+    try {
+      final removed = await _confirmFavoriteRemoval(context,
+          prepare: () => ImageFavoriteManager.prepareImageRemoval(selected));
+      if (removed && mounted) {
+        setState(() {
+          _selectedImages.clear();
+          _selecting = false;
+        });
+        refresh();
+      }
+    } finally {
+      _confirming = false;
+    }
+  }
+
+  Widget _buildImages() {
     if (_images.isEmpty && !_loading) {
       return Center(
         child: Text(_keyword.isEmpty ? "暂无图片收藏".tl : "没有匹配结果".tl),
@@ -248,26 +353,37 @@ class _ImageFavoritesPageState extends StateWithController<ImageFavoritesPage> {
       itemBuilder: (context, index) {
         final image = _images[index];
         final tileBuilder = widget.tileBuilder;
-        if (tileBuilder != null) return tileBuilder(context, image);
-        return FavoriteImageTile(
-          image,
-          onDeleted: () {
-            setState(() {
-              _images.removeWhere((item) => item.key == image.key);
-              _totalCount = ImageFavoriteManager.count(keyword: _keyword);
-            });
-          },
-        );
+        final tile = tileBuilder != null
+            ? tileBuilder(context, image)
+            : FavoriteImageTile(
+                image,
+                onDeleted: () {
+                  setState(() {
+                    _images.removeWhere((item) => item.key == image.key);
+                    _totalCount = ImageFavoriteManager.count(keyword: _keyword);
+                  });
+                },
+              );
+        return _favoriteSelectionTile(tile,
+            selecting: _selecting,
+            selected: _selectedImages.containsKey(image.key),
+            label: image.title,
+            onToggle: () => setState(() {
+                  if (_selectedImages.remove(image.key) == null) {
+                    _selectedImages[image.key] = image;
+                  }
+                }));
       },
     );
   }
 }
 
 class FavoriteImageTile extends StatelessWidget {
-  const FavoriteImageTile(this.image, {this.onDeleted, super.key});
+  const FavoriteImageTile(this.image, {this.onDeleted, this.onOpen, super.key});
 
   final ImageFavorite image;
   final VoidCallback? onDeleted;
+  final VoidCallback? onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -348,6 +464,10 @@ class FavoriteImageTile extends StatelessWidget {
   }
 
   void onTap() {
+    if (onOpen != null) {
+      onOpen!();
+      return;
+    }
     var type = image.id.split("-")[0];
     _readWithKey(type, image.id.replaceFirst("$type-", ""), image.ep,
         image.page, image.title, image.otherInfo);

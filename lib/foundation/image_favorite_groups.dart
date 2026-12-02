@@ -68,13 +68,64 @@ class ImageFavoriteGroupPage {
   bool get hasMore => nextCursor != null;
 }
 
+/// A database snapshot of explicitly selected images, including whole groups.
+/// New favorites added while a confirmation is open are outside this snapshot.
+class ImageFavoriteRemoval {
+  ImageFavoriteRemoval._(this._db, this._token, this.imageCount);
+
+  final Database _db;
+  final int _token;
+  final int imageCount;
+  Future<int>? _deleting;
+  int? _result;
+  bool _closed = false;
+
+  bool get _current =>
+      HistoryManager().isOpen && identical(_db, ImageFavoriteManager._db);
+
+  Future<int> delete() {
+    if (_closed) {
+      return _result != null
+          ? Future.value(_result!)
+          : Future.error(StateError('Image selection was released'));
+    }
+    return _deleting ??= DataMaintenance.run(() async {
+      if (!_current || _closed) {
+        throw StateError('Image selection is no longer available');
+      }
+      _result ??= _ImageFavoriteGroups.deleteSelection(_db, _token);
+      if (_result! > 0) {
+        DataMaintenance.recordSyncRequest();
+        if (!DataMaintenance.syncSuppressed) await Webdav.uploadData();
+      }
+      _closed = true;
+      ImageFavoriteManager._scheduleUiRefresh(mePage: true, imagePage: true);
+      return _result!;
+    }, operationName: 'image-favorite-removal')
+        .whenComplete(() => _deleting = null);
+  }
+
+  Future<void> release() => DataMaintenance.run(() {
+        if (_current) {
+          _db.execute(
+              'delete from temp.${_ImageFavoriteGroups._selection} '
+              'where selection_id = ?;',
+              [_token]);
+        }
+        _closed = true;
+      });
+}
+
 /// Rebuildable metadata only. The six-column source table stays authoritative.
 class _ImageFavoriteGroups {
   static const _index = 'image_favorites_group_index';
   static const _dirty = 'image_favorites_group_dirty';
   static const _state = 'image_favorites_group_state';
+  static const _births = 'image_favorites_group_births';
   static const _batchSize = 256;
   static const _maxPageSize = 256;
+  static const _selection = 'image_favorites_removal_selection';
+  static int _nextSelection = 0;
 
   static void init(Database db) {
     db.execute('''
@@ -89,6 +140,29 @@ class _ImageFavoriteGroups {
       create table if not exists $_state (
         id integer primary key check (id = 1), sources text not null
       );
+      create table if not exists $_births (
+        image_rowid integer primary key, token blob not null
+      );
+      insert or ignore into $_births
+        select rowid, randomblob(16) from image_favorites;
+      delete from $_births
+        where image_rowid not in (select rowid from image_favorites);
+      create trigger if not exists image_favorites_group_birth_ai
+      after insert on image_favorites begin
+        insert or replace into $_births values (new.rowid, randomblob(16));
+      end;
+      create trigger if not exists image_favorites_group_birth_ad
+      after delete on image_favorites begin
+        delete from $_births where image_rowid = old.rowid;
+      end;
+      create trigger if not exists image_favorites_group_birth_au
+      after update on image_favorites
+      when old.rowid != new.rowid or old.id != new.id
+        or old.ep != new.ep or old.page != new.page
+      begin
+        delete from $_births where image_rowid in (old.rowid, new.rowid);
+        insert into $_births values (new.rowid, randomblob(16));
+      end;
       create trigger if not exists image_favorites_group_ai
       after insert on image_favorites begin
         delete from $_index where image_rowid = new.rowid;
@@ -327,4 +401,90 @@ class _ImageFavoriteGroups {
           visible.isEmpty ? null : visible.first['image_favorite_rowid'],
         );
       });
+
+  static Future<ImageFavoriteRemoval> prepareRemoval({
+    Iterable<String>? groups,
+    Iterable<ImageFavorite>? images,
+  }) =>
+      DataMaintenance.run(() async {
+        final db = ImageFavoriteManager._db;
+        if (groups != null) await _prepare(db);
+        final token = ++_nextSelection;
+        db.execute('''
+          create temp table if not exists $_selection (
+            selection_id integer not null,
+            image_rowid integer not null,
+            id text not null, ep integer not null, page integer not null,
+            birth_token blob not null,
+            primary key (selection_id, image_rowid)
+          );
+          savepoint image_favorites_select;
+        ''');
+        try {
+          if (groups != null) {
+            final insert = db.prepare('''
+              insert or ignore into temp.$_selection
+              select ?, i.rowid, i.id, i.ep, i.page, b.token
+              from $_index m join image_favorites i on i.rowid = m.image_rowid
+              join $_births b on b.image_rowid = i.rowid
+              where m.group_key = ?;
+            ''');
+            try {
+              for (final key in groups.toSet()) {
+                insert.execute([token, key]);
+              }
+            } finally {
+              insert.dispose();
+            }
+          } else if (images != null) {
+            final insert = db.prepare('''
+              insert or ignore into temp.$_selection
+              select ?, i.rowid, i.id, i.ep, i.page, b.token
+              from image_favorites i join $_births b on b.image_rowid = i.rowid
+              where i.id = ? and i.ep = ? and i.page = ?;
+            ''');
+            try {
+              for (final image in images) {
+                insert.execute([token, image.id, image.ep, image.page]);
+              }
+            } finally {
+              insert.dispose();
+            }
+          }
+          final count = db.select(
+              'select count(*) from temp.$_selection '
+              'where selection_id = ?;',
+              [token]).single[0] as int;
+          db.execute('release image_favorites_select;');
+          return ImageFavoriteRemoval._(db, token, count);
+        } catch (_) {
+          db.execute('rollback to image_favorites_select;');
+          db.execute('release image_favorites_select;');
+          rethrow;
+        }
+      }, operationName: 'image-favorite-selection');
+
+  static int deleteSelection(Database db, int token) {
+    db.execute('savepoint image_favorites_remove;');
+    try {
+      db.execute('''
+        delete from image_favorites where rowid in (
+          select i.rowid from image_favorites i join temp.$_selection s
+            on i.rowid = s.image_rowid and i.id = s.id
+              and i.ep = s.ep and i.page = s.page
+          join $_births b on b.image_rowid = i.rowid and b.token = s.birth_token
+          where s.selection_id = ?
+        );
+      ''', [token]);
+      final removed = db.select('select changes();').single[0] as int;
+      db.execute(
+          'delete from temp.$_selection where selection_id = ?;', [token]);
+      db.execute('release image_favorites_remove;');
+      return removed;
+    } catch (_) {
+      db.execute('rollback to image_favorites_remove;');
+      db.execute('release image_favorites_remove;');
+      rethrow;
+    }
+  }
 }

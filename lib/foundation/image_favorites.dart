@@ -63,6 +63,8 @@ class ImageFavoritePage {
 
 class ImageFavoriteManager {
   static Database get _db => HistoryManager()._db;
+  static final _changes = ValueNotifier<int>(0);
+  static Listenable get changes => _changes;
   static bool _uiRefreshQueued = false;
   static bool _refreshMePagePending = false;
   static bool _refreshImagePagePending = false;
@@ -88,6 +90,7 @@ class ImageFavoriteManager {
         StateController.findOrNull(tag: "me_page")?.update();
       }
       if (refreshImagePage) {
+        _changes.value++;
         StateController.findOrNull(tag: "image_favorites_page")?.refresh();
       }
     });
@@ -123,6 +126,14 @@ class ImageFavoriteManager {
           {int limit = 60, int? afterRowId}) =>
       _ImageFavoriteGroups.getImages(groupKey,
           limit: limit, afterRowId: afterRowId);
+
+  static Future<ImageFavoriteRemoval> prepareGroupRemoval(
+          Iterable<String> groupKeys) =>
+      _ImageFavoriteGroups.prepareRemoval(groups: groupKeys);
+
+  static Future<ImageFavoriteRemoval> prepareImageRemoval(
+          Iterable<ImageFavorite> images) =>
+      _ImageFavoriteGroups.prepareRemoval(images: images);
 
   /// Add a trigram search index without making it part of the sync format.
   ///
