@@ -8,6 +8,9 @@ import '../foundation/follow_updates/snapshot.dart';
 import '../foundation/local_favorites.dart';
 import '../tools/time.dart';
 import 'comic_page.dart';
+import 'reader/comic_reading_page.dart';
+import 'reader/follow_update_reader.dart';
+import '../network/network_logging.dart';
 
 enum _Filter { all, reminders, errors }
 
@@ -67,11 +70,18 @@ class _FollowUpdatesTileState extends State<FollowUpdatesTile> {
 
 class FollowUpdatesPage extends StatefulWidget {
   const FollowUpdatesPage(
-      {super.key, this.store, this.checker, this.openDetail});
+      {super.key,
+      this.store,
+      this.checker,
+      this.openDetail,
+      this.reader,
+      this.openReader});
 
   final LocalFavoritesManager? store;
   final FollowUpdateChecker? checker;
   final void Function(WorkKey, FavoriteItem)? openDetail;
+  final FollowUpdateReader? reader;
+  final Future<void> Function(FollowUpdateReadSession)? openReader;
 
   @override
   State<FollowUpdatesPage> createState() => _FollowUpdatesPageState();
@@ -87,6 +97,7 @@ class _FollowUpdatesPageState extends State<FollowUpdatesPage> {
   _Filter filter = _Filter.all;
   bool saving = false;
   bool starting = false;
+  bool opening = false;
 
   @override
   void initState() {
@@ -208,7 +219,87 @@ class _FollowUpdatesPageState extends State<FollowUpdatesPage> {
         hours: hours);
   }
 
+  Future<void> _readUpdates(
+      WorkKey key, FollowUpdateRecord record, FollowUpdateScope scope) async {
+    if (opening || saving || checker.pausedForRestore) return;
+    final route = ModalRoute.of(context);
+    bool current() =>
+        mounted && !checker.pausedForRestore && route?.isCurrent != false;
+    final token = record.notificationToken!;
+    final chapters = record.baseline!.chapters!
+        .where((chapter) => record.pendingChapterIds.contains(chapter.id))
+        .toList();
+    final chapterId = await showDialog<String>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+                title: const Text('新增章节'),
+                content: SizedBox(
+                    width: double.maxFinite,
+                    child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                            maxHeight: MediaQuery.sizeOf(dialog).height * 0.6),
+                        child: ListView.builder(
+                            shrinkWrap: true,
+                            itemCount: chapters.length,
+                            itemBuilder: (_, index) {
+                              final chapter = chapters[index];
+                              return ListTile(
+                                  key: ValueKey(('follow-chapter', chapter.id)),
+                                  title: Text(
+                                      chapter.title.isEmpty
+                                          ? chapter.id
+                                          : chapter.title,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis),
+                                  trailing: const Icon(Icons.chevron_right),
+                                  onTap: () =>
+                                      Navigator.pop(dialog, chapter.id));
+                            }))),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(dialog),
+                      child: const Text('取消'))
+                ]));
+    if (chapterId == null || !current()) return;
+    setState(() => opening = true);
+    try {
+      final result = await (widget.reader ?? FollowUpdateReader()).prepare(
+          store: store,
+          scope: scope,
+          key: key,
+          token: token,
+          chapterId: chapterId,
+          isCurrent: current);
+      if (!current()) return;
+      if (result.error) {
+        _message(result.errorMessageWithoutNull);
+        return;
+      }
+      final session = result.data;
+      bool ready() =>
+          current() && session.data.followUpdateIntent!.isPending(chapterId);
+      if (!await session.prepareHistory(isCurrent: ready) ||
+          !mounted ||
+          !ready()) {
+        return;
+      }
+      if (widget.openReader != null) {
+        await widget.openReader!(session);
+      } else {
+        await App.to(
+            context, () => ComicReadingPage(session.data, 1, session.episode));
+      }
+    } catch (error) {
+      if (current()) {
+        _message('无法进入新增章节，原提醒已保留：${safeNetworkError(error)}');
+      }
+    } finally {
+      if (mounted) setState(() => opening = false);
+    }
+  }
+
   void _open(WorkKey key, FavoriteItem item) {
+    if (opening) return;
     if (widget.openDetail != null) {
       widget.openDetail!(key, item);
     } else {
@@ -230,7 +321,7 @@ class _FollowUpdatesPageState extends State<FollowUpdatesPage> {
         _Filter.errors => errors.containsKey(key),
       };
     }).toList();
-    final blocked = saving || checker.pausedForRestore;
+    final blocked = saving || opening || checker.pausedForRestore;
     final checking = starting || checker.running;
     final selected = preferences.folder;
     final selectedFolder = folders.contains(selected) ? selected : null;
@@ -256,6 +347,8 @@ class _FollowUpdatesPageState extends State<FollowUpdatesPage> {
           ]),
       body: SafeArea(
         child: CustomScrollView(slivers: [
+          if (opening)
+            const SliverToBoxAdapter(child: LinearProgressIndicator()),
           SliverToBoxAdapter(
               child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -403,6 +496,9 @@ class _FollowUpdatesPageState extends State<FollowUpdatesPage> {
                       trailing: PopupMenuButton<String>(
                           tooltip: '作品操作',
                           onSelected: (value) {
+                            if (value == 'read') {
+                              _readUpdates(key, record!, scope);
+                            }
                             if (value == 'confirm') {
                               _confirm(key, record!, scope);
                             }
@@ -412,6 +508,11 @@ class _FollowUpdatesPageState extends State<FollowUpdatesPage> {
                             }
                           },
                           itemBuilder: (_) => [
+                                if (pending.isNotEmpty)
+                                  PopupMenuItem(
+                                      value: 'read',
+                                      enabled: !blocked,
+                                      child: const Text('阅读新增章节')),
                                 if (record?.hasReminder == true)
                                   PopupMenuItem(
                                       value: 'confirm',

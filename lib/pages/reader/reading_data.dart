@@ -17,7 +17,11 @@ abstract class ReadingData {
 
   Map<String, String>? get eps;
 
-  bool get downloaded => DownloadManager().isExists(downloadId);
+  bool useDownloadedChapters = true;
+  FollowUpdateReadingIntent? followUpdateIntent;
+
+  bool get downloaded =>
+      useDownloadedChapters && DownloadManager().isExists(downloadId);
 
   List<int> downloadedEps = [];
 
@@ -85,7 +89,15 @@ class PicacgReadingData extends ReadingData {
   final String id;
 
   PicacgReadingData(this.title, this.id, List<String> epsList)
-      : eps = {for (var e in epsList) e: e};
+      : eps = {for (var e in epsList) e: e},
+        stableChapterIds = false;
+
+  PicacgReadingData.fromChapters(
+      this.title, this.id, Map<String, String> chapters)
+      : eps = Map.unmodifiable(chapters),
+        stableChapterIds = true;
+
+  final bool stableChapterIds;
 
   @override
   final Map<String, String> eps;
@@ -104,6 +116,13 @@ class PicacgReadingData extends ReadingData {
 
   @override
   Future<Res<List<String>>> loadEpNetwork(int ep) {
+    if (stableChapterIds) {
+      final chapter = eps.keys.elementAtOrNull(ep - 1);
+      if (chapter == null) {
+        return Future.value(const Res.error('章节不存在，请重新检查'));
+      }
+      return PicacgNetwork().getComicContentForChapter(id, chapter, ep);
+    }
     return PicacgNetwork().getComicContent(id, ep);
   }
 

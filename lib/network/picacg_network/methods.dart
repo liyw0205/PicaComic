@@ -461,17 +461,47 @@ class PicacgNetwork {
   }
 
   /// 获取漫画章节的图片链接
-  Future<Res<List<String>>> getComicContent(String id, int order) async {
+  Future<Res<List<String>>> getComicContent(String id, int order,
+      {String? expectedChapterId}) async {
     var imageUrls = <String>[];
     int i = 0;
     bool flag = true;
+    int? expectedPages;
+    int? expectedTotal;
     while (flag) {
       i++;
+      if (expectedChapterId != null && i > 10000) {
+        return const Res.error('章节分页超出限制，原提醒已保留');
+      }
       var res = await get("$apiUrl/comics/$id/order/$order/pages?page=$i",
           expiredTime: CacheExpiredTime.no);
       if (res.error) {
         return Res(null, errorMessage: res.errorMessage);
-      } else if (res.data["data"]["pages"]["pages"] == i) {
+      }
+      final episode = res.data['data']['ep'];
+      if (expectedChapterId != null &&
+          episode != null &&
+          (episode is! Map || episode['_id'] != expectedChapterId)) {
+        return const Res.error('章节身份已变化，请返回追更页重新检查');
+      }
+      if (expectedChapterId != null) {
+        final pages = res.data['data']['pages'];
+        final count = pages['pages'];
+        final total = pages['total'];
+        if (count is! int ||
+            count < i ||
+            count > 10000 ||
+            (expectedPages != null && count != expectedPages) ||
+            (pages['page'] != null && pages['page'] != i) ||
+            (total != null && (total is! int || total < 0)) ||
+            (expectedTotal != null && total != expectedTotal) ||
+            pages['docs'] is! List) {
+          return const Res.error('章节分页不完整，原提醒已保留');
+        }
+        expectedPages = count;
+        expectedTotal = total as int?;
+      }
+      if (res.data["data"]["pages"]["pages"] == i) {
         flag = false;
       }
       for (int j = 0; j < res.data["data"]["pages"]["docs"].length; j++) {
@@ -481,7 +511,37 @@ class PicacgNetwork {
             res.data["data"]["pages"]["docs"][j]["media"]["path"]);
       }
     }
+    if (expectedTotal != null && imageUrls.length != expectedTotal) {
+      return const Res.error('章节页数不完整，原提醒已保留');
+    }
     return Res(imageUrls);
+  }
+
+  Future<Res<List<String>>> getComicContentForChapter(
+      String id, String chapterId, int expectedOrder) async {
+    try {
+      bool matches(List<PicaEpisode> episodes) =>
+          expectedOrder > 0 &&
+          expectedOrder <= episodes.length &&
+          episodes[expectedOrder - 1].id == chapterId &&
+          episodes[expectedOrder - 1].order == expectedOrder;
+      final before = await getEpisodes(id);
+      if (before.error) return Res.fromErrorRes(before);
+      if (!matches(before.data)) {
+        return const Res.error('章节顺序已变化，请返回追更页重新检查');
+      }
+      final result = await getComicContent(id, expectedOrder,
+          expectedChapterId: chapterId);
+      if (result.error) return result;
+      final after = await getEpisodes(id);
+      if (after.error) return Res.fromErrorRes(after);
+      if (!matches(after.data)) {
+        return const Res.error('读取期间章节已变化，请返回追更页重新检查');
+      }
+      return result;
+    } catch (error) {
+      return Res.error('无法核对章节身份：${safeNetworkError(error)}');
+    }
   }
 
   Future<Res<bool>> loadMoreCommends(Comments c,

@@ -42,6 +42,9 @@ extension TranslationReadingData on ReadingData {
       'id': id,
       'title': title,
       'eps': eps,
+      if (!useDownloadedChapters) 'useDownloadedChapters': false,
+      if (book is PicacgReadingData && book.stableChapterIds)
+        'stableChapterIds': true,
       if (book is CustomReadingData) 'customDownloadId': downloadId,
       if (book is HitomiReadingData) ...{
         'files': book.images.map((e) => e.toMap()).toList(),
@@ -89,10 +92,13 @@ class ReaderTranslationTasks {
     if (saved.containsKey('customDownloadId')) {
       return CustomReadingData(id, title, ComicSource.find(source), eps,
           sourceKeyOverride: source,
-          downloadIdOverride: saved['customDownloadId']);
+          downloadIdOverride: saved['customDownloadId'])
+        ..useDownloadedChapters = saved['useDownloadedChapters'] != false;
     }
-    return switch (source) {
-      'picacg' => PicacgReadingData(title, id, eps!.keys.toList()),
+    final book = switch (source) {
+      'picacg' => saved['stableChapterIds'] == true
+          ? PicacgReadingData.fromChapters(title, id, eps!)
+          : PicacgReadingData(title, id, eps!.keys.toList()),
       'jm' => JmReadingData(title, id, eps!.keys.toList(), eps.values.toList()),
       'ehentai' => EhReadingData(Gallery.fromJson(saved['gallery'])..auth = {}),
       'nhentai' => NhentaiReadingData(title, id),
@@ -104,6 +110,8 @@ class ReaderTranslationTasks {
           saved['link']),
       _ => throw StateError('Unknown source'),
     };
+    book.useDownloadedChapters = saved['useDownloadedChapters'] != false;
+    return book;
   }
 
   static Future<ProcessTranslationPage> _prepare(ChapterTask task) async {

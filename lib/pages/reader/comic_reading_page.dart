@@ -62,6 +62,9 @@ import '../../foundation/page_translation/chapter_tasks.dart';
 import '../../foundation/page_translation/translation_preparation.dart';
 import '../../foundation/reader_settings.dart' as reader_settings;
 import '../../foundation/reader_settings_data.dart';
+import '../../foundation/follow_updates/reading_intent.dart';
+import '../../network/network_logging.dart';
+import '../../foundation/log.dart';
 import 'dart:convert' show jsonEncode;
 
 part 'eps_view.dart';
@@ -487,6 +490,33 @@ class ComicReadingPage extends StatelessWidget {
       }
       logic.isLoading = false;
       logic.update();
+      final intent = readingData.followUpdateIntent;
+      final chapterId = readingData.eps?.keys.elementAtOrNull(chapter - 1);
+      final source = readingData.favoriteType.markSource;
+      if (!res.error &&
+          logic.urls.isNotEmpty &&
+          intent != null &&
+          source != null &&
+          workKey(source, readingData.favoriteId) == intent.key &&
+          chapterId != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          bool current() =>
+              !logic.isDisposed &&
+              loadGeneration == logic.loadGeneration &&
+              logic.order == chapter &&
+              logic.urls.isNotEmpty;
+          if (current()) {
+            unawaited(intent
+                .confirm(chapterId, isCurrent: current)
+                .catchError((Object error, StackTrace stack) {
+              LogManager.addLog(LogLevel.warning, 'FollowUpdates',
+                  'Reading confirmation failed: ${safeNetworkError(error)}\n$stack');
+              if (current()) showToast(message: '更新提醒确认失败，原提醒已保留');
+              return false;
+            }));
+          }
+        });
+      }
       if (!res.error &&
           logic.urls.isNotEmpty &&
           ReaderTranslationTasks.available) {

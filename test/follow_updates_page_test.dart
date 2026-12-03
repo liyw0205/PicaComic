@@ -8,9 +8,12 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/follow_updates/checker.dart';
 import 'package:pica_comic/foundation/follow_updates/snapshot.dart';
+import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/follow_updates_page.dart';
+import 'package:pica_comic/pages/reader/comic_reading_page.dart';
+import 'package:pica_comic/pages/reader/follow_update_reader.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -27,6 +30,23 @@ class _Store extends LocalFavoritesManager {
 
   @override
   Future<void> saveData() async {}
+}
+
+class _History extends HistoryManager {
+  _History() : super.create();
+  @override
+  Future<void> saveData() async {}
+}
+
+class _ReadingData extends PicacgReadingData {
+  _ReadingData(ReadingData original, this.result)
+      : super.fromChapters(original.title, original.id, original.eps!) {
+    followUpdateIntent = original.followUpdateIntent;
+    useDownloadedChapters = false;
+  }
+  final Future<Res<List<String>>> result;
+  @override
+  Future<Res<List<String>>> loadEp(int ep) => result;
 }
 
 const _pica = (source: 'picacg', id: '42');
@@ -86,6 +106,7 @@ void main() {
   late Directory temp;
   late String path;
   late _Store store;
+  late _History history;
   late FollowUpdateChecker checker;
   late Future<Res<FollowUpdateSnapshot>> Function(WorkKey) load;
   late List<WorkKey> requests;
@@ -104,6 +125,10 @@ void main() {
     store = _Store();
     LocalFavoritesManager.cache = store;
     await store.init(databasePath: path, importLegacy: false);
+    history = _History();
+    HistoryManager.cache = history;
+    await history.init(
+        databasePath: '${temp.path}/history', importLegacy: false);
     requests = [];
     load = (key) async => Res(_snapshot(key));
     checker = FollowUpdateChecker(
@@ -116,6 +141,16 @@ void main() {
   tearDown(() async {
     checker.dispose();
     await DataMaintenance.waitForIdle();
+    final logic = StateController.findOrNull<ComicReadingPageLogic>();
+    if (logic != null) {
+      logic.releaseImageTasks();
+      logic.pageController.dispose();
+      logic.scrollController.dispose();
+      logic.focusNode.dispose();
+      StateController.remove<ComicReadingPageLogic>();
+    }
+    history.close();
+    HistoryManager.cache = null;
     store.close();
     LocalFavoritesManager.cache = null;
     await temp.delete(recursive: true);
@@ -140,6 +175,8 @@ void main() {
 
   Future<void> showPage(WidgetTester tester,
       {void Function(WorkKey, FavoriteItem)? detail,
+      FollowUpdateReader? reader,
+      Future<void> Function(FollowUpdateReadSession)? openReader,
       double textScale = 1}) async {
     await tester.pumpWidget(MaterialApp(
         theme: ThemeData(splashFactory: NoSplash.splashFactory),
@@ -148,7 +185,11 @@ void main() {
                 .copyWith(textScaler: TextScaler.linear(textScale)),
             child: child!),
         home: FollowUpdatesPage(
-            store: store, checker: checker, openDetail: detail)));
+            store: store,
+            checker: checker,
+            openDetail: detail,
+            reader: reader,
+            openReader: openReader)));
     await tester.pump();
   }
 
@@ -159,6 +200,113 @@ void main() {
     } finally {
       db.dispose();
     }
+  }
+
+  Future<void> chooseChapter(WidgetTester tester) async {
+    await _tap(tester, find.byTooltip('作品操作'));
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('阅读新增章节'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('canceling chapter selection does not load or create history',
+      (tester) async {
+    await tester.runAsync(() => prepare(chapters: 3));
+    var reads = 0;
+    await showPage(tester,
+        reader: FollowUpdateReader(load: (key) async {
+          reads++;
+          return Res(_snapshot(key, 3));
+        }),
+        openReader: (_) async => fail('must not open'));
+    await chooseChapter(tester);
+    expect(
+        find.byKey(const ValueKey(('follow-chapter', 'ep-1'))), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey(('follow-chapter', 'ep-2'))), findsOneWidget);
+    await _tap(tester, find.text('取消'));
+    await _flush(tester);
+    expect(reads, 0);
+    expect(history.getAll(), isEmpty);
+    expect(
+        store.followUpdateRecord(_pica)!.pendingChapterIds, ['ep-1', 'ep-2']);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('chapter selection reaches reader and confirms only loaded ID',
+      (tester) async {
+    await tester.runAsync(() => prepare(chapters: 3));
+    final content = Completer<Res<List<String>>>();
+    FollowUpdateReadSession? opened;
+    ComicReadingPage? page;
+    Future<void>? loading;
+    await showPage(tester,
+        reader: FollowUpdateReader(
+            load: (key) async => Res(FollowUpdateSnapshot(
+                sourceKey: key.source,
+                comicId: key.id,
+                title: 'Book',
+                cover: '',
+                chapters: ['ep-2', 'ep-0', 'ep-1']
+                    .indexed
+                    .map((e) => FollowUpdateChapter(
+                        id: e.$2, title: '同名章节', readerEpisode: e.$1 + 1))
+                    .toList()))), openReader: (session) async {
+      opened = session;
+      page = ComicReadingPage(
+          _ReadingData(session.data, content.future), 1, session.episode);
+      loading = page!.loadInfo(StateController.find<ComicReadingPageLogic>());
+    });
+    await chooseChapter(tester);
+    await _tap(tester, find.byKey(const ValueKey(('follow-chapter', 'ep-2'))));
+    await _flush(tester);
+    expect(opened, isNotNull);
+    expect(opened!.episode, 1);
+    expect(opened!.data.eps!.keys.first, 'ep-2');
+    expect(history.getAll().single.page, 0);
+    expect(
+        store.followUpdateRecord(_pica)!.pendingChapterIds, ['ep-1', 'ep-2']);
+    await tester.runAsync(() async {
+      content.complete(const Res(['page']));
+      await loading;
+    });
+    tester.binding.scheduleFrame();
+    await tester.runAsync(() => tester.pump());
+    await _flush(tester);
+    expect(store.followUpdateRecord(_pica)!.pendingChapterIds, ['ep-1']);
+    expect(store.followUpdateRecord(_pica)!.hasReminder, isTrue);
+    expect(store.readingMark(_pica).isEmpty, isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final outcome in ['missing', 'error', 'covered']) {
+    testWidgets('chapter $outcome does not navigate or clear reminder',
+        (tester) async {
+      await tester.runAsync(() => prepare(chapters: 2));
+      final result = Completer<Res<FollowUpdateSnapshot>>();
+      var opened = false;
+      await showPage(tester,
+          reader: FollowUpdateReader(load: (_) => result.future),
+          openReader: (_) async => opened = true);
+      await chooseChapter(tester);
+      await _tap(
+          tester, find.byKey(const ValueKey(('follow-chapter', 'ep-1'))));
+      await _flush(tester);
+      if (outcome == 'covered') {
+        final context = tester.element(find.byType(FollowUpdatesPage));
+        unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
+            builder: (_) => const Scaffold(body: Text('other')))));
+        await tester.pumpAndSettle();
+      }
+      await tester.runAsync(() async => result.complete(outcome == 'error'
+          ? const Res.error('fixture failure')
+          : Res(_snapshot(_pica, outcome == 'missing' ? 1 : 2))));
+      await _flush(tester);
+      expect(opened, isFalse);
+      expect(history.getAll(), isEmpty);
+      expect(store.followUpdateRecord(_pica)!.hasReminder, isTrue);
+      await tester.pumpWidget(const SizedBox());
+    });
   }
 
   testWidgets('empty folders and new folders refresh without starting requests',
