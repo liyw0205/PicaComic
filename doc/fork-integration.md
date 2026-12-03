@@ -9,7 +9,7 @@
 - **已完成，直接复用：** 翻译基础流程、四类服务、命名配置与提示词、整章任务、翻译库、单书术语、收藏搜索与随机、全局阅读标记、分类备份和应用内更新。详见下方版本记录；已完成项只有出现实际缺陷才重新打开。
 - **重绘已完成：** `v4.3.103` 补齐系统字体、字号比例和色块选项，修改显示参数只重绘已有译文，不重复 OCR 或翻译请求。
 - **当前发行：** `v4.3.112+4415` 按进度隐藏已发布并核验；首页历史样式、单书阅读设置、时间电量、图片增强、六模式保页及原有翻译调度继续沿用。
-- **当前待核验：** 3d 图片收藏分组已推 `v4.3.113+4416` tag，[CI](https://github.com/liyw0205/PicaComic/actions/runs/46993876103)运行中。4a 聚合搜索已实现，8 文件相关组合 130 项通过，本批版本 `4.3.114+4417`；两批分别核验 CI 和发行资产，不提前记为已核验发行。详见[收藏分组](image-favorites-grouping.md)、[聚合搜索](aggregated-search.md)及下方接入方案。
+- **当前待核验：** 3d 图片收藏分组已推 `v4.3.113+4416` tag，[CI](https://github.com/liyw0205/PicaComic/actions/runs/46993876103)运行中。4a 聚合搜索的 `v4.3.114+4417` tag 也已推送，[对应 CI](https://github.com/liyw0205/PicaComic/actions/runs/46999397125)运行中，本地 8 文件相关组合 130 项通过。两批分别核验 CI 和发行资产，不提前记为已核验发行。详见[收藏分组](image-favorites-grouping.md)、[聚合搜索](aggregated-search.md)及下方接入方案。
 - **独立安排：** 来源功能、使用工具和 Android 能力按项交付；视频、镜像切换和实验性外观保留评估条件。
 
 ### 执行路线图
@@ -261,6 +261,20 @@ EH 聚合查询使用可选 `createSession(languageIndex)` 工厂持有独立分
 | 保存及恢复 | 成功检查的基线和提醒原子保存，接入现有维护与分类恢复流程；自动检查保存失败保留旧基线，恢复期间暂停检查并在最终状态确定后刷新 | 旧收藏兼容；未选类别不变、恢复失败回滚、取消与迟到写回有回归；不为追更复制收藏表或另建阅读历史 |
 
 采用依据为固定 CCBKV 的 `lib/foundation/follow_updates.dart` 及 `lib/pages/follow_updates_page.dart`；本项目接入点为 `lib/foundation/local_favorites.dart`、`ComicSource.loadComicInfo`、`ComicInfoData.chapters` 及首页。上游当前主要根据 `findUpdateTime()` 判断更新，并通过周期定时器检查；本项目采用其操作流程，章节变化判定和自动检查生命周期按上表单独实现，不把进程内定时器当作系统后台服务。
+
+#### 开工核对：内建来源及提醒确认
+
+2026-12-03 已核对当前六个内建来源：它们通过各自的详情页面加载数据，没有配置通用 `ComicSource.loadComicInfo`；`ComicInfoData` 也没有上游的 `findUpdateTime()`。因此不能只移植上游检查循环，或只支持自定义源就视为本批完成。下一步先接以下数据适配，再实现检查及界面：
+
+| 来源 | 复用入口与当前证据 | 接入要求 |
+| --- | --- | --- |
+| 哔咔 | `PicacgNetwork.getComicInfo`、`getEps`，`ComicItem.time` 为 `updated_at`，当前 `getEps` 只保留章节标题 | 从实际章节响应保留并验证源提供的稳定章节 ID，同时保留阅读器现有章节顺序；不能用标题或列表下标冒充 ID |
+| JM | `JmNetwork.getComicInfo`，`series` 的值为章节漫画 ID，键为序号；`epNames` 为显示名 | 以 `series` 的值识别章节，序号仅用于定位；同章改名或重排不算新增 |
+| 绅士漫画 | `HtmangaNetwork.getComicInfo`，`HtComicInfo.chapters` 为章节 ID/名称 | 复用真实章节键及阅读器映射；单章和无章节项不伪造章节列表 |
+| EH、Hitomi、NH | 沿用 `getGalleryInfo` / 各自 `getComicInfo`，现有模型主要提供上传时间或标签时间 | 分清上传与更新时间；没有来源明确提供的有效更新依据时显示无法判断，不能把每次检查时间写成更新 |
+| 自定义源 | `ComicSource.loadComicInfo`、`ComicInfoData.chapters` 和标签 | 校验返回作品身份、完整章节列表和时间语义，再生成统一检查结果；不把标签中的任意日期当作更新时间 |
+
+[CCBKV #69](https://github.com/ccbkv/PicaComic/issues/69) 报告旧版“追更手动更新可以，但看过更新的漫画仍提示更新”。本项目尚未接入追更，该报告作为新功能的验收场景，不据此重改现有阅读历史、评论或 WebDAV。追更页提供明确的提醒确认；从提醒进入新增章节阅读时，只确认对应作品及版本的提醒，不以打开详情确认全书，不改手动阅读标记。若检查期间发现更新版本，旧阅读动作或旧确认不能清除较新的提醒；多个收藏夹引用同书时，计数和确认读取同一作品记录。
 
 ### 4c 接入方案：外部图片目录复用现有阅读器
 
