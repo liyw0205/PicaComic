@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
+import 'package:pica_comic/foundation/follow_updates/checker.dart';
 import 'package:pica_comic/foundation/follow_updates/snapshot.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
@@ -103,11 +104,14 @@ void main() {
       final newer = store.followUpdateRecord(key)!.toJson();
       store.followUpdatesVersion.addListener(changed);
       expect(
-          await importDataResult(archive,
-              chooseCategories: (_) async => {BackupCategory.browsing}),
+          await importDataResult(archive, chooseCategories: (_) async {
+            expect(FollowUpdateChecker.instance.pausedForRestore, isTrue);
+            return {BackupCategory.browsing};
+          }),
           DataImportResult.imported);
       expect(store.followUpdateRecord(key)!.toJson(), newer);
       expect(observed, isEmpty);
+      expect(FollowUpdateChecker.instance.pausedForRestore, isFalse);
       expect(
           await importDataResult(archive,
               chooseCategories: (_) async => {BackupCategory.favorites}),
@@ -128,6 +132,7 @@ void main() {
       expect(store.folderNames, isEmpty);
       expect(data.settings, before);
       expect(observed, [null]);
+      expect(FollowUpdateChecker.instance.pausedForRestore, isFalse);
       expect(
           File('${root.path}/data-restore/journal.json').existsSync(), isFalse);
 

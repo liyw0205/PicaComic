@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:pica_comic/foundation/data_maintenance.dart';
+import 'package:pica_comic/foundation/follow_updates/checker.dart';
 import 'package:pica_comic/foundation/reader_settings.dart';
 import 'package:pica_comic/tools/data_backup.dart';
 
@@ -463,6 +464,7 @@ Future<DataImportResult> importDataResult(String? filePath,
   return DataMaintenance.run(() async {
     final resumeReaderSettings = ReaderSettings.instance.deferNotifications();
     final resumeReadingHistory = HistoryManager.deferReadingNotifications();
+    final resumeFollowChecks = FollowUpdateChecker.instance.pauseForRestore();
     final resumeFollowUpdates =
         LocalFavoritesManager().deferFollowUpdateNotifications();
     Directory? work;
@@ -768,6 +770,7 @@ Future<DataImportResult> importDataResult(String? filePath,
       resumeReaderSettings();
       resumeReadingHistory();
       resumeFollowUpdates();
+      resumeFollowChecks();
       if (libraryRestoring) PageTranslation.instance.finishRestore();
       if (work != null && work.existsSync()) {
         try {
