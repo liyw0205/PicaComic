@@ -1,6 +1,6 @@
 # 聚合搜索
 
-状态：4a 已实现并通过本地验收，`v4.3.114+4417` tag 已推送，[对应 CI](https://github.com/liyw0205/PicaComic/actions/runs/46999397125)运行中，待完整 CI 和发行核验。tag 提交为 `dceddfc4ee386ae0dd50d7167bace5d3026b1718`。采用 CCBKV 固定提交 `f656aa86` 的分源及合并展示，复用本项目语言、来源选项、屏蔽和阅读进度过滤。交付顺序见[功能整合方案](fork-integration.md)。
+状态：4a 已发布并核验，`v4.3.114+4417` 的[对应 CI](https://github.com/liyw0205/PicaComic/actions/runs/46999397125)构建发布成功，发行资产核验通过。tag 提交为 `dceddfc4ee386ae0dd50d7167bace5d3026b1718`。采用 CCBKV 固定提交 `f656aa86` 的分源及合并展示，复用本项目语言、来源选项、屏蔽和阅读进度过滤。交付顺序见[功能整合方案](fork-integration.md)。
 
 ## 入口与支持范围
 
@@ -40,4 +40,6 @@ NH 和 EH 为本批查询显式传入语言快照，包含“全部”的 0 值�
 
 已查 CCBKV 的聚合搜索 issue，当前搜索无相关结果。固定上游按裸 ID 去重、同页码等待全部来源及丢失各源错误的处理没有移植；只采用两种展示能力，执行与分页按上述边界接入。本地测试使用确定性来源及协议适配器，不代表已验证所有真实来源服务；设备/ADB 检测不作为发版门槛。
 
-本批中文提交后先推代码，再推匹配 annotated tag，核验同一 tag 的 CI、四种 APK、版本/提交、元数据、SHA-256、更新日志及同架构体积增量。核验完成再记为已发布，随后推进独立的 4b 收藏追更。
+2026-12-03，tag CI 全量 1516 项通过、1 项跳过，native curl 7 项通过，静态基线 0 errors/0 warnings。四种 APK 的大小和 SHA-256 与 `apk-metadata.json`、`SHA256SUMS` 及 GitHub 资产摘要一致，各包签名一致；版本、提交和 tag 间中文更新日志核验通过。
+
+arm64 完整包位于 `build/translation-performance/release-4.3.114/`，28,083,668 字节，较 `v4.3.113` 增加 14,724 字节；SHA-256 为 `7e045eb70cf5a6f44dca7a83d3d9373dbf4e78904931db8bc805215c133427b6`，ZIP CRC 通过。ONNX 运行库摘要仍为 `fd3d7cfc1f22183537d59e96312a112b6ea90b2893ad3c999fe2ea65bae313b2`，没有新增模型或原生库。接续推进独立的 4b 收藏追更，已交付搜索只在出现实际缺陷时重开。
