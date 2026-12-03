@@ -897,6 +897,7 @@ class LocalFavoritesManager {
     if (_deferWrite(() => createFolder(folderName))) return folderName;
     _createFolderTable(name);
     _modifiedAfterLastCache = true;
+    if (!_inTransaction) _notifyFollowUpdates();
     unawaited(saveData());
     return name;
   }
@@ -915,6 +916,7 @@ class LocalFavoritesManager {
         }
       });
       _modifiedAfterLastCache = true;
+      _notifyFollowUpdates();
       updateUI();
       await saveData();
       return folderName;
@@ -998,6 +1000,7 @@ class LocalFavoritesManager {
       [int? order, bool downloadCover = true]) async {
     final inserted = await DataMaintenance.run(() async {
       if (!_insertComic(folder, comic, order: order)) return false;
+      _notifyFollowUpdates();
       updateUI();
       await saveData();
       return true;
@@ -1285,6 +1288,7 @@ class LocalFavoritesManager {
     _modifiedAfterLastCache = true;
     _transaction(
         () => _deleteComicWithTarget(folder, comic.target, comic.type));
+    _notifyFollowUpdates();
     await checkAndDeleteCover(comic);
     await saveData();
   }
@@ -1297,6 +1301,7 @@ class LocalFavoritesManager {
     }
     _modifiedAfterLastCache = true;
     _transaction(() => _deleteComicWithTarget(folder, target, type));
+    _notifyFollowUpdates();
     await saveData();
   }
 

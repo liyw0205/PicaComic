@@ -13,6 +13,7 @@ import 'history_page.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/tools/time.dart';
 import 'image_favorites.dart';
+import 'follow_updates_page.dart';
 
 class MePage extends StatelessWidget {
   const MePage({super.key});
@@ -42,6 +43,8 @@ class MePage extends StatelessWidget {
                 buildHistory(context),
                 const SizedBox(height: 12),
                 buildHistory(context, browsing: true),
+                const SizedBox(height: 12),
+                const FollowUpdatesTile(),
                 if (shouldShowTwoPanel)
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,

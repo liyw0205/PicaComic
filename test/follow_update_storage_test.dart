@@ -218,6 +218,115 @@ void main() {
         record().toJson());
   });
 
+  test(
+      'chapter confirmation retains other unread chapters and rejects old tokens',
+      () async {
+    await check(['one']);
+    await check(['one', 'two', 'three']);
+    final token = record().notificationToken!;
+    final scope = store.followUpdateScope('works');
+    await store.editReadingMarks([_pica], state: ReadingState.reading);
+    expect(await store.confirmFollowUpdateChapter(_jm, token, 'two'), isFalse);
+    expect(await store.confirmFollowUpdateChapter(_pica, token, 'missing'),
+        isFalse);
+    expect(
+        await store.confirmFollowUpdateChapter(_pica, token, 'two',
+            scope: scope),
+        isTrue);
+    expect(record().pendingChapterIds, ['three']);
+    expect(record().hasReminder, isTrue);
+    expect(FollowUpdateRecord.fromJson(record().toJson()).pendingChapterIds,
+        ['three']);
+    final version = store.followUpdatesVersion.value;
+    expect(
+        await store.confirmFollowUpdateChapter(_pica, token, 'two'), isFalse);
+    expect(store.followUpdatesVersion.value, version);
+    await check(['one', 'two', 'three', 'four']);
+    expect(
+        await store.confirmFollowUpdateChapter(_pica, token, 'three'), isFalse);
+    final current = record().notificationToken!;
+    expect(record().pendingChapterIds, ['three', 'four']);
+    expect(await store.confirmFollowUpdateChapter(_pica, current, 'three'),
+        isTrue);
+    expect(record().hasReminder, isTrue);
+    expect(
+        await store.confirmFollowUpdateChapter(_pica, current, 'four'), isTrue);
+    expect(record().hasReminder, isFalse);
+    expect(record().confirmedToken, current);
+    expect(store.readingMark(_pica).state, ReadingState.reading);
+  });
+
+  test(
+      'chapter confirmation checks liveness after waiting and rolls back failures',
+      () async {
+    await check(['one']);
+    await check(['one', 'two', 'three']);
+    final token = record().notificationToken!;
+    final ready = Completer<void>();
+    final release = Completer<void>();
+    final maintenance = DataMaintenance.run(() async {
+      ready.complete();
+      await release.future;
+    });
+    await ready.future;
+    var current = true;
+    final confirmation = store.confirmFollowUpdateChapter(_pica, token, 'two',
+        isCurrent: () => current);
+    current = false;
+    release.complete();
+    await maintenance;
+    expect(await confirmation, isFalse);
+    final before = record().toJson();
+    final version = store.followUpdatesVersion.value;
+    sql("CREATE TRIGGER fail_chapter BEFORE UPDATE ON follow_updates BEGIN "
+        "SELECT RAISE(ABORT, 'fixture'); END;");
+    await expectLater(store.confirmFollowUpdateChapter(_pica, token, 'two'),
+        throwsA(isA<SqliteException>()));
+    expect(record().toJson(), before);
+    expect(store.followUpdatesVersion.value, version);
+    sql('DROP TRIGGER fail_chapter');
+    final oldScope = store.followUpdateScope('works');
+    await store.deleteComicWithTarget('works', '42', FavoriteType.picacg);
+    await store.addComic('works', _favorite(), null, false);
+    expect(await store.confirmFollowUpdate(_pica, token, scope: oldScope),
+        isFalse);
+    expect(
+        await store.confirmFollowUpdateChapter(_pica, token, 'two',
+            scope: oldScope),
+        isFalse);
+    expect(record().toJson(), before);
+  });
+
+  test(
+      'folder reads batch beyond 128 keys and exclude other folders and sources',
+      () async {
+    store.createFolder('other');
+    for (var i = 0; i < 130; i++) {
+      final item = _favorite()..target = 'batch-$i';
+      await store.addComic('works', item, null, false);
+    }
+    await store.addComic('other', _favorite(FavoriteType.jm), null, false);
+    await check(['one'], key: _jm, folder: 'other');
+    await check(['one', 'two'], key: _jm, folder: 'other');
+    await check(['one']);
+    await check(['one', 'two']);
+    const last = (source: 'picacg', id: 'batch-129');
+    await store.applyFollowUpdateCheck(store.followUpdateScope('works'), last,
+        snapshot: _snapshot(['a'], key: last));
+    await store.applyFollowUpdateCheck(store.followUpdateScope('works'), last,
+        snapshot: _snapshot(['a', 'b'], key: last));
+    final folder = store.followUpdateFolder('works');
+    expect(folder.scope.works.length, 131);
+    expect(folder.records.keys.toSet(), {_pica, last});
+    expect(folder.reminders, 2);
+    expect(store.followUpdateFolder('other').records.keys, [_jm]);
+    expect(store.followUpdateFolder('other').reminders, 1);
+    expect(() => folder.records.clear(), throwsUnsupportedError);
+    await store.deleteComicWithTarget('works', '42', FavoriteType.picacg);
+    expect(store.followUpdateFolder('works').reminders, 1);
+    expect(store.followUpdateRecord(_pica)!.hasReminder, isTrue);
+  });
+
   test('removed and readded favorites reject an earlier scope', () async {
     final scope = store.followUpdateScope('works');
     await store.deleteComicWithTarget('works', '42', FavoriteType.picacg);

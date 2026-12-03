@@ -124,6 +124,7 @@ class FollowUpdateChecker extends ChangeNotifier {
   void Function() pauseForRestore() {
     _restoreDepth++;
     cancel();
+    _notify();
     var resumed = false;
     return () {
       if (resumed) return;

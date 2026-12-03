@@ -116,6 +116,16 @@ class FollowUpdateRecord {
   }
 }
 
+class FollowUpdateFolder {
+  FollowUpdateFolder(this.scope, Map<WorkKey, FollowUpdateRecord> records)
+      : records = Map.unmodifiable(records);
+
+  final FollowUpdateScope scope;
+  final Map<WorkKey, FollowUpdateRecord> records;
+
+  int get reminders => records.values.where((r) => r.hasReminder).length;
+}
+
 extension FavoriteFollowUpdates on LocalFavoritesManager {
   void Function() deferFollowUpdateNotifications() {
     _followNotificationDepth++;
@@ -169,6 +179,36 @@ extension FavoriteFollowUpdates on LocalFavoritesManager {
       throw const FormatException('Follow-update record identity mismatch');
     }
     return result;
+  }
+
+  FollowUpdateFolder followUpdateFolder(String folder) {
+    final scope = followUpdateScope(folder);
+    final keys = scope.works.keys.toList();
+    final records = <WorkKey, FollowUpdateRecord>{};
+    for (var start = 0; start < keys.length; start += 128) {
+      final batch = keys.skip(start).take(128).toList();
+      final rows = _db.select('''
+        WITH selected(source, target) AS (
+          VALUES ${List.filled(batch.length, '(?, ?)').join(',')}
+        )
+        SELECT saved.source, saved.target, saved.record
+        FROM marks.follow_updates AS saved
+        JOIN selected USING (source, target)
+      ''', [
+        for (final key in batch) ...[key.source, key.id]
+      ]);
+      for (final row in rows) {
+        final key =
+            (source: row['source'] as String, id: row['target'] as String);
+        final record = FollowUpdateRecord.fromJson(
+            jsonDecode(row['record'] as String) as Map<String, dynamic>);
+        if (record.key != key) {
+          throw const FormatException('Follow-update record identity mismatch');
+        }
+        records[key] = record;
+      }
+    }
+    return FollowUpdateFolder(scope, records);
   }
 
   Future<bool> applyFollowUpdateCheck(FollowUpdateScope scope, WorkKey key,
@@ -230,14 +270,40 @@ extension FavoriteFollowUpdates on LocalFavoritesManager {
     }, operationName: 'follow-update-check');
   }
 
-  Future<bool> confirmFollowUpdate(WorkKey key, String expectedToken) =>
+  Future<bool> confirmFollowUpdate(WorkKey key, String expectedToken,
+          {FollowUpdateScope? scope}) =>
+      _confirmFollowUpdate(key, expectedToken, scope: scope);
+
+  Future<bool> confirmFollowUpdateChapter(
+          WorkKey key, String expectedToken, String chapterId,
+          {FollowUpdateScope? scope, bool Function()? isCurrent}) =>
+      _confirmFollowUpdate(key, expectedToken,
+          chapterId: chapterId, scope: scope, isCurrent: isCurrent);
+
+  Future<bool> _confirmFollowUpdate(WorkKey key, String expectedToken,
+          {String? chapterId,
+          FollowUpdateScope? scope,
+          bool Function()? isCurrent}) =>
       DataMaintenance.run(() {
+        if (isCurrent?.call() == false ||
+            (scope != null &&
+                (!isFollowUpdateScopeCurrent(scope) ||
+                    !scope.works.containsKey(key)))) {
+          return false;
+        }
         final previous = followUpdateRecord(key);
         if (previous == null ||
             !previous.hasReminder ||
-            previous.notificationToken != expectedToken) {
+            previous.notificationToken != expectedToken ||
+            (chapterId != null &&
+                !previous.pendingChapterIds.contains(chapterId))) {
           return false;
         }
+        final pending = chapterId == null
+            ? const <String>[]
+            : previous.pendingChapterIds
+                .where((id) => id != chapterId)
+                .toList();
         final confirmed = FollowUpdateRecord._(
           key: key,
           baseline: previous.baseline,
@@ -246,9 +312,10 @@ extension FavoriteFollowUpdates on LocalFavoritesManager {
           problem: previous.problem,
           unavailable: previous.unavailable,
           notificationToken: previous.notificationToken,
-          confirmedToken: expectedToken,
+          confirmedToken:
+              pending.isEmpty ? expectedToken : previous.confirmedToken,
           change: previous.change,
-          pendingChapterIds: const [],
+          pendingChapterIds: pending,
         );
         _transaction(() => _writeFollowUpdateRecord(confirmed));
         _notifyFollowUpdates();
