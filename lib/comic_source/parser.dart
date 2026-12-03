@@ -443,6 +443,12 @@ class ComicSourceParser {
         var res = await JsEngine().runCode("""
           ComicSource.sources.$_key.comic.loadInfo(${jsonEncode(id)})
         """);
+        final returnedIds = [res['comicId'], res['id']];
+        if (returnedIds
+                .any((value) => value != null && value.toString() != id) ||
+            (res['sourceKey'] != null && res['sourceKey'] != _key)) {
+          throw const FormatException('Comic detail identity mismatch');
+        }
         var tags = <String, List<String>>{};
         (res["tags"] as Map<String, dynamic>?)
             ?.forEach((key, value) => tags[key] = List.from(value ?? const []));
@@ -468,6 +474,8 @@ class ComicSourceParser {
           isFavorite: res["isFavorite"],
           subId: res["subId"],
           pages: ComicInfoData.parsePageCount(res),
+          updatedAt: res['updatedAt'] as String?,
+          chaptersComplete: (res['chaptersComplete'] as bool?) ?? true,
         ));
       } catch (e, s) {
         log("${safeNetworkError(e)}\n$s", "Network", LogLevel.error);

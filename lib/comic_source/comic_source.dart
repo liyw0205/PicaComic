@@ -564,6 +564,11 @@ class ComicInfoData with HistoryMixin {
 
   final int? pages;
 
+  /// Explicit source update timestamp; upload and tag dates are not updates.
+  final String? updatedAt;
+
+  final bool chaptersComplete;
+
   const ComicInfoData(
       this.title,
       this.subTitle,
@@ -579,7 +584,9 @@ class ComicInfoData with HistoryMixin {
       this.comicId,
       {this.isFavorite,
       this.subId,
-      this.pages});
+      this.pages,
+      this.updatedAt,
+      this.chaptersComplete = true});
 
   static int? parsePageCount(Map<String, dynamic> data) {
     for (final value in [data['pages'], data['maxPage']]) {
@@ -607,6 +614,8 @@ class ComicInfoData with HistoryMixin {
       "isFavorite": isFavorite,
       "subId": subId,
       "pages": pages,
+      "updatedAt": updatedAt,
+      "chaptersComplete": chaptersComplete,
     };
   }
 
@@ -630,6 +639,8 @@ class ComicInfoData with HistoryMixin {
             : null,
         sourceKey = json["sourceKey"],
         comicId = json["comicId"],
+        updatedAt = json['updatedAt'] as String?,
+        chaptersComplete = (json['chaptersComplete'] as bool?) ?? true,
         thumbnails = null,
         thumbnailLoader = null,
         thumbnailMaxPage = 0,

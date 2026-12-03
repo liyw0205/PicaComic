@@ -406,29 +406,58 @@ class PicacgNetwork {
 
   ///获取漫画的章节信息
   Future<Res<List<String>>> getEps(String id) async {
-    var eps = <String>[];
-    int i = 0;
-    bool flag = true;
+    final result = await getEpisodes(id);
+    if (result.error) return Res.fromErrorRes(result);
+    return Res(result.data.map((episode) => episode.title).toList());
+  }
+
+  Future<Res<List<PicaEpisode>>> getEpisodes(String id) async {
+    final episodes = <PicaEpisode>[];
+    final ids = <String>{};
+    int? pages;
+    int? total;
     try {
-      while (flag) {
-        i++;
-        var res = await get("$apiUrl/comics/$id/eps?page=$i",
+      for (var page = 1; pages == null || page <= pages; page++) {
+        final res = await get("$apiUrl/comics/$id/eps?page=$page",
             expiredTime: CacheExpiredTime.no);
-        if (res.error) {
-          return Res(null, errorMessage: res.errorMessage);
-        } else if (res.data["data"]["eps"]["pages"] == i) {
-          flag = false;
+        if (res.error) return Res.fromErrorRes(res);
+        final data = res.data['data']['eps'] as Map;
+        final pageCount = data['pages'];
+        final itemCount = data['total'];
+        if (pageCount is! int ||
+            pageCount < page ||
+            pageCount > 1000 ||
+            (pages != null && pages != pageCount) ||
+            (data['page'] != null && data['page'] != page) ||
+            (itemCount != null && (itemCount is! int || itemCount < 0)) ||
+            (total != null && total != itemCount)) {
+          throw const FormatException('Invalid or changing episode pagination');
         }
-        for (int j = 0; j < res.data["data"]["eps"]["docs"].length; j++) {
-          eps.add(res.data["data"]["eps"]["docs"][j]["title"]);
+        pages = pageCount;
+        total = itemCount as int?;
+        final docs = data['docs'] as List;
+        if (docs.isEmpty && page < pages) {
+          throw const FormatException('Incomplete episode page');
+        }
+        for (final doc in docs) {
+          final episode = PicaEpisode.fromJson(Map<String, dynamic>.from(doc));
+          if (episode.id != null && !ids.add(episode.id!)) {
+            throw const FormatException('Duplicate episode identity');
+          }
+          episodes.add(episode);
         }
       }
+      if (total != null && total != episodes.length) {
+        throw const FormatException('Incomplete episode list');
+      }
+      return Res(List.unmodifiable(episodes.reversed));
     } catch (e, s) {
       LogManager.addLog(
           LogLevel.error, "Data Analyse", "${safeNetworkError(e)}\n$s");
-      return Res(null, errorMessage: e.toString());
+      return Res.error(e is FormatException
+          ? '章节分页数据不完整或在检查期间发生变化，请稍后重试'
+          : safeNetworkError(e));
     }
-    return Res(eps.reversed.toList());
   }
 
   /// 获取漫画章节的图片链接

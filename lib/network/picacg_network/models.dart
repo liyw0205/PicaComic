@@ -81,6 +81,29 @@ class ComicItemBrief extends BaseComic {
   String get subTitle => author;
 }
 
+class PicaEpisode {
+  const PicaEpisode(this.id, this.title, this.order);
+
+  final String? id;
+  final String title;
+  final int? order;
+
+  factory PicaEpisode.fromJson(Map<String, dynamic> json) {
+    final id = json['_id'];
+    final rawOrder = json['order'];
+    final order = rawOrder is int
+        ? rawOrder
+        : rawOrder is String
+            ? int.tryParse(rawOrder)
+            : null;
+    return PicaEpisode(
+      id is String && id.trim().isNotEmpty ? id : null,
+      json['title'] as String,
+      order != null && order > 0 ? order : null,
+    );
+  }
+}
+
 class ComicItem with HistoryMixin {
   String id;
   Profile creator;

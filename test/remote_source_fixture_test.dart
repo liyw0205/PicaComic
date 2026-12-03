@@ -548,6 +548,57 @@ class ComicPageCountFixture extends ComicSource {
     expect(invalid.data.pages, isNull);
   });
 
+  test('custom detail preserves explicit update metadata and checks identity',
+      () async {
+    ComicSource.sources.clear();
+    JsEngine().runCode('ComicSource.sources = {};');
+    const script = '''
+class ComicUpdateFixture extends ComicSource {
+  name = "Comic Update Fixture"
+  key = "comic_update_fixture"
+  version = "1.0.0"
+  comic = {
+    loadInfo: async (id) => ({
+      id: id === "wrong-id" ? "another-book" : id,
+      comicId: id === "conflicting-id" ? "another-book" : id,
+      sourceKey: id === "wrong-source" ? "another-source" : "comic_update_fixture",
+      title: "Fixture",
+      cover: "https://fixture.test/cover.jpg",
+      chapters: {"real-chapter-id": "Chapter"},
+      chaptersComplete: id !== "incomplete",
+      updatedAt: "2026-12-03T00:00:00Z"
+    })
+  }
+}
+''';
+    final source = await ComicSourceParser()
+        .parse(script, 'fixture/comic-update-metadata.js');
+    ComicSource.sources.add(source);
+    final valid = await source.loadComicInfo!('book');
+    expect(valid.error, isFalse, reason: valid.errorMessage);
+    expect(valid.data.updatedAt, '2026-12-03T00:00:00Z');
+    expect(valid.data.chapters, {'real-chapter-id': 'Chapter'});
+    expect(valid.data.chaptersComplete, isTrue);
+    final restored = ComicInfoData.fromJson(valid.data.toJson());
+    expect(restored.updatedAt, valid.data.updatedAt);
+    expect(restored.chaptersComplete, isTrue);
+    final legacy = valid.data.toJson()
+      ..remove('updatedAt')
+      ..remove('chaptersComplete');
+    expect(ComicInfoData.fromJson(legacy).updatedAt, isNull);
+    expect(ComicInfoData.fromJson(legacy).chaptersComplete, isTrue);
+    final incomplete = await source.loadComicInfo!('incomplete');
+    expect(incomplete.error, isFalse);
+    expect(incomplete.data.chaptersComplete, isFalse);
+    expect(ComicInfoData.fromJson(incomplete.data.toJson()).chaptersComplete,
+        isFalse);
+    for (final id in ['wrong-id', 'wrong-source', 'conflicting-id']) {
+      final invalid = await source.loadComicInfo!(id);
+      expect(invalid.error, isTrue);
+      expect(invalid.errorMessage, contains('identity mismatch'));
+    }
+  });
+
   test('pinned remote rules satisfy the offline source contract', () async {
     for (final fixture in _rules) {
       ComicSource.sources.clear();
