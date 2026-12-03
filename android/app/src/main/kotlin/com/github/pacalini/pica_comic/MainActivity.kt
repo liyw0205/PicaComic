@@ -29,11 +29,13 @@ class MainActivity: FlutterFragmentActivity() {
     var listening = false
     private val nativeCurlExecutor = NativeCurlExecutor(4, 64)
     private val updates by lazy { UpdateInstaller(this) }
+    private val localDocuments by lazy { LocalLibraryDocuments(this) }
 
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         GeneratedPluginRegistrant.registerWith(flutterEngine)
         updates.register(flutterEngine.dartExecutor.binaryMessenger)
+        localDocuments.register(flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pica_comic/reader_status")
             .setMethodCallHandler { call, result ->
                 if (call.method == "battery") result.success(readerBatteryStatus())
@@ -209,9 +211,11 @@ class MainActivity: FlutterFragmentActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         updates.onResult(requestCode)
+        localDocuments.onResult(requestCode, resultCode, data)
     }
 
     override fun onDestroy() {
+        localDocuments.close()
         nativeCurlExecutor.close()
         super.onDestroy()
     }
