@@ -235,11 +235,17 @@ class ComicSource {
   }
 
   Future<bool> reLogin() async {
-    if (data["account"] == null) {
+    final accountData = data["account"];
+    final login = account?.login;
+    if (account?.allowReLogin != true ||
+        login == null ||
+        accountData is! List ||
+        accountData.length < 2 ||
+        accountData[0] is! String ||
+        accountData[1] is! String) {
       return false;
     }
-    final List accountData = data["account"];
-    var res = await account!.login!(accountData[0], accountData[1]);
+    var res = await login(accountData[0], accountData[1]);
     if (res.error) {
       Log.error("Failed to re-login", safeNetworkError(res.errorMessage));
     }
@@ -369,11 +375,14 @@ class AccountConfig {
 
   final List<AccountInfoItem> infoItems;
 
+  final List<AccountLoginAction> loginActions;
+
   const AccountConfig(
       this.login, this.loginWebsite, this.registerWebsite, this.logout,
       {this.onLogin})
       : allowReLogin = true,
-        infoItems = const [];
+        infoItems = const [],
+        loginActions = const [];
 
   const AccountConfig.named({
     this.login,
@@ -383,7 +392,15 @@ class AccountConfig {
     this.onLogin,
     this.allowReLogin = true,
     this.infoItems = const [],
+    this.loginActions = const [],
   });
+}
+
+class AccountLoginAction {
+  const AccountLoginAction({required this.title, required this.onLogin});
+
+  final String title;
+  final Future<void> Function(BuildContext) onLogin;
 }
 
 class AccountInfoItem {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' as io;
 
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/material.dart';
@@ -437,6 +438,7 @@ class DesktopWebview {
   String? title;
 
   void onMessage(String message) {
+    if (message.trim().isEmpty) return;
     var json = jsonDecode(message);
     if (json is Map) {
       if (json["id"] == "document_created") {
@@ -471,8 +473,10 @@ class DesktopWebview {
         }
         collect();
       ''';
-      if (_webview != null) {
-        onMessage(await evaluateJavascript(js) ?? '');
+      final webview = _webview;
+      if (webview != null) {
+        final message = await webview.evaluateJavaScript(js);
+        if (identical(_webview, webview)) onMessage(message ?? '');
       }
     });
   }
@@ -514,14 +518,28 @@ class DesktopWebview {
   }
 
   Future<Map<String, String>> getCookies(String url) async {
-    var allCookies = await _webview!.getAllCookies();
     var res = <String, String>{};
-    for (var c in allCookies) {
-      if (_cookieMatch(url, c.domain)) {
-        res[_removeCode0(c.name)] = _removeCode0(c.value);
-      }
+    for (final cookie in await getCookieList(url)) {
+      res[cookie.name] = cookie.value;
     }
     return res;
+  }
+
+  Future<List<io.Cookie>> getCookieList(String url) async {
+    final webview = _webview;
+    if (webview == null) return const [];
+    final cookies = await webview.getAllCookies();
+    if (!identical(_webview, webview)) return const [];
+    return [
+      for (final cookie in cookies)
+        if (_cookieMatch(url, cookie.domain))
+          io.Cookie(_removeCode0(cookie.name), _removeCode0(cookie.value))
+            ..domain = _removeCode0(cookie.domain)
+            ..path = _removeCode0(cookie.path)
+            ..expires = cookie.sessionOnly ? null : cookie.expires
+            ..secure = cookie.secure
+            ..httpOnly = cookie.httpOnly,
+    ];
   }
 
   String _removeCode0(String s) {

@@ -6,6 +6,8 @@ import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/htmanga_network/htmanga_main_network.dart';
+import 'package:pica_comic/network/htmanga_network/web_login.dart';
+import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/network/htmanga_network/models.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/comic_page.dart';
@@ -136,20 +138,19 @@ final htManga = ComicSource.named(
   ),
   account: AccountConfig.named(
     registerWebsite: "https://www.wnacg.com/albums.html",
-    login: (account, pwd) async {
-      var htManga = ComicSource.find('htmanga')!;
-      var res = await HtmangaNetwork().login(account, pwd);
-      if (!res.error) {
-        htManga.data['name'] = account;
-      }
-      var a = <String>[account, pwd];
-      htManga.data['account'] = a;
-      return res;
-    },
-    logout: () {
-      ComicSource.find('htmanga')!.data['name'] = null;
-      HtmangaNetwork().logout();
-    },
+    login: htPasswordLogin,
+    loginActions: [
+      const AccountLoginAction(title: '网页登录', onLogin: htWebLogin),
+    ],
+    infoItems: [
+      AccountInfoItem(
+        title: '登录方式',
+        data: () => ComicSource.find('htmanga')!.data['account'] is String
+            ? '网页登录'.tl
+            : '账号密码'.tl,
+      ),
+    ],
+    logout: () => htAccountSession().logout(),
   ),
   comicTileBuilderOverride: (context, comic, options) {
     return _HtComicTile(

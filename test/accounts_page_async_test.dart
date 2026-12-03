@@ -145,4 +145,73 @@ void main() {
     expect(find.text('退出登录'), findsOneWidget);
     await clearAccounts(tester);
   });
+
+  testWidgets(
+      'independent login action is available without invoking password login',
+      (tester) async {
+    final completed = Completer<void>();
+    var passwordCalls = 0;
+    var webCalls = 0;
+    final source = ComicSource.named(
+      name: 'Test account',
+      key: 'account-action-test',
+      filePath: 'built-in',
+      account: AccountConfig.named(
+        login: (_, __) async {
+          passwordCalls++;
+          return const Res(true);
+        },
+        loginActions: [
+          AccountLoginAction(
+              title: '网页登录',
+              onLogin: (_) {
+                webCalls++;
+                return completed.future;
+              }),
+        ],
+        logout: () {},
+      ),
+    );
+    await showAccounts(tester, source);
+
+    expect(find.text('登录'), findsOneWidget);
+    expect(find.text('网页登录'), findsOneWidget);
+    await tester.tap(find.text('网页登录'));
+    await tester.pump();
+    expect(webCalls, 1);
+    expect(passwordCalls, 0);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    completed.complete();
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(tester.takeException(), isNull);
+    await clearAccounts(tester);
+  });
+
+  testWidgets('an existing web account keeps the independent login action',
+      (tester) async {
+    var calls = 0;
+    final source = ComicSource.named(
+      name: 'Test account',
+      key: 'account-action-logged-test',
+      filePath: 'built-in',
+      account: AccountConfig.named(
+        login: (_, __) async {
+          calls++;
+          return const Res(true);
+        },
+        loginActions: [
+          AccountLoginAction(title: '网页登录', onLogin: (_) async {}),
+        ],
+        logout: () {},
+      ),
+    )..data['account'] = 'web';
+    await showAccounts(tester, source);
+
+    expect(find.text('网页登录'), findsOneWidget);
+    expect(find.text('重新登录'), findsNothing);
+    expect(find.text('退出登录'), findsOneWidget);
+    expect(calls, 0);
+    await clearAccounts(tester);
+  });
 }

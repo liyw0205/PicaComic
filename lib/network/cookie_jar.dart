@@ -7,6 +7,8 @@ class CookieJarSql {
   late Database _db;
 
   final String path;
+  final _responseGenerations = <String, int>{};
+  final _pausedDomains = <String, int>{};
 
   CookieJarSql(this.path) {
     init();
@@ -33,6 +35,9 @@ class CookieJarSql {
     // distinction by canonicalizing an explicit Domain attribute to a dot
     // domain before persisting it.
     for (var cookie in cookies) {
+      if (cookie.maxAge != null) {
+        cookie.expires = DateTime.now().add(Duration(seconds: cookie.maxAge!));
+      }
       final domain = cookie.domain;
       if (domain != null && domain.isNotEmpty && !domain.startsWith('.')) {
         cookie.domain = '.$domain';
@@ -49,26 +54,93 @@ class CookieJarSql {
       return;
     }
 
+    _transaction(() {
+      for (var cookie in pending) {
+        _writeCookie(cookie, defaultDomain: defaultDomain);
+      }
+    });
+  }
+
+  List<Cookie> loadCookiesForDomains(Iterable<String> domains) => [
+        for (final domain
+            in domains.map(_normalizeDomain).whereType<String>().toSet())
+          ..._loadWithDomain(domain),
+      ];
+
+  /// Replaces only the account's exact domains; a failure restores the batch.
+  void replaceCookiesForDomains(
+      Iterable<String> domains, Iterable<Cookie> cookies) {
+    final scope = domains.map(_normalizeDomain).whereType<String>().toSet();
+    final pending = cookies.toList(growable: false);
+    if (scope.isEmpty ||
+        pending.any(
+            (cookie) => !scope.contains(_normalizeDomain(cookie.domain)))) {
+      throw ArgumentError('Cookies must belong to the replacement scope');
+    }
+    _transaction(() {
+      for (final domain in scope) {
+        _db.execute('DELETE FROM cookies WHERE domain = ?;', [domain]);
+      }
+      for (final cookie in pending) {
+        _writeCookie(cookie);
+      }
+    });
+    for (final domain in scope) {
+      _responseGenerations[domain] = (_responseGenerations[domain] ?? 0) + 1;
+    }
+  }
+
+  /// Account publication can await a source-file save without accepting stale
+  /// response cookies from any client using this jar, including image requests.
+  void Function() pauseResponseCookiesForDomains(Iterable<String> domains) {
+    final scope = domains.map(_normalizeDomain).whereType<String>().toSet();
+    for (final domain in scope) {
+      _pausedDomains[domain] = (_pausedDomains[domain] ?? 0) + 1;
+      _responseGenerations[domain] = (_responseGenerations[domain] ?? 0) + 1;
+    }
+    var released = false;
+    return () {
+      if (released) return;
+      released = true;
+      for (final domain in scope) {
+        _pausedDomains[domain] = _pausedDomains[domain]! - 1;
+      }
+    };
+  }
+
+  bool Function() responseCookieGuard(Uri uri) {
+    final domains = _getAcceptedDomains(uri.host);
+    final generations = {
+      for (final domain in domains) domain: _responseGenerations[domain] ?? 0,
+    };
+    return () => domains.every((domain) =>
+        (_pausedDomains[domain] ?? 0) == 0 &&
+        (_responseGenerations[domain] ?? 0) == generations[domain]);
+  }
+
+  void _writeCookie(Cookie cookie, {String? defaultDomain}) {
+    final domain = _normalizeDomain(cookie.domain ?? defaultDomain);
+    if (domain == null || domain.isEmpty) {
+      throw ArgumentError('A cookie domain is required');
+    }
+    _db.execute('''
+      INSERT OR REPLACE INTO cookies (name, value, domain, path, expires, secure, httpOnly)
+      VALUES (?, ?, ?, ?, ?, ?, ?);
+    ''', [
+      cookie.name,
+      cookie.value,
+      domain,
+      _normalizePath(cookie.path),
+      cookie.expires?.millisecondsSinceEpoch,
+      cookie.secure ? 1 : 0,
+      cookie.httpOnly ? 1 : 0,
+    ]);
+  }
+
+  void _transaction(void Function() operation) {
     _db.execute('BEGIN TRANSACTION;');
     try {
-      for (var cookie in pending) {
-        final domain = _normalizeDomain(cookie.domain ?? defaultDomain);
-        if (domain == null || domain.isEmpty) {
-          throw ArgumentError('A cookie domain is required');
-        }
-        _db.execute('''
-        INSERT OR REPLACE INTO cookies (name, value, domain, path, expires, secure, httpOnly)
-        VALUES (?, ?, ?, ?, ?, ?, ?);
-      ''', [
-          cookie.name,
-          cookie.value,
-          domain,
-          _normalizePath(cookie.path),
-          cookie.expires?.millisecondsSinceEpoch,
-          cookie.secure ? 1 : 0,
-          cookie.httpOnly ? 1 : 0
-        ]);
-      }
+      operation();
       _db.execute('COMMIT;');
     } catch (_) {
       try {
@@ -254,13 +326,25 @@ class SingleInstanceCookieJar extends CookieJarSql {
 }
 
 class CookieManagerSql extends Interceptor {
+  static const responseGuardKey = 'cookieResponseGuard';
+  static const _jarResponseGuardKey = 'cookieJarResponseGuard';
+
   final CookieJarSql cookieJar;
 
   CookieManagerSql(this.cookieJar);
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    if (!_isCurrent(options)) {
+      handler.reject(DioException(
+        requestOptions: options,
+        type: DioExceptionType.cancel,
+      ));
+      return;
+    }
     var cookies = cookieJar.loadForRequestCookieHeader(options.uri);
+    options.extra[_jarResponseGuardKey] =
+        cookieJar.responseCookieGuard(options.uri);
     if (cookies.isNotEmpty) {
       options.headers["cookie"] = cookies;
     }
@@ -269,9 +353,18 @@ class CookieManagerSql extends Interceptor {
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
-    cookieJar.saveFromResponseCookieHeader(
-        response.requestOptions.uri, response.headers["set-cookie"] ?? []);
+    final jarGuard = response.requestOptions.extra[_jarResponseGuardKey];
+    if (_isCurrent(response.requestOptions) &&
+        (jarGuard is! bool Function() || jarGuard())) {
+      cookieJar.saveFromResponseCookieHeader(
+          response.requestOptions.uri, response.headers["set-cookie"] ?? []);
+    }
     handler.next(response);
+  }
+
+  bool _isCurrent(RequestOptions options) {
+    final guard = options.extra[responseGuardKey];
+    return guard is! bool Function() || guard();
   }
 
   @override

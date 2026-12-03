@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 class AccountsPageLogic extends StateController {
   final _reLogin = <String, bool>{};
+  final _loginAction = <String, bool>{};
 }
 
 class AccountsPage extends StatelessWidget {
@@ -67,6 +68,7 @@ class AccountsPage extends StatelessWidget {
         yield ListTile(
           title: Text("登录".tl),
           onTap: () async {
+            if (controller._loginAction[element.key] == true) return;
             if (element.account!.onLogin != null) {
               await element.account!.onLogin!(context);
             }
@@ -88,6 +90,38 @@ class AccountsPage extends StatelessWidget {
           },
         );
       }
+      for (final action in element.account!.loginActions) {
+        final loading = controller._loginAction[element.key] == true;
+        yield ListTile(
+          title: Text(action.title.tl),
+          trailing: loading
+              ? const SizedBox.square(
+                  dimension: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.public),
+          onTap: () async {
+            if (controller.isDisposed ||
+                controller._loginAction[element.key] == true ||
+                controller._reLogin[element.key] == true) {
+              return;
+            }
+            controller._loginAction[element.key] = true;
+            controller.update();
+            try {
+              await action.onLogin(context);
+            } catch (_) {
+              if (context.mounted && !controller.isDisposed) {
+                showToast(message: '登录失败'.tl);
+              }
+            } finally {
+              controller._loginAction.remove(element.key);
+              if (!controller.isDisposed) controller.update();
+              StateController.findOrNull(tag: 'me_page')?.update();
+            }
+          },
+        );
+      }
       if (logged) {
         for (var item in element.account!.infoItems) {
           if (item.builder != null) {
@@ -101,14 +135,17 @@ class AccountsPage extends StatelessWidget {
           }
         }
         final login = element.account!.login;
-        if (element.account!.allowReLogin && login != null) {
+        if (element.account!.allowReLogin &&
+            login != null &&
+            element.data['account'] is! String) {
           bool loading = controller._reLogin[element.key] == true;
           yield ListTile(
             title: Text("重新登录".tl),
             subtitle: Text("如果登录失效点击此处".tl),
             onTap: () async {
               if (controller.isDisposed ||
-                  controller._reLogin[element.key] == true) {
+                  controller._reLogin[element.key] == true ||
+                  controller._loginAction[element.key] == true) {
                 return;
               }
               final account = element.data["account"];

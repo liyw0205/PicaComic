@@ -6,6 +6,7 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/htmanga_network/models.dart';
+import 'package:pica_comic/network/htmanga_network/account_session.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/network_logging.dart';
@@ -158,10 +159,13 @@ class HtmangaNetwork {
   Future<Res<String>> get(String url,
       {bool cache = true, Map<String, String>? headers}) async {
     final dio = _cachedNetworkFactory();
+    final cookieGuard = HtAccountSession.cookieResponseGuard();
     Future<CachedNetworkRes<String>> request(String requestUrl) => dio.get(
           requestUrl,
           BaseOptions(
-              headers: {"User-Agent": webUA, if (headers != null) ...headers}),
+            headers: {"User-Agent": webUA, if (headers != null) ...headers},
+            extra: {CookieManagerSql.responseGuardKey: cookieGuard},
+          ),
           cookieJar: SingleInstanceCookieJar.instance,
           expiredTime: cache ? CacheExpiredTime.short : CacheExpiredTime.no,
         );
@@ -195,14 +199,24 @@ class HtmangaNetwork {
   }
 
   ///基本的Post请求
-  Future<Res<String>> post(String url, String data) async {
-    final dio = _dioFactory(BaseOptions(headers: {
-      "User-Agent": webUA,
-      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
-    }));
-    dio.interceptors.add(CookieManagerSql(SingleInstanceCookieJar.instance!));
+  Future<Res<String>> post(String url, String data,
+      {CookieJarSql? cookieJar,
+      CancelToken? cancelToken,
+      bool Function()? isCurrent}) async {
+    final dio = _dioFactory(BaseOptions(
+      headers: {
+        "User-Agent": webUA,
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+      },
+      extra: {
+        CookieManagerSql.responseGuardKey:
+            isCurrent ?? HtAccountSession.cookieResponseGuard(),
+      },
+    ));
+    dio.interceptors
+        .add(CookieManagerSql(cookieJar ?? SingleInstanceCookieJar.instance!));
     try {
-      var res = await dio.post(url, data: data);
+      var res = await dio.post(url, data: data, cancelToken: cancelToken);
       return Res(res.data);
     } on DioException catch (e) {
       if (e.type == DioExceptionType.connectionTimeout ||
@@ -216,21 +230,37 @@ class HtmangaNetwork {
           : null;
       if (retryUrl == null) return Res(null, errorMessage: e.toString());
       try {
-        final res = await dio.post(retryUrl, data: data);
+        final res =
+            await dio.post(retryUrl, data: data, cancelToken: cancelToken);
         return Res(res.data);
       } catch (retryError) {
         return Res(null, errorMessage: retryError.toString());
       }
     } catch (e) {
       return Res(null, errorMessage: e.toString());
+    } finally {
+      dio.close(force: true);
     }
   }
 
   ///登录
-  Future<Res<bool>> login(String account, String pwd,
-      [bool saveData = true]) async {
-    var res = await post("$baseUrl/users-check_login.html",
-        "login_name=${Uri.encodeComponent(account)}&login_pass=${Uri.encodeComponent(pwd)}");
+  Future<Res<bool>> login(String account, String pwd, [bool saveData = true]) =>
+      loginWithCookies(account, pwd,
+          cookieJar: SingleInstanceCookieJar.instance!,
+          site: Uri.parse(baseUrl));
+
+  Future<Res<bool>> loginWithCookies(String account, String pwd,
+      {required CookieJarSql cookieJar,
+      required Uri site,
+      CancelToken? cancelToken,
+      bool Function()? isCurrent}) async {
+    var res = await post(
+      site.resolve('/users-check_login.html').toString(),
+      "login_name=${Uri.encodeComponent(account)}&login_pass=${Uri.encodeComponent(pwd)}",
+      cookieJar: cookieJar,
+      cancelToken: cancelToken,
+      isCurrent: isCurrent,
+    );
     if (res.error) {
       return Res(null, errorMessage: res.errorMessage);
     }
@@ -242,6 +272,65 @@ class HtmangaNetwork {
       return Res(null, errorMessage: json["html"]);
     } catch (e) {
       return Res(null, errorMessage: e.toString());
+    }
+  }
+
+  static bool isWebAccountPage(String html) {
+    final document = parse(html);
+    final text = document.body?.text ?? '';
+    if (text.contains('需要登錄') ||
+        text.contains('需要登录') ||
+        document.querySelector(
+                'input[name="login_name"], input[name="login_pass"]') !=
+            null) {
+      return false;
+    }
+    // The existing account-only favorites endpoint serves this selector.
+    return document
+        .querySelectorAll('select[name="favc_id"], select#favc_id')
+        .any((select) => select.querySelector('option') != null);
+  }
+
+  Future<Res<bool>> verifyWebSession(
+      {required Uri site,
+      required CookieJarSql cookieJar,
+      required CancelToken cancelToken,
+      required bool Function() isCurrent}) async {
+    final dio = _dioFactory(BaseOptions(
+      headers: {'User-Agent': webUA},
+      responseType: ResponseType.plain,
+      followRedirects: false,
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 15),
+      sendTimeout: const Duration(seconds: 15),
+      validateStatus: (status) =>
+          status != null && status >= 200 && status < 400,
+      extra: {CookieManagerSql.responseGuardKey: isCurrent},
+    ));
+    dio.interceptors.add(CookieManagerSql(cookieJar));
+    final url = site.resolve('/users-addfav-id-210814.html').toString();
+    Future<Res<bool>> request(String target) async {
+      final response = await dio.get<String>(target, cancelToken: cancelToken);
+      return Res(response.statusCode == 200 &&
+          isCurrent() &&
+          isWebAccountPage(response.data ?? ''));
+    }
+
+    try {
+      try {
+        return await request(url);
+      } on DioException catch (error) {
+        final fallback = _wwwFallbackUrl(url, error.response?.statusCode);
+        if (fallback == null) rethrow;
+        return await request(fallback);
+      }
+    } on DioException catch (error) {
+      if (CancelToken.isCancel(error) || !isCurrent()) return const Res(false);
+      LogManager.addLog(LogLevel.warning, 'HT login',
+          'Verification failed: ${error.type.name}, status: ${error.response?.statusCode}');
+      return const Res.error('登录验证失败');
+    } finally {
+      dio.close(force: true);
     }
   }
 
