@@ -83,6 +83,9 @@ Open a bug report or feature request in the
 focused, add a regression test for behavior changes, and do not commit local
 development notes from `docs/`.
 
+See the [fork integration plan](doc/fork-integration.md) for feature comparisons,
+combined workflows, and the remaining delivery sequence.
+
 ## Credits
 
 The project originated from [wgh136/PicaComic](https://github.com/wgh136/PicaComic).
