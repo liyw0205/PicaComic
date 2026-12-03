@@ -290,12 +290,15 @@ void main() {
     final onPressed = tester
         .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.send))
         .onPressed!;
-    onPressed();
+    final pending = (onPressed as Future<void> Function())();
     onPressed();
     expect(sent, ['Posted comment']);
 
     sentResponse.complete(const Res(true));
+    await pending;
     await pump(tester);
+    expect(requests, hasLength(2));
+    expect(requests.last.page, 1);
     await resolve(tester, requests.last, 'Fresh first page', 1);
     expect(tester.takeException(), isNull);
   });

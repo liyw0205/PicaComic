@@ -402,8 +402,13 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
   @override
   ActionFunc? get openComments => comicSource!.commentsLoader != null
       ? () {
-          showSideBar(App.globalContext!,
-              _CommentsPage(data: data!, source: comicSource!),
+          showSideBar(
+              App.globalContext!,
+              SourceCommentsPage(
+                comicId: data!.comicId,
+                subId: data!.subId,
+                source: comicSource!,
+              ),
               title: "评论".tl);
         }
       : null;
@@ -412,20 +417,85 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
   String get downloadedId => downloadManager.generateId(comicSource!.key, id);
 }
 
-class _CommentsPage extends StatefulWidget {
-  const _CommentsPage({required this.data, required this.source, this.replyId});
+class SourceCommentsPage extends StatefulWidget {
+  const SourceCommentsPage({
+    required this.comicId,
+    required this.source,
+    this.subId,
+    this.replyId,
+    this.isCurrent,
+    super.key,
+  }) : chapterId = null;
 
-  final ComicInfoData data;
+  const SourceCommentsPage.chapter({
+    required this.comicId,
+    required this.source,
+    required String chapterId,
+    this.replyId,
+    this.isCurrent,
+    super.key,
+  })  : chapterId = chapterId,
+        subId = null;
+
+  final String comicId;
+  final String? subId;
+  final String? chapterId;
 
   final ComicSource source;
 
   final String? replyId;
+  final bool Function()? isCurrent;
+
+  bool get _isCurrent =>
+      identical(ComicSource.find(source.key), source) &&
+      (isCurrent?.call() ?? true);
+
+  static const _staleMessage = '评论来源或章节已变化，请重新打开';
+
+  Future<Res<List<Comment>>> _load(int page) async {
+    if (!_isCurrent) return const Res.error(_staleMessage);
+    final chapter = chapterId;
+    final result = chapter != null
+        ? await source.chapterCommentsLoader!(comicId, chapter, page, replyId)
+        : await source.commentsLoader!(comicId, subId, page, replyId);
+    return _isCurrent ? result : const Res.error(_staleMessage);
+  }
+
+  bool get _canSend => chapterId != null
+      ? source.sendChapterCommentFunc != null
+      : source.sendCommentFunc != null;
+
+  Future<Res<bool>> _send(String content) async {
+    if (!_isCurrent) return const Res.error(_staleMessage);
+    final chapter = chapterId;
+    final result = chapter != null
+        ? await source.sendChapterCommentFunc!(
+            comicId, chapter, content, replyId)
+        : await source.sendCommentFunc!(comicId, subId, content, replyId);
+    return _isCurrent ? result : const Res.error(_staleMessage);
+  }
+
+  SourceCommentsPage _reply(String id) => chapterId != null
+      ? SourceCommentsPage.chapter(
+          comicId: comicId,
+          chapterId: chapterId!,
+          source: source,
+          replyId: id,
+          isCurrent: isCurrent,
+        )
+      : SourceCommentsPage(
+          comicId: comicId,
+          subId: subId,
+          source: source,
+          replyId: id,
+          isCurrent: isCurrent,
+        );
 
   @override
-  State<_CommentsPage> createState() => _CommentsPageState();
+  State<SourceCommentsPage> createState() => _SourceCommentsPageState();
 }
 
-class _CommentsPageState extends State<_CommentsPage> {
+class _SourceCommentsPageState extends State<SourceCommentsPage> {
   bool _loading = true;
   bool _loadingInitial = false;
   bool _loadingMore = false;
@@ -436,53 +506,155 @@ class _CommentsPageState extends State<_CommentsPage> {
   int _page = 1;
   int? maxPage;
   var controller = TextEditingController();
+  final _scrollController = ScrollController(keepScrollOffset: false);
+  bool _emptyPage = false;
   bool sending = false;
+  ModalRoute<dynamic>? _route;
+  bool _routePopped = false;
+
+  bool _accepts(int generation) =>
+      mounted &&
+      generation == _generation &&
+      !_routePopped &&
+      _route?.isActive != false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_maybeLoadMore);
+    unawaited(firstLoad());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (identical(_route, route)) return;
+    _route = route;
+    _routePopped = false;
+    if (route != null) {
+      // A covered route is still usable; an actual pop invalidates late work.
+      unawaited(route.popped.then<void>((_) {
+        if (mounted && identical(_route, route)) {
+          _routePopped = true;
+          _generation++;
+        }
+      }));
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SourceCommentsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.source, widget.source) ||
+        oldWidget.comicId != widget.comicId ||
+        oldWidget.subId != widget.subId ||
+        oldWidget.chapterId != widget.chapterId ||
+        oldWidget.replyId != widget.replyId) {
+      controller.clear();
+      sending = false;
+      unawaited(_restart());
+    }
+  }
+
+  Future<void> _restart({bool keepComments = false}) {
+    setState(() {
+      _generation++;
+      _loadingInitial = false;
+      _loadingMore = false;
+      _error = null;
+      if (!keepComments) {
+        _comments = null;
+        _paginationError = null;
+        _page = 1;
+        maxPage = null;
+        _emptyPage = false;
+      }
+      _loading = _comments == null;
+    });
+    return firstLoad();
+  }
+
+  Future<void> _refresh() async {
+    if (sending || _loadingInitial) return;
+    await _restart(keepComments: true);
+  }
+
+  void _maybeLoadMore() {
+    if (_accepts(_generation) &&
+        !_emptyPage &&
+        _scrollController.hasClients &&
+        _scrollController.position.extentAfter < 200) {
+      unawaited(loadMore());
+    }
+  }
+
+  void _checkPaginationAfterLayout() {
+    final generation = _generation;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_accepts(generation)) _maybeLoadMore();
+    });
+  }
 
   Future<void> firstLoad() async {
     if (_loadingInitial) return;
     _loadingInitial = true;
     final generation = _generation;
     try {
-      var res = await widget.source.commentsLoader!(
-          widget.data.comicId, widget.data.subId, 1, widget.replyId);
-      if (!mounted || generation != _generation) return;
+      var res = await widget._load(1);
+      if (!_accepts(generation)) return;
       if (res.error) {
-        setState(() {
-          _error = res.errorMessage;
-          _loading = false;
-        });
+        if (_comments != null) {
+          showToast(message: res.errorMessage ?? 'Error');
+        } else {
+          setState(() {
+            _error = res.errorMessage ?? 'Error';
+            _loading = false;
+          });
+        }
       } else {
         setState(() {
           _comments = List<Comment>.of(res.data);
           _loading = false;
-          maxPage = res.subData;
+          maxPage = res.subData ?? (res.data.isEmpty ? 1 : null);
+          _page = 1;
+          _paginationError = null;
+          _emptyPage = res.data.isEmpty;
         });
+        _checkPaginationAfterLayout();
       }
     } catch (error) {
-      if (!mounted || generation != _generation) return;
-      setState(() {
-        _error = safeNetworkError(error);
-        _loading = false;
-      });
+      if (!_accepts(generation)) return;
+      if (_comments != null) {
+        showToast(message: safeNetworkError(error));
+      } else {
+        setState(() {
+          _error = safeNetworkError(error);
+          _loading = false;
+        });
+      }
     } finally {
-      if (generation == _generation) _loadingInitial = false;
+      if (_accepts(generation)) {
+        setState(() => _loadingInitial = false);
+      }
     }
   }
 
   Future<void> loadMore() async {
     if (_loading ||
+        _loadingInitial ||
         _loadingMore ||
         _comments == null ||
-        _paginationError != null) {
+        _paginationError != null ||
+        _page >= (maxPage ?? _page + 1)) {
       return;
     }
-    _loadingMore = true;
+    setState(() => _loadingMore = true);
     final generation = _generation;
     final page = _page + 1;
     try {
-      var res = await widget.source.commentsLoader!(
-          widget.data.comicId, widget.data.subId, page, widget.replyId);
-      if (!mounted || generation != _generation) return;
+      var res = await widget._load(page);
+      if (!_accepts(generation)) return;
       if (res.error) {
         setState(() {
           _paginationError = res.errorMessage ?? "Unknown Error";
@@ -491,19 +663,24 @@ class _CommentsPageState extends State<_CommentsPage> {
         setState(() {
           _comments!.addAll(res.data);
           _page = page;
+          _emptyPage = res.data.isEmpty;
+          if (res.subData != null) maxPage = res.subData;
           if (maxPage == null && res.data.isEmpty) {
             maxPage = _page;
           }
         });
+        _checkPaginationAfterLayout();
       }
     } catch (error) {
-      if (mounted && generation == _generation) {
+      if (_accepts(generation)) {
         setState(() {
           _paginationError = safeNetworkError(error);
         });
       }
     } finally {
-      if (generation == _generation) _loadingMore = false;
+      if (_accepts(generation)) {
+        setState(() => _loadingMore = false);
+      }
     }
   }
 
@@ -511,13 +688,13 @@ class _CommentsPageState extends State<_CommentsPage> {
   void dispose() {
     _generation++;
     controller.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      unawaited(firstLoad());
       return const Center(
         child: CircularProgressIndicator(),
       );
@@ -525,90 +702,111 @@ class _CommentsPageState extends State<_CommentsPage> {
       return NetworkError(
         message: _error!,
         retry: () {
-          setState(() {
-            _loading = true;
-            _error = null;
-          });
+          unawaited(_restart());
         },
         withAppbar: false,
       );
     } else {
       return Column(
         children: [
+          if (widget.chapterId != null)
+            Align(
+              alignment: Alignment.centerRight,
+              child: IconButton(
+                tooltip: '刷新'.tl,
+                onPressed: sending || _loadingInitial ? null : _refresh,
+                icon: const Icon(Icons.refresh),
+              ),
+            ),
           Expanded(
-            child: ListView.builder(
-              primary: false,
-              padding: EdgeInsets.zero,
-              itemCount: _comments!.length + 1,
-              itemBuilder: (context, index) {
-                if (index == _comments!.length) {
-                  if (_page < (maxPage ?? _page + 1)) {
-                    if (_paginationError != null) {
-                      return Center(
-                        child: TextButton.icon(
-                          onPressed: () {
-                            setState(() {
-                              _paginationError = null;
-                            });
-                            unawaited(loadMore());
-                          },
-                          icon: const Icon(Icons.refresh),
-                          label: Text(_paginationError!),
-                        ),
-                      );
+            child: RefreshIndicator(
+              onRefresh: _refresh,
+              child: ListView.builder(
+                primary: false,
+                controller: _scrollController,
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: EdgeInsets.zero,
+                itemCount: _comments!.length + 1,
+                itemBuilder: (context, index) {
+                  if (index == _comments!.length) {
+                    if (_page < (maxPage ?? _page + 1)) {
+                      if (_paginationError != null) {
+                        return Center(
+                          child: TextButton.icon(
+                            onPressed: () {
+                              setState(() {
+                                _paginationError = null;
+                              });
+                              unawaited(loadMore());
+                            },
+                            icon: const Icon(Icons.refresh),
+                            label: Text(_paginationError!),
+                          ),
+                        );
+                      }
+                      if (_emptyPage && !_loadingMore) {
+                        return Center(
+                          child: TextButton.icon(
+                            onPressed: loadMore,
+                            icon: const Icon(Icons.expand_more),
+                            label: Text('加载更多'.tl),
+                          ),
+                        );
+                      }
+                      return const ListLoadingIndicator();
+                    } else {
+                      return _comments!.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Center(child: Text('暂无评论'.tl)),
+                            )
+                          : const SizedBox();
                     }
-                    unawaited(loadMore());
-                    return const ListLoadingIndicator();
-                  } else {
-                    return const SizedBox();
                   }
-                }
 
-                final comment = _comments![index];
-                bool enableReply = comment.replyCount != null;
+                  final comment = _comments![index];
+                  bool enableReply = comment.replyCount != null &&
+                      comment.id?.trim().isNotEmpty == true;
 
-                return CommentTile(
-                  leading: comment.avatar == null
-                      ? null
-                      : Container(
-                          width: 40,
-                          height: 40,
-                          clipBehavior: Clip.antiAlias,
-                          decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(20),
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .secondaryContainer),
-                          child: AnimatedImage(
-                            image: StreamImageProvider(
-                              () => ImageManager().getCustomThumbnail(
+                  return CommentTile(
+                    leading: comment.avatar == null
+                        ? null
+                        : Container(
+                            width: 40,
+                            height: 40,
+                            clipBehavior: Clip.antiAlias,
+                            decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(20),
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .secondaryContainer),
+                            child: AnimatedImage(
+                              image: StreamImageProvider(
+                                () => ImageManager().getCustomThumbnail(
+                                  comment.avatar!,
+                                  widget.source.key,
+                                ),
                                 comment.avatar!,
-                                widget.data.sourceKey,
                               ),
-                              comment.avatar!,
                             ),
                           ),
-                        ),
-                  avatarUrl: null,
-                  name: comment.userName,
-                  time: comment.time,
-                  content: comment.content,
-                  comments: comment.replyCount,
-                  onTap: enableReply
-                      ? () {
-                          showSideBar(
-                            context,
-                            _CommentsPage(
-                              data: widget.data,
-                              source: widget.source,
-                              replyId: comment.id,
-                            ),
-                            title: "回复".tl,
-                          );
-                        }
-                      : null,
-                );
-              },
+                    avatarUrl: null,
+                    name: comment.userName,
+                    time: comment.time,
+                    content: comment.content,
+                    comments: comment.replyCount,
+                    onTap: enableReply
+                        ? () {
+                            showSideBar(
+                              context,
+                              widget._reply(comment.id!),
+                              title: "回复".tl,
+                            );
+                          }
+                        : null,
+                  );
+                },
+              ),
             ),
           ),
           buildBottom(context)
@@ -618,7 +816,7 @@ class _CommentsPageState extends State<_CommentsPage> {
   }
 
   Widget buildBottom(BuildContext context) {
-    if (widget.source.sendCommentFunc == null) {
+    if (!widget._canSend) {
       return const SizedBox(
         height: 0,
       );
@@ -670,29 +868,18 @@ class _CommentsPageState extends State<_CommentsPage> {
                           setState(() {
                             sending = true;
                           });
+                          final generation = _generation;
                           try {
-                            var b = await widget.source.sendCommentFunc!(
-                                widget.data.comicId,
-                                widget.data.subId,
-                                content,
-                                widget.replyId);
-                            if (!mounted) return;
-                            if (!b.error) {
+                            var b = await widget._send(content);
+                            if (!_accepts(generation)) return;
+                            if (!b.error && b.data) {
                               if (controller.text == content) {
                                 controller.clear();
                               }
                               setState(() {
-                                _generation++;
                                 sending = false;
-                                _loading = true;
-                                _loadingInitial = false;
-                                _loadingMore = false;
-                                _comments = null;
-                                _error = null;
-                                _paginationError = null;
-                                _page = 1;
-                                maxPage = null;
                               });
+                              unawaited(_restart());
                             } else {
                               showToast(message: b.errorMessage ?? "Error");
                               setState(() {
@@ -700,7 +887,7 @@ class _CommentsPageState extends State<_CommentsPage> {
                               });
                             }
                           } catch (error) {
-                            if (!mounted) return;
+                            if (!_accepts(generation)) return;
                             showToast(message: safeNetworkError(error));
                             setState(() {
                               sending = false;

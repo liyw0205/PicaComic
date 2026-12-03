@@ -72,6 +72,8 @@ import 'dart:convert' show jsonEncode;
 
 part 'eps_view.dart';
 
+part 'chapter_comments.dart';
+
 part 'image_view.dart';
 
 part 'image.dart';

@@ -77,10 +77,21 @@ class _EpsViewState extends State<EpsView> {
                 const Spacer(),
                 if(type == ReadingType.jm)
                   IconButton(
+                    tooltip: '章节评论'.tl,
                     icon: Icon(Icons.comment_outlined, color: Theme.of(context).colorScheme.secondary,),
                     onPressed: (){
                       showComments(context, data.eps!.keys.elementAt(logic.order-1),
                           (logic.data as JmReadingData).commentsLength ?? 9999);
+                    },
+                  ),
+                if(createReaderChapterComments(logic) != null)
+                  IconButton(
+                    tooltip: '章节评论'.tl,
+                    icon: Icon(Icons.comment_outlined, color: Theme.of(context).colorScheme.secondary,),
+                    onPressed: () {
+                      final page = createReaderChapterComments(logic);
+                      if(page == null) return;
+                      showSideBar(context, page, title: '章节评论'.tl);
                     },
                   ),
                 IconButton(
