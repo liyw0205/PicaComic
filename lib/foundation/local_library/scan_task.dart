@@ -10,6 +10,7 @@ class LocalLibraryScanTask {
     required this.access,
     required this.mode,
     this.closeAccess,
+    this.reattachRootId,
   });
 
   final LocalLibraryIndex index;
@@ -17,6 +18,7 @@ class LocalLibraryScanTask {
   final LocalDirectoryAccess access;
   final LocalScanMode mode;
   final Future<void> Function()? closeAccess;
+  final String? reattachRootId;
   LocalLibraryScanScope? _scope;
   List<LocalScanBook>? _preview;
   bool _cancelled = false;
@@ -33,7 +35,8 @@ class LocalLibraryScanTask {
     late List<LocalScanBook> books;
     try {
       if (_cancelled) throw const LocalScanCancelled();
-      _scope = await index.beginScan(location, mode);
+      _scope =
+          await index.beginScan(location, mode, reattachRootId: reattachRootId);
       if (!current) throw const LocalScanCancelled();
       books = await LocalLibraryScanner(access)
           .scan(location.root, mode: mode, isCancelled: () => !current);

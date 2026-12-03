@@ -5,6 +5,7 @@ import '../image_manager.dart';
 import 'base_image_provider.dart';
 import 'cached_image.dart' as image_provider;
 import 'image_task_scope.dart';
+import '../local_library/library.dart';
 
 /// Function which is called after loading the image failed.
 typedef ErrorListener = void Function();
@@ -35,9 +36,11 @@ class CachedImageProvider
     var manager = ImageManager();
     DownloadProgress? finishProgress;
 
-    var stream = sourceKey == null
-        ? manager.getImage(url, headers)
-        : manager.getCustomThumbnail(url, sourceKey!);
+    final stream = url.startsWith('local-library://cover/')
+        ? LocalLibrary.instance.loadCover(url)
+        : sourceKey == null
+            ? manager.getImage(url, headers)
+            : manager.getCustomThumbnail(url, sourceKey!);
 
     final owner = Object();
     final iterator = StreamIterator(

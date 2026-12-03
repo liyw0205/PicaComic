@@ -721,6 +721,11 @@ class _FavoriteGroupImagesState extends State<_FavoriteGroupImagesPage> {
 void _openFavoriteComic(BuildContext context, ImageFavorite image) {
   final identity = image.identity;
   if (identity == null) return;
+  if (identity.sourceKey == 'local-folder') {
+    unawaited(Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => LocalBookPage(identity.comicId))));
+    return;
+  }
   if (ComicSource.find(identity.sourceKey) == null) {
     showToast(message: '图源不可用'.tl);
     return;

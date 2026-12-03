@@ -20,6 +20,8 @@ import 'package:pica_comic/components/components.dart';
 
 import 'reader/comic_reading_page.dart';
 import 'comic_page.dart';
+import 'local_library_page.dart';
+import '../foundation/local_library/library.dart';
 
 part 'image_favorites_groups.dart';
 
@@ -468,9 +470,49 @@ class FavoriteImageTile extends StatelessWidget {
       onOpen!();
       return;
     }
+    if (image.otherInfo['sourceKey'] == 'local-folder') {
+      unawaited(_readLocalFavorite());
+      return;
+    }
     var type = image.id.split("-")[0];
     _readWithKey(type, image.id.replaceFirst("$type-", ""), image.ep,
         image.page, image.title, image.otherInfo);
+  }
+
+  Future<void> _readLocalFavorite() async {
+    try {
+      final library = LocalLibrary.instance;
+      final book = library.index.book(image.otherInfo['comicId']);
+      final root = book == null ? null : library.index.root(book.rootId);
+      if (book == null || root == null) {
+        throw const FileSystemException('本地目录暂不可用，请重新关联');
+      }
+      final chapter = book.chapters.indexWhere(
+          (chapter) => chapter.id == image.otherInfo['localChapterId']);
+      final page = chapter < 0
+          ? -1
+          : book.chapters[chapter].pages
+              .indexWhere((page) => page.id == image.otherInfo['localPageId']);
+      if (chapter < 0 || page < 0) {
+        throw const FileSystemException('原图片暂不可用，请重新扫描目录');
+      }
+      await HistoryManager().addHistory(History(
+          HistoryType.localFolder,
+          DateTime.now(),
+          book.title,
+          '本地漫画',
+          library.cover(book),
+          0,
+          0,
+          book.id, {}));
+      if (library.index.book(book.id) == null) return;
+      await App.globalTo(() => ComicReadingPage(
+          LocalFolderReadingData(book, root, library.index, library.images),
+          page + 1,
+          chapter + 1));
+    } catch (_) {
+      showToast(message: '原图片暂不可用，请重新扫描或关联本地目录');
+    }
   }
 
   void _readWithKey(String key, String target, int ep, int page, String title,
@@ -684,6 +726,25 @@ class _ImageProvider extends BaseImageProvider<_ImageProvider> {
     if (localFile.existsSync()) {
       return await localFile.readAsBytes();
     } else {
+      if (image.otherInfo['sourceKey'] == 'local-folder') {
+        final library = LocalLibrary.instance;
+        final book = library.index.book(image.otherInfo['comicId']);
+        final root = book == null ? null : library.index.root(book.rootId);
+        final chapter = book?.chapters
+            .where((chapter) => chapter.id == image.otherInfo['localChapterId'])
+            .firstOrNull;
+        final page = chapter?.pages
+            .where((page) => page.id == image.otherInfo['localPageId'])
+            .firstOrNull;
+        if (root == null || page == null) {
+          throw const FileSystemException('原图片暂不可用，请重新关联本地目录');
+        }
+        final result = await library.images.load(root, page).single;
+        final bytes = result.data ?? await result.getFile().readAsBytes();
+        await localFile.create(recursive: true);
+        await localFile.writeAsBytes(bytes, flush: true);
+        return bytes;
+      }
       var type = image.id.split("-")[0];
       Stream<DownloadProgress> stream;
       switch (type) {

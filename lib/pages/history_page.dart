@@ -13,6 +13,7 @@ import '../base.dart';
 import '../foundation/app.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/components/components.dart';
+import 'local_library_page.dart';
 
 class HistoryPage extends StatefulWidget {
   const HistoryPage({Key? key, this.browsing = false}) : super(key: key);
@@ -327,7 +328,12 @@ class _HistoryRemovalDialogState extends State<_HistoryRemovalDialog> {
   }
 }
 
-Future<void> toComicPageWithHistory(BuildContext context, History history) async {
+Future<void> toComicPageWithHistory(
+    BuildContext context, History history) async {
+  if (history.type == HistoryType.localFolder) {
+    await context.to<void>(() => LocalBookPage(history.target));
+    return;
+  }
   var source = history.type.comicSource;
   if (source == null) {
     showToast(message: "Comic Source Not Found");

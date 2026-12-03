@@ -69,12 +69,17 @@ class LocalLibraryBook {
 
 class LocalLibraryScanScope {
   const LocalLibraryScanScope._(
-      this._owner, this._generation, this.location, this.mode);
+      this._owner, this._generation, this.location, this.mode,
+      [this.reattachRootId, this._previousKey, this._previousGeneration]);
   final Object _owner;
   final int _generation;
   final LocalLibraryLocation location;
   final LocalScanMode mode;
+  final String? reattachRootId, _previousKey;
+  final int? _previousGeneration;
 }
+
+typedef LocalLibraryPosition = ({String chapter, String page});
 
 /// Keeps stable identities even when a scan temporarily removes their entries.
 class LocalLibraryIndex extends ChangeNotifier {
@@ -90,6 +95,11 @@ class LocalLibraryIndex extends ChangeNotifier {
       position INTEGER NOT NULL)''');
     _db.execute(
         'CREATE INDEX IF NOT EXISTS books_by_root ON books(root, active)');
+    _db.execute('''CREATE TABLE IF NOT EXISTS reading_positions (
+      book TEXT PRIMARY KEY, chapter TEXT NOT NULL, page TEXT NOT NULL)''');
+    _db.execute('''CREATE TABLE IF NOT EXISTS identity_paths (
+      root TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, id TEXT NOT NULL UNIQUE,
+      PRIMARY KEY(root, kind, path))''');
   }
 
   final Database _db;
@@ -114,6 +124,38 @@ class LocalLibraryIndex extends ChangeNotifier {
       LocalScanMode.values.byName(row['mode']),
       DateTime.fromMillisecondsSinceEpoch(row['scanned_at'], isUtc: true));
 
+  LocalLibraryRoot? root(String id) {
+    _checkOpen();
+    final rows =
+        _db.select('SELECT * FROM roots WHERE id=? AND active=1', [id]);
+    return rows.isEmpty ? null : _root(rows.single);
+  }
+
+  LocalLibraryPosition? position(String bookId) {
+    _checkOpen();
+    final rows = _db.select(
+        'SELECT chapter, page FROM reading_positions WHERE book=?', [bookId]);
+    return rows.isEmpty
+        ? null
+        : (chapter: rows.single['chapter'], page: rows.single['page']);
+  }
+
+  Future<void> savePosition(LocalLibraryBook snapshot, int chapter, int page) =>
+      DataMaintenance.run(() {
+        _checkOpen();
+        if (chapter < 1 || chapter > snapshot.chapters.length) return;
+        final selected = snapshot.chapters[chapter - 1];
+        if (page < 1 || page > selected.pages.length) return;
+        if (_db.select('SELECT 1 FROM books WHERE id=? AND root=?',
+            [snapshot.id, snapshot.rootId]).isEmpty) {
+          return;
+        }
+        _db.execute('''INSERT INTO reading_positions VALUES(?,?,?)
+          ON CONFLICT(book) DO UPDATE SET chapter=excluded.chapter,
+          page=excluded.page''',
+            [snapshot.id, selected.id, selected.pages[page - 1].id]);
+      }, operationName: 'local-library-reading-position');
+
   List<LocalLibraryBook> books(String rootId) {
     _checkOpen();
     return List.unmodifiable(_db.select('''SELECT books.snapshot FROM books
@@ -134,17 +176,38 @@ class LocalLibraryIndex extends ChangeNotifier {
   }
 
   Future<LocalLibraryScanScope> beginScan(
-          LocalLibraryLocation location, LocalScanMode mode) =>
+          LocalLibraryLocation location, LocalScanMode mode,
+          {String? reattachRootId}) =>
       DataMaintenance.run(() {
         _checkOpen();
-        return LocalLibraryScanScope._(
-            _owner, _invalidate(location.key), location, mode);
+        String? previousKey;
+        int? previousGeneration;
+        if (reattachRootId != null) {
+          final original = root(reattachRootId);
+          if (original == null || original.mode != mode) {
+            throw StateError('Local directory registration changed');
+          }
+          final occupied = _db.select(
+              'SELECT id FROM roots WHERE location_key=?', [location.key]);
+          if (occupied.isNotEmpty && occupied.single['id'] != reattachRootId) {
+            throw StateError(
+                'Directory already belongs to another registration');
+          }
+          if (original.location.key != location.key) {
+            previousKey = original.location.key;
+            previousGeneration = _invalidate(previousKey);
+          }
+        }
+        return LocalLibraryScanScope._(_owner, _invalidate(location.key),
+            location, mode, reattachRootId, previousKey, previousGeneration);
       }, operationName: 'local-library-scan-start');
 
   bool isCurrent(LocalLibraryScanScope scope) =>
       _open &&
       identical(scope._owner, _owner) &&
-      _generations[scope.location.key] == scope._generation;
+      _generations[scope.location.key] == scope._generation &&
+      (scope._previousKey == null ||
+          _generations[scope._previousKey] == scope._previousGeneration);
 
   int _invalidate(String key) =>
       _generations[key] = (_generations[key] ?? 0) + 1;
@@ -155,8 +218,21 @@ class LocalLibraryIndex extends ChangeNotifier {
       DataMaintenance.run(() {
         if (!this.isCurrent(scope) || isCurrent?.call() == false) return false;
         final location = scope.location;
-        final existing = _db.select(
+        final existing = scope.reattachRootId == null
+            ? _db.select(
+                'SELECT * FROM roots WHERE location_key=?', [location.key])
+            : _db.select('SELECT * FROM roots WHERE id=? AND active=1',
+                [scope.reattachRootId]);
+        if (scope.reattachRootId != null && existing.isEmpty) return false;
+        final relocating = scope.reattachRootId != null &&
+            existing.single['location_key'] != location.key;
+        final occupied = _db.select(
             'SELECT id FROM roots WHERE location_key=?', [location.key]);
+        if (relocating &&
+            occupied.isNotEmpty &&
+            occupied.single['id'] != scope.reattachRootId) {
+          throw StateError('Directory already belongs to another registration');
+        }
         final rootId = existing.isEmpty
             ? const Uuid().v4()
             : existing.single['id'] as String;
@@ -167,18 +243,62 @@ class LocalLibraryIndex extends ChangeNotifier {
                 row['id'] as String
         };
         final additions = <(String, String), String>{};
+        final paths = <(String, String), String>{
+          for (final row in _db
+              .select('SELECT * FROM identity_paths WHERE root=?', [rootId]))
+            (row['kind'] as String, row['path'] as String): row['id'] as String
+        };
+        final changedPaths = <(String, String), String>{};
+        List<String> bookPath(LocalScanBook book) =>
+            book.reference == location.root.reference ? [] : [book.title];
+        List<String> chapterPath(
+                LocalScanBook book, LocalScanChapter chapter) =>
+            [
+              ...bookPath(book),
+              if (chapter.reference != book.reference) chapter.title
+            ];
+        final pathCounts = <(String, String), int>{};
+        void countPath(String kind, List<String> path) {
+          final key = (kind, jsonEncode(path));
+          pathCounts[key] = (pathCounts[key] ?? 0) + 1;
+        }
+
+        for (final book in scanned) {
+          countPath('book', bookPath(book));
+          for (final chapter in book.chapters) {
+            final path = chapterPath(book, chapter);
+            countPath('chapter', path);
+            for (final page in chapter.pages) {
+              countPath('page', [...path, page.name]);
+            }
+          }
+        }
+        final detached = <String>{
+          for (final entry in identities.entries)
+            if (entry.key.$2 == 'pica-detached-identity:${entry.value}')
+              entry.value
+        };
         final used = <(String, String)>{};
         var pageCount = 0;
-        String identify(String kind, String reference) {
+        String identify(String kind, String reference, List<String> path) {
           final key = (kind, location.identityReference(reference));
+          final named = (kind, jsonEncode(path));
           if (!used.add(key)) {
             throw const FormatException('Duplicate local library identity');
           }
-          return identities[key] ??
-              additions.putIfAbsent(
-                  key,
-                  () =>
-                      '${kind == 'book' ? 'local-folder:' : ''}${const Uuid().v4()}');
+          final unambiguous = pathCounts[named] == 1;
+          if (relocating && !unambiguous) {
+            throw const FormatException('Ambiguous local directory positions');
+          }
+          final previous = unambiguous ? paths[named] : null;
+          final retained =
+              relocating || detached.contains(previous) ? previous : null;
+          final id = (!relocating ? identities[key] : null) ??
+              retained ??
+              '${kind == 'book' ? 'local-folder:' : ''}${const Uuid().v4()}';
+          if (unambiguous) changedPaths[named] = id;
+          if (relocating || identities[key] != id) additions[key] = id;
+          return id;
         }
 
         final snapshots = <LocalLibraryBook>[];
@@ -187,19 +307,22 @@ class LocalLibraryIndex extends ChangeNotifier {
               scannedBook.chapters.any((chapter) => chapter.pages.isEmpty)) {
             throw const FormatException('Empty local book or chapter');
           }
-          final bookId = identify('book', scannedBook.reference);
+          final bookId =
+              identify('book', scannedBook.reference, bookPath(scannedBook));
           final scannedCover = scannedBook.cover.reference;
           final chapters = <LocalLibraryChapter>[];
           String? cover;
           for (final scannedChapter in scannedBook.chapters) {
-            final chapterId = identify('chapter', scannedChapter.reference);
+            final path = chapterPath(scannedBook, scannedChapter);
+            final chapterId =
+                identify('chapter', scannedChapter.reference, path);
             final pages = <LocalLibraryPage>[];
             for (final page in scannedChapter.pages) {
               if (++pageCount > 50000) throw const LocalScanLimit(50000);
               if (page.isDirectory || page.name.isEmpty) {
                 throw const FormatException('Invalid local page');
               }
-              final id = identify('page', page.reference);
+              final id = identify('page', page.reference, [...path, page.name]);
               pages.add(LocalLibraryPage(id, page.reference, page.name));
               if (page.reference == scannedCover) cover = id;
             }
@@ -209,23 +332,58 @@ class LocalLibraryIndex extends ChangeNotifier {
           snapshots.add(LocalLibraryBook(bookId, rootId, scannedBook.reference,
               scannedBook.title, cover!, chapters));
         }
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        final scannedAt =
+            existing.isEmpty || now > existing.single['scanned_at']
+                ? now
+                : (existing.single['scanned_at'] as int) + 1;
         _transaction(() {
           _db.execute('''INSERT INTO roots VALUES(?,?,?,?,?,1)
-        ON CONFLICT(location_key) DO UPDATE SET location=excluded.location,
+        ON CONFLICT(id) DO UPDATE SET location_key=excluded.location_key, location=excluded.location,
         mode=excluded.mode, scanned_at=excluded.scanned_at, active=1''', [
             rootId,
             location.key,
             jsonEncode(location.toJson()),
             scope.mode.name,
-            DateTime.now().toUtc().millisecondsSinceEpoch
+            scannedAt
           ]);
           final insert = _db.prepare('INSERT INTO identities VALUES(?,?,?,?)');
           try {
+            if (relocating) {
+              _db.execute('DELETE FROM identities WHERE root=?', [rootId]);
+              final assigned = additions.values.toSet();
+              for (final entry in identities.entries) {
+                if (!assigned.contains(entry.value)) {
+                  insert.execute([
+                    rootId,
+                    entry.key.$1,
+                    'pica-detached-identity:${entry.value}',
+                    entry.value
+                  ]);
+                }
+              }
+            }
             for (final entry in additions.entries) {
+              if (!relocating) {
+                _db.execute('DELETE FROM identities WHERE id=?', [entry.value]);
+              }
               insert.execute([rootId, entry.key.$1, entry.key.$2, entry.value]);
             }
           } finally {
             insert.dispose();
+          }
+          for (final entry
+              in pathCounts.entries.where((entry) => entry.value > 1)) {
+            _db.execute(
+                'DELETE FROM identity_paths WHERE root=? AND kind=? AND path=?',
+                [rootId, entry.key.$1, entry.key.$2]);
+          }
+          for (final entry in changedPaths.entries) {
+            _db.execute(
+                'DELETE FROM identity_paths WHERE id=? OR (root=? AND kind=? AND path=?)',
+                [entry.value, rootId, entry.key.$1, entry.key.$2]);
+            _db.execute('INSERT INTO identity_paths VALUES(?,?,?,?)',
+                [rootId, entry.key.$1, entry.key.$2, entry.value]);
           }
           _db.execute('UPDATE books SET active=0 WHERE root=?', [rootId]);
           for (final (position, value) in snapshots.indexed) {

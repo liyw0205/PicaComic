@@ -1,13 +1,25 @@
 part of pica_reader;
 
 extension TranslationReadingData on ReadingData {
-  PageIdentity translationPage(int order, int index) => (
+  PageIdentity translationPage(int order, int index) {
+    if (this is LocalFolderReadingData) {
+      final local = this as LocalFolderReadingData;
+      final chapter = local.book.chapters[order - 1];
+      return (
         source: sourceKey,
         book: id,
-        chapter: (order > 0 ? eps?.keys.elementAtOrNull(order - 1) : null) ??
-            order.toString(),
-        index: index
+        chapter: '${chapter.id}:${chapter.pages[index].id}',
+        index: 0
       );
+    }
+    return (
+      source: sourceKey,
+      book: id,
+      chapter: (order > 0 ? eps?.keys.elementAtOrNull(order - 1) : null) ??
+          order.toString(),
+      index: index
+    );
+  }
 
   Future<Uint8List> translationBytes(int order, int index, String url) async {
     final scope = TranslationScope.current;
@@ -46,6 +58,7 @@ extension TranslationReadingData on ReadingData {
       if (book is PicacgReadingData && book.stableChapterIds)
         'stableChapterIds': true,
       if (book is CustomReadingData) 'customDownloadId': downloadId,
+      if (book is LocalFolderReadingData) 'localBook': book.book.toJson(),
       if (book is HitomiReadingData) ...{
         'files': book.images.map((e) => e.toMap()).toList(),
         'link': book.link,
@@ -67,6 +80,14 @@ class ReaderTranslationTasks {
       ChapterTasks(path, _prepare, priorityPages: _priorityPages);
   static Iterable<int> _priorityPages(ChapterTask task) sync* {
     final book = _book(task.context['book']);
+    if (book is LocalFolderReadingData) {
+      final order = task.context['order'] as int;
+      final visible = TranslationPreparation.instance.foregroundPages.toSet();
+      for (var i = 0; i < task.total; i++) {
+        if (visible.contains(book.translationPage(order, i))) yield i;
+      }
+      return;
+    }
     final page = book.translationPage(task.context['order'], 0);
     for (final visible in TranslationPreparation.instance.foregroundPages
         .whereType<PageIdentity>()) {
@@ -89,6 +110,34 @@ class ReaderTranslationTasks {
         source = saved['source'];
     final eps =
         saved['eps'] == null ? null : Map<String, String>.from(saved['eps']);
+    if (source == 'local-folder') {
+      final library = LocalLibrary.instance;
+      final snapshot = LocalLibraryBook.fromJson(saved['localBook']);
+      final current = library.index.book(id);
+      final root = current == null ? null : library.index.root(current.rootId);
+      if (current == null || root == null || snapshot.id != id) {
+        throw const TranslationError('本地目录不可用，请重新关联后继续');
+      }
+      final chapters = <LocalLibraryChapter>[];
+      for (final chapter in snapshot.chapters) {
+        final actual = current.chapters
+            .where((value) => value.id == chapter.id)
+            .firstOrNull;
+        if (actual == null ||
+            actual.pages.length != chapter.pages.length ||
+            actual.pages.indexed
+                .any((entry) => entry.$2.id != chapter.pages[entry.$1].id)) {
+          throw const TranslationError('本地章节已变化，请重新选择预翻译');
+        }
+        chapters.add(actual);
+      }
+      return LocalFolderReadingData(
+          LocalLibraryBook(current.id, current.rootId, current.reference,
+              current.title, current.coverPageId, chapters),
+          root,
+          library.index,
+          library.images);
+    }
     if (saved.containsKey('customDownloadId')) {
       return CustomReadingData(id, title, ComicSource.find(source), eps,
           sourceKeyOverride: source,

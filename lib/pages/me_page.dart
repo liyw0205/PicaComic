@@ -14,6 +14,8 @@ import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/tools/time.dart';
 import 'image_favorites.dart';
 import 'follow_updates_page.dart';
+import 'local_library_page.dart';
+import '../foundation/local_library/library.dart';
 
 class MePage extends StatelessWidget {
   const MePage({super.key});
@@ -45,6 +47,7 @@ class MePage extends StatelessWidget {
                 buildHistory(context, browsing: true),
                 const SizedBox(height: 12),
                 const FollowUpdatesTile(),
+                if (LocalLibrary.supported) const LocalLibraryTile(),
                 if (shouldShowTwoPanel)
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,

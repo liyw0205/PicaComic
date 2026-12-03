@@ -89,7 +89,10 @@ final class FavoriteType {
 
   static FavoriteType get nhentai => const FavoriteType(6);
 
+  static FavoriteType get localFolder => const FavoriteType(-1);
+
   ComicType get comicType {
+    if (this == localFolder) return ComicType.localFolder;
     final canonicalKey = _canonicalBuiltInKey;
     if (canonicalKey >= 0 && canonicalKey <= 6) {
       return ComicType.values[canonicalKey];
@@ -110,11 +113,12 @@ final class FavoriteType {
   ComicSource get comicSource =>
       comicSourceOrNull ?? (throw "Comic Source Not Found");
 
-  String? get markSource =>
-      _legacyBuiltInTypes.entries
-          .firstWhereOrNull((e) => e.value == _canonicalBuiltInKey)
-          ?.key ??
-      comicSourceOrNull?.key;
+  String? get markSource => this == localFolder
+      ? 'local-folder'
+      : _legacyBuiltInTypes.entries
+              .firstWhereOrNull((e) => e.value == _canonicalBuiltInKey)
+              ?.key ??
+          comicSourceOrNull?.key;
 
   String get name {
     if (comicType != ComicType.other) {

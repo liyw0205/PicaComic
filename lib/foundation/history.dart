@@ -33,6 +33,8 @@ abstract mixin class HistoryMixin {
 }
 
 final class HistoryType {
+  static HistoryType get localFolder => const HistoryType(-1);
+
   static HistoryType get picacg => const HistoryType(0);
 
   static HistoryType get ehentai => const HistoryType(1);
@@ -48,6 +50,7 @@ final class HistoryType {
   final int value;
 
   String get name {
+    if (this == localFolder) return '本地漫画';
     if (value >= 0 && value <= 5) {
       return ["picacg", "ehentai", "jm", "hitomi", "htmanga", "nhentai"][value];
     } else {
@@ -65,6 +68,7 @@ final class HistoryType {
   int get hashCode => value.hashCode;
 
   ComicSource? get comicSource {
+    if (this == localFolder) return null;
     if (value >= 0 && value <= 5) {
       return ComicSource.find(name);
     } else {

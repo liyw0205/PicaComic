@@ -63,6 +63,9 @@ import '../../foundation/page_translation/translation_preparation.dart';
 import '../../foundation/reader_settings.dart' as reader_settings;
 import '../../foundation/reader_settings_data.dart';
 import '../../foundation/follow_updates/reading_intent.dart';
+import '../../foundation/local_library/library.dart';
+import '../../foundation/local_library/index.dart';
+import '../../foundation/local_library/images.dart';
 import '../../network/network_logging.dart';
 import '../../foundation/log.dart';
 import 'dart:convert' show jsonEncode;
@@ -84,6 +87,8 @@ part 'reading_type.dart';
 part 'reading_settings.dart';
 
 part 'reading_data.dart';
+
+part 'local_reading_data.dart';
 
 part 'chapter_translation.dart';
 
@@ -195,6 +200,16 @@ class ComicReadingPage extends StatelessWidget {
   }
 
   _updateHistory(ComicReadingPageLogic? logic, bool updateMePage) {
+    if (readingData is LocalFolderReadingData) {
+      if (logic == null || logic.urls.isEmpty || logic.isLoading) return;
+      final (first, _) = logic.visibleImageRange;
+      final local = readingData as LocalFolderReadingData;
+      unawaited(local.index
+          .savePosition(local.book, logic.order, first + 1)
+          .catchError((Object error) {
+        Log.error('Local library', '阅读位置保存失败');
+      }));
+    }
     final position = logic!.historyPosition;
     history?.ep = position.ep;
     history?.page = position.page;
@@ -249,8 +264,10 @@ class ComicReadingPage extends StatelessWidget {
       ComicImage.clear();
       StateController.remove<ComicReadingPageLogic>();
       // 更新本地收藏
-      unawaited(LocalFavoritesManager()
-          .onReadEnd(readingData.favoriteId, readingData.favoriteType));
+      if (readingData is! LocalFolderReadingData) {
+        unawaited(LocalFavoritesManager()
+            .onReadEnd(readingData.favoriteId, readingData.favoriteType));
+      }
       // 保存历史记录
       if (history != null) {
         _updateHistory(logic, true);
@@ -655,6 +672,9 @@ class ComicReadingPage extends StatelessWidget {
   Future<File> _getFileFromStream(Stream<DownloadProgress> stream) async {
     await for (var event in stream) {
       if (event.finished) {
+        if (event.savePath.isEmpty) {
+          throw const FileSystemException('无法保存图片临时文件，请检查可用空间后重试');
+        }
         return event.getFile();
       }
     }
@@ -748,6 +768,12 @@ class ComicReadingPage extends StatelessWidget {
         ? readingData.eps
         : readingData.eps?.keys.toList() ?? [];
     otherInfo['url'] = image.url;
+    if (readingData is LocalFolderReadingData) {
+      final book = (readingData as LocalFolderReadingData).book;
+      final chapter = book.chapters[image.chapter - 1];
+      otherInfo['localChapterId'] = chapter.id;
+      otherInfo['localPageId'] = chapter.pages[image.page - 1].id;
+    }
 
     final path = await persistentCurrentImage(image.file);
     if (!_isCurrentReader(logic) ||

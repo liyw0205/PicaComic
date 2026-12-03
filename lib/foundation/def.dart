@@ -10,7 +10,8 @@ enum ComicType {
   htManga,
   htFavorite,
   nhentai,
-  other;
+  other,
+  localFolder;
 
   @override
   toString() => name;
