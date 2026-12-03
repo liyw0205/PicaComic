@@ -62,6 +62,10 @@ class _MemoryCookieJar implements SingleInstanceCookieJar {
       .join('; ');
 
   @override
+  // This map-only fake has no domain publication or paused response cookies.
+  bool Function() responseCookieGuard(Uri uri) => () => true;
+
+  @override
   void saveFromResponse(Uri uri, List<Cookie> cookies) {
     for (final cookie in cookies) {
       _cookies[cookie.name] = Cookie(cookie.name, cookie.value)
