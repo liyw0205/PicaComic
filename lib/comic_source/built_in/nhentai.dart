@@ -39,6 +39,7 @@ final nhentai = ComicSource.named(
     title: "nhentai",
     key: "nhentai",
     categories: [
+      const FixedCategoryPart("默认", ["全部"], "category", ["/all/all"]),
       const FixedCategoryPart("language", ["中文", "日本語", "english"], "category",
           ["/language/chinese", "/language/japanese", "/language/english"]),
       RandomCategoryPartWithRuntimeData(
@@ -61,6 +62,10 @@ final nhentai = ComicSource.named(
   ),
   categoryComicsData: CategoryComicsData.named(
     load: (category, param, options, page) async {
+      if (param == '/all/all') {
+        return NhentaiNetwork()
+            .getAllComics(page, NhentaiSort.fromValue(options[0]));
+      }
       final terms = nhentaiTermsFromParam(param);
       if (terms == null) return const Res.error('Invalid category');
       var lang = int.tryParse(appdata.settings[69]) ?? 0;

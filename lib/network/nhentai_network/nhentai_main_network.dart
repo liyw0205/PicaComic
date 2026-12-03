@@ -1035,22 +1035,26 @@ class NhentaiNetwork {
 
   Future<Res<List<NhentaiComicBrief>>> _search(
       String keyword, int page, NhentaiSort sort,
-      {int? languageIndex}) async {
+      {int? languageIndex, bool browseAll = false}) async {
     keyword = NhentaiTagSettings.searchQuery(
         keyword, languageIndex ?? int.tryParse(appdata.settings[69]) ?? 0);
+    final listAll = browseAll && keyword.isEmpty && sort == NhentaiSort.recent;
+    // Popularity searches need nonempty text; a space matches all galleries.
+    if (browseAll && keyword.isEmpty && !listAll) keyword = ' ';
     final queryParameters = {
-      "query": keyword,
+      if (!listAll) "query": keyword,
       "page": page.toString(),
     };
     final sortValue = _sortApiValue(sort);
     if (sortValue.isNotEmpty) {
       queryParameters["sort"] = sortValue;
     }
-    final apiUrl = Uri.parse("$baseUrl/api/v2/search")
-        .replace(
-          queryParameters: queryParameters,
-        )
-        .toString();
+    final apiUrl =
+        Uri.parse("$baseUrl/api/v2/${listAll ? 'galleries' : 'search'}")
+            .replace(
+              queryParameters: queryParameters,
+            )
+            .toString();
     final apiRes = await _apiGet(apiUrl);
     final apiItems = _findApiList(apiRes.dataOrNull);
     if (apiRes.success && apiItems != null) {
@@ -1060,8 +1064,9 @@ class NhentaiNetwork {
       );
     }
 
-    final fallbackUrl = Uri.parse("$baseUrl/search/").replace(queryParameters: {
-      "q": keyword,
+    final fallbackUrl = Uri.parse(listAll ? "$baseUrl/" : "$baseUrl/search/")
+        .replace(queryParameters: {
+      if (!listAll) "q": keyword,
       "page": page.toString(),
       if (sort.value.isNotEmpty) "sort": sort.value.substring("&sort=".length),
     }).toString();
@@ -1071,7 +1076,12 @@ class NhentaiNetwork {
       var document = parse(res.data);
       final tagIdsById = nhentaiTagIdsFromFetchedData(document);
 
-      var comicDoms = document.querySelectorAll("div.gallery");
+      var comicDoms = document
+          .querySelectorAll("div.gallery")
+          .where((element) =>
+              !listAll ||
+              element.parent?.classes.contains('index-popular') != true)
+          .toList();
       final lastPage = _lastHtmlPage(document, page);
 
       if (comicDoms.isEmpty) return const Res([], subData: 0);
@@ -1095,6 +1105,10 @@ class NhentaiNetwork {
   Future<Res<List<NhentaiComicBrief>>> searchWithLanguage(
           String keyword, int page, NhentaiSort sort, int languageIndex) =>
       _search(keyword, page, sort, languageIndex: languageIndex);
+
+  Future<Res<List<NhentaiComicBrief>>> getAllComics(
+          int page, NhentaiSort sort) =>
+      _search('', page, sort, languageIndex: 0, browseAll: true);
 
   Future<Res<NhentaiComic>> getComicInfo(String id) async {
     final apiUrl = id == ""
