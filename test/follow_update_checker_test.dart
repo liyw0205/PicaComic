@@ -360,6 +360,66 @@ void main() {
     expect(store.followUpdateRecord(_key(1)), isNull);
   });
 
+  test(
+      'automatic checks are opt in, deduplicate lifecycle triggers and persist interval',
+      () async {
+    final at = DateTime.utc(2026, 12, 3);
+    await checker.checkAutomatically(now: at);
+    expect(loader.requests, isEmpty);
+    await store.configureFollowUpdates(
+        folder: 'works', automatic: true, intervalHours: 3);
+    final first = checker.checkAutomatically(now: at);
+    final duplicate = checker.checkAutomatically(now: at);
+    await _until(() => loader.requests.length == 2);
+    expect(loader.requests.length, 2);
+    checker.cancel();
+    loader.completeAll();
+    await Future.wait([first, duplicate]);
+    await _until(() => checker.inFlight == 0);
+    expect(store.followUpdatePreferences.lastAutomaticAt, at);
+    await store.init(
+        databasePath: '${temp.path}/local.db', importLegacy: false);
+    await checker.checkAutomatically(now: at.add(const Duration(hours: 2)));
+    expect(loader.requests.length, 2);
+    final next =
+        checker.checkAutomatically(now: at.add(const Duration(hours: 3)));
+    await _until(() => loader.requests.length == 4);
+    checker.cancel();
+    loader.completeAll();
+    await next;
+    expect(store.followUpdatePreferences.lastAutomaticAt,
+        at.add(const Duration(hours: 3)));
+  });
+
+  test(
+      'automatic check respects restore and claim failure cannot start network',
+      () async {
+    await store.configureFollowUpdates(
+        folder: 'works', automatic: true, intervalHours: 3);
+    final at = DateTime.utc(2026, 12, 3);
+    final resume = checker.pauseForRestore();
+    await checker.checkAutomatically(now: at);
+    expect(loader.requests, isEmpty);
+    expect(store.followUpdatePreferences.lastAutomaticAt, isNull);
+    resume();
+    final db = sqlite3.open('${temp.path}/local.db.marks');
+    try {
+      db.execute(
+          "CREATE TRIGGER fail_claim BEFORE UPDATE ON follow_settings BEGIN SELECT RAISE(ABORT, 'fixture'); END;");
+      await checker.checkAutomatically(now: at);
+      expect(loader.requests, isEmpty);
+      expect(store.followUpdatePreferences.lastAutomaticAt, isNull);
+      db.execute('DROP TRIGGER fail_claim');
+      final retry = checker.checkAutomatically(now: at);
+      await _until(() => loader.requests.length == 2);
+      checker.cancel();
+      loader.completeAll();
+      await retry;
+    } finally {
+      db.dispose();
+    }
+  });
+
   test('empty selection finishes and disposed checkers ignore late responses',
       () async {
     await checker.checkFolder('works', only: []);

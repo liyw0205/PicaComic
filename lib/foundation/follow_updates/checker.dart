@@ -7,6 +7,7 @@ import '../../network/network_logging.dart';
 import '../../network/res.dart';
 import '../data_maintenance.dart';
 import '../local_favorites.dart';
+import '../log.dart';
 import 'snapshot.dart';
 import 'source_loader.dart';
 
@@ -51,6 +52,7 @@ class FollowUpdateChecker extends ChangeNotifier {
   int _restoreDepth = 0;
   bool _waitingForMaintenance = false;
   bool _disposed = false;
+  bool _automaticStarting = false;
 
   String? get folder => _batch?.scope.folder;
   int get total => _batch?.total ?? 0;
@@ -60,6 +62,32 @@ class FollowUpdateChecker extends ChangeNotifier {
   bool get cancelled => _batch?.cancelled ?? false;
   bool get pausedForRestore => _restoreDepth > 0;
   Map<WorkKey, String> get errors => Map.unmodifiable(_batch?.errors ?? {});
+
+  Future<void> checkAutomatically({DateTime? now}) async {
+    if (_disposed || pausedForRestore || running || _automaticStarting) return;
+    _automaticStarting = true;
+    final generation = _generation;
+    try {
+      final store = _store();
+      final folder =
+          await store.claimAutomaticFollowCheck(now ?? DateTime.now());
+      final preferences = store.followUpdatePreferences;
+      if (folder != null &&
+          !_disposed &&
+          !pausedForRestore &&
+          !running &&
+          generation == _generation &&
+          preferences.automatic &&
+          preferences.folder == folder) {
+        await checkFolder(folder);
+      }
+    } catch (error) {
+      LogManager.addLog(LogLevel.warning, 'FollowUpdates',
+          'Automatic check failed: ${safeNetworkError(error)}');
+    } finally {
+      _automaticStarting = false;
+    }
+  }
 
   Future<void> checkFolder(String folder, {Iterable<WorkKey>? only}) async {
     if (_disposed) throw StateError('Follow-update checker is disposed');

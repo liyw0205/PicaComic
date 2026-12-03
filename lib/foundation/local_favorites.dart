@@ -32,6 +32,7 @@ import '../network/webdav.dart';
 
 part 'reading_marks.dart';
 part 'follow_updates/storage.dart';
+part 'follow_updates/preferences.dart';
 
 String getCurTime() {
   return DateTime.now()
@@ -451,6 +452,11 @@ class LocalFavoritesManager {
       _db.execute('''CREATE TABLE IF NOT EXISTS marks.follow_updates (
         source TEXT NOT NULL, target TEXT NOT NULL, record TEXT NOT NULL,
         PRIMARY KEY (source, target)
+      )''');
+      _db.execute('''CREATE TABLE IF NOT EXISTS marks.follow_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1), folder TEXT,
+        enabled INTEGER NOT NULL, interval_hours INTEGER NOT NULL,
+        last_auto_at TEXT
       )''');
       final tables = _getTablesWithDB();
       if (!tables.contains('folder_sync')) {
@@ -1242,9 +1248,11 @@ class LocalFavoritesManager {
       _db.execute("""
       drop table ${_identifier(name)};
     """);
+      _removeFollowFolder(name);
     });
     _followScopeEpoch++;
     _modifiedAfterLastCache = true;
+    _notifyFollowUpdates();
     await saveData();
   }
 
@@ -1336,6 +1344,7 @@ class LocalFavoritesManager {
           }
           _db.execute('delete from folder_sync; delete from folder_order;');
           _db.execute('DELETE FROM marks.follow_updates;');
+          _db.execute('DELETE FROM marks.follow_settings;');
           _db.execute(
               "UPDATE marks.works SET state = 0, labels = '[]', "
               "updated_at = max(updated_at + 1, ?)",
@@ -1403,8 +1412,10 @@ class LocalFavoritesManager {
         update deletions.deleted_items set folder_name = ?
         where folder_name = ?;
       ''', [after, before]);
+      _renameFollowFolder(before, after);
     });
     _followScopeEpoch++;
+    _notifyFollowUpdates();
     await saveData();
   }
 

@@ -93,6 +93,8 @@ void main() {
       await favorite();
       await check(1);
       await check(2);
+      await store.configureFollowUpdates(
+          folder: 'works', automatic: true, intervalHours: 6);
       final archive = '${root.path}/follow.picadata';
       await exportDataToFile(false, archive, categories: {
         BackupCategory.favorites,
@@ -111,6 +113,7 @@ void main() {
           DataImportResult.imported);
       expect(store.followUpdateRecord(key)!.toJson(), newer);
       expect(observed, isEmpty);
+      expect(store.followUpdatePreferences.automatic, isTrue);
       expect(FollowUpdateChecker.instance.pausedForRestore, isFalse);
       expect(
           await importDataResult(archive,
@@ -132,6 +135,8 @@ void main() {
       expect(store.folderNames, isEmpty);
       expect(data.settings, before);
       expect(observed, [null]);
+      expect(store.followUpdatePreferences.folder, isNull);
+      expect(store.followUpdatePreferences.automatic, isFalse);
       expect(FollowUpdateChecker.instance.pausedForRestore, isFalse);
       expect(
           File('${root.path}/data-restore/journal.json').existsSync(), isFalse);
@@ -143,6 +148,9 @@ void main() {
           DataImportResult.imported);
       expect(store.followUpdateRecord(key)!.toJson(), old);
       expect(observed, [old]);
+      expect(store.followUpdatePreferences.folder, 'works');
+      expect(store.followUpdatePreferences.automatic, isFalse);
+      expect(store.followUpdatePreferences.intervalHours, 6);
       expect(store.folderNames, isEmpty);
       await favorite();
       final staleScope = store.followUpdateScope('works');

@@ -13,6 +13,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/image_loader/base_image_provider.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/follow_updates/checker.dart';
 import 'package:pica_comic/foundation/page_translation/ocr_worker.dart';
 import 'package:pica_comic/init.dart';
 import 'package:pica_comic/network/http_client.dart';
@@ -170,6 +171,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         hideContent();
       } else if (state == AppLifecycleState.resumed) {
         showContent();
+        unawaited(FollowUpdateChecker.instance.checkAutomatically());
         unawaited(Future.delayed(
           const Duration(milliseconds: 200),
           checkClipboard,
@@ -206,6 +208,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     _mouseButtonSubscription = listenMouseSideButtonToBack();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(FollowUpdateChecker.instance.checkAutomatically());
+    });
     _proxyRefreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (vpnAutoSwitchEnabled) {
         unawaited(setNetworkProxy());

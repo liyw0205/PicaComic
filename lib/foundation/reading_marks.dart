@@ -116,6 +116,7 @@ extension WorkReadingMarks on LocalFavoritesManager {
         ]);
       }
       _mergeFollowUpdateRecords(db);
+      _mergeFollowPreferences(db);
     } finally {
       db.dispose();
     }
