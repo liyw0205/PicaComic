@@ -10,6 +10,7 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'image_favorite_metadata.dart';
+import 'local_library/library.dart';
 
 export 'image_favorite_metadata.dart';
 
@@ -640,21 +641,44 @@ class HistoryManager {
       });
 
   Future<void> clearHistory() => DataMaintenance.run(() async {
-        _db.execute("delete from history;");
+        _deleteReadingHistory();
         _cachedHistory.clear();
         _readingChanged();
         await saveData();
       });
 
   Future<void> remove(String id) => DataMaintenance.run(() async {
-        _db.execute("""
-          delete from history
-          where target == ?;
-        """, [id]);
+        _deleteReadingHistory(id);
         _rememberHistoryPresence(id, false);
         _readingChanged();
         await saveData();
       });
+
+  void _deleteReadingHistory([String? id]) {
+    final local = identical(cache, this) &&
+        (id == null || id.startsWith('local-folder:')) &&
+        File('${App.dataPath}/local_library.db').existsSync();
+    if (local) {
+      // Keep numeric history and stable page identities in one transaction.
+      _db.execute('ATTACH DATABASE ? AS local_reading',
+          [LocalLibrary.instance.index.path]);
+    }
+    try {
+      _transaction(() {
+        final parameters = id == null ? <String>[] : [id];
+        _db.execute(
+            'DELETE FROM main.history${id == null ? '' : ' WHERE target=?'}',
+            parameters);
+        if (local) {
+          _db.execute(
+              'DELETE FROM local_reading.reading_positions${id == null ? '' : ' WHERE book=?'}',
+              parameters);
+        }
+      });
+    } finally {
+      if (local) _db.execute('DETACH DATABASE local_reading');
+    }
+  }
 
   Future<History?> find(String target) async {
     return findSync(target);

@@ -42,6 +42,8 @@ class LocalLibraryImages {
   final _waiting = <_PageRead>[];
   int _active = 0;
   bool _closed = false;
+  bool _restoring = false;
+  Completer<void>? _idle;
   int get active => _active;
   int get waiting => _waiting.length;
 
@@ -57,7 +59,12 @@ class LocalLibraryImages {
 
   Stream<DownloadProgress> load(LocalLibraryRoot root, LocalLibraryPage page) =>
       Stream<DownloadProgress>.multi((subscriber) {
-        if (_closed) {
+        if (_closed || _restoring || root.needsReattach) {
+          if (root.needsReattach) {
+            subscriber.addError(const FileSystemException('请先重新关联本地目录'));
+            subscriber.close();
+            return;
+          }
           subscriber.addError(const LocalScanCancelled());
           subscriber.close();
           return;
@@ -174,13 +181,15 @@ class LocalLibraryImages {
       }
       task.subscribers.clear();
       _active--;
+      if (_active == 0) {
+        _idle?.complete();
+        _idle = null;
+      }
       _drain();
     }
   }
 
-  void close() {
-    if (_closed) return;
-    _closed = true;
+  void _cancelAll() {
     for (final task in _tasks.values.toList()) {
       _cancel(task);
       for (final subscriber in task.subscribers.toList()) {
@@ -189,6 +198,22 @@ class LocalLibraryImages {
       }
       task.subscribers.clear();
     }
+  }
+
+  Future<void> beginRestore() {
+    _restoring = true;
+    _cancelAll();
+    return _active == 0
+        ? Future<void>.value()
+        : (_idle ??= Completer<void>()).future;
+  }
+
+  void finishRestore() => _restoring = false;
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _cancelAll();
   }
 }
 

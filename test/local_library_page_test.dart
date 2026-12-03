@@ -233,6 +233,47 @@ void main() {
   });
 
   testWidgets(
+      'restored directory is pending until the original directory is explicitly linked',
+      (tester) async {
+    final original = (await tester.runAsync(register))!;
+    final archive = LocalLibraryBackup.decode(library.index.exportLibrary());
+    await tester.runAsync(() async {
+      library.index.closeForRestore();
+      File(library.index.path).deleteSync();
+      library.index.reopenForRestore();
+      library.index.mergeBackup(
+          library: archive, pendingDirectory: '${temp.path}/pending');
+    });
+    final opened = <int>[];
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: LocalBookPage(original.id,
+            library: library,
+            openReader: (_, page, chapter) async => opened.add(page))));
+    await _flush(tester);
+    await _tap(tester, find.text('开始阅读'));
+    expect(opened, isEmpty);
+    expect(find.text('请先在本地漫画库重新关联目录'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: LocalLibraryPage(library: library)));
+    await _flush(tester);
+    expect(find.text('1 部漫画 · 待重新关联'), findsOneWidget);
+    await _tap(tester, find.byTooltip('目录操作'));
+    await _tap(tester, find.text('重新关联目录'));
+    await _tap(tester, find.text('关联并扫描'));
+    expect(find.text('扫描到 1 部漫画'), findsOneWidget);
+    await _tap(tester, find.text('确认登记'));
+    expect(library.index.roots.single.needsReattach, isFalse);
+    expect(library.index.book(original.id)!.chapters.single.pages.single.id,
+        original.chapters.single.pages.single.id);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets(
       'detail only records browsing, chapter reading creates history and a missing position is retained',
       (tester) async {
     final book = (await tester.runAsync(register))!;

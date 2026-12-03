@@ -76,6 +76,10 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
     if (busy) return;
     setState(() => busy = true);
     try {
+      if (root?.needsReattach == true) {
+        authorize = true;
+        reattach = true;
+      }
       final location =
           root == null || authorize ? await library!.pick() : root.location;
       if (location == null || !mounted) return;
@@ -200,7 +204,9 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
           leading: const Icon(Icons.folder_outlined),
           title: Text(root.location.root.name,
               maxLines: 2, overflow: TextOverflow.ellipsis),
-          subtitle: Text('${books.length} 部漫画'),
+          subtitle: Text(root.needsReattach
+              ? '${books.length} 部漫画 · 待重新关联'
+              : '${books.length} 部漫画'),
           trailing: PopupMenuButton<String>(
               tooltip: '目录操作',
               enabled: !busy,
@@ -409,6 +415,10 @@ class _LocalBookPageState extends State<LocalBookPage> {
     final selected = book;
     final root = selected == null ? null : library.index.root(selected.rootId);
     if (opening || selected == null || root == null) return;
+    if (root.needsReattach) {
+      _message('请先在本地漫画库重新关联目录');
+      return;
+    }
     setState(() => opening = true);
     try {
       final data =

@@ -23,6 +23,13 @@ class LocalLibrary {
   final LocalLibraryIndex index;
   final LocalLibraryImages images;
 
+  Future<void> beginRestore() {
+    index.invalidateScans();
+    return images.beginRestore();
+  }
+
+  void finishRestore() => images.finishRestore();
+
   Future<LocalLibraryLocation?> pick() async {
     if (Platform.isAndroid) {
       final access = await AndroidLocalDirectoryAccess.pick();

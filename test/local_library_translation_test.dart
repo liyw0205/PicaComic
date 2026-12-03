@@ -26,6 +26,8 @@ void main() {
     for (final page in ['2', '10']) {
       await File('${directory.path}/$page.png').writeAsBytes([1]);
     }
+    final other = await Directory('${temp.path}/Book/3').create();
+    await File('${other.path}/1.png').writeAsBytes([1]);
     final library = LocalLibrary.instance;
     final location = LocalLibraryLocation.file('${temp.path}/Book', 'Book');
     Future<void> rescan() async {
@@ -55,6 +57,9 @@ void main() {
     final saved = queue.list().single;
     expect(saved.context['book']['source'], 'local-folder');
     expect(saved.context.toString(), isNot(contains('secret')));
+    expect(await queue.prepare(saved), isA<Function>());
+    await File('${other.path}/2.png').writeAsBytes([2]);
+    await rescan();
     expect(await queue.prepare(saved), isA<Function>());
     await Directory('${temp.path}/Book/1').create();
     await File('${temp.path}/Book/1/1.png').writeAsBytes([1]);

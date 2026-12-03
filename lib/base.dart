@@ -23,6 +23,7 @@ import 'foundation/def.dart';
 import 'foundation/reader_settings.dart';
 import 'foundation/reader_settings_data.dart';
 import 'foundation/image_enhancement_settings.dart';
+import 'foundation/local_library/library.dart';
 export 'foundation/def.dart';
 
 String get pathSep => Platform.pathSeparator;
@@ -506,6 +507,15 @@ Future<void> clearAppdata() async {
     }
     if (await File('${App.dataPath}/page_translation.db').exists()) {
       await PageTranslation.instance.clearResults(clearGlossaries: true);
+    }
+    if (await File('${App.dataPath}/local_library.db').exists()) {
+      final library = LocalLibrary.instance;
+      await library.beginRestore();
+      try {
+        await library.index.clearAll();
+      } finally {
+        library.finishRestore();
+      }
     }
     var s = await SharedPreferences.getInstance();
     await s.clear();

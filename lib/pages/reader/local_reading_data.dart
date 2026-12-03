@@ -30,6 +30,7 @@ class LocalFolderReadingData extends ReadingData {
 
   @override
   Future<Res<List<String>>> loadEpNetwork(int ep) async {
+    if (root.needsReattach) return const Res.error('请先重新关联本地目录');
     final chapter = book.chapters.elementAtOrNull(ep - 1);
     if (chapter == null) return const Res.error('本地章节不存在，请重新扫描');
     return Res(chapter.pages.map((page) => page.id).toList());

@@ -79,7 +79,7 @@ class ReaderTranslationTasks {
   static final queue =
       ChapterTasks(path, _prepare, priorityPages: _priorityPages);
   static Iterable<int> _priorityPages(ChapterTask task) sync* {
-    final book = _book(task.context['book']);
+    final book = _book(task.context['book'], task.context['order']);
     if (book is LocalFolderReadingData) {
       final order = task.context['order'] as int;
       final visible = TranslationPreparation.instance.foregroundPages.toSet();
@@ -104,7 +104,7 @@ class ReaderTranslationTasks {
     }
   }
 
-  static ReadingData _book(Map<String, dynamic> saved) {
+  static ReadingData _book(Map<String, dynamic> saved, int order) {
     final String id = saved['id'],
         title = saved['title'],
         source = saved['source'];
@@ -115,22 +115,25 @@ class ReaderTranslationTasks {
       final snapshot = LocalLibraryBook.fromJson(saved['localBook']);
       final current = library.index.book(id);
       final root = current == null ? null : library.index.root(current.rootId);
-      if (current == null || root == null || snapshot.id != id) {
+      if (current == null ||
+          root == null ||
+          root.needsReattach ||
+          snapshot.id != id) {
         throw const TranslationError('本地目录不可用，请重新关联后继续');
       }
-      final chapters = <LocalLibraryChapter>[];
-      for (final chapter in snapshot.chapters) {
-        final actual = current.chapters
-            .where((value) => value.id == chapter.id)
-            .firstOrNull;
-        if (actual == null ||
-            actual.pages.length != chapter.pages.length ||
-            actual.pages.indexed
-                .any((entry) => entry.$2.id != chapter.pages[entry.$1].id)) {
-          throw const TranslationError('本地章节已变化，请重新选择预翻译');
-        }
-        chapters.add(actual);
+      final chapter = snapshot.chapters.elementAtOrNull(order - 1);
+      final actual = current.chapters
+          .where((value) => value.id == chapter?.id)
+          .firstOrNull;
+      if (chapter == null ||
+          actual == null ||
+          actual.pages.length != chapter.pages.length ||
+          actual.pages.indexed
+              .any((entry) => entry.$2.id != chapter.pages[entry.$1].id)) {
+        throw const TranslationError('本地章节已变化，请重新选择预翻译');
       }
+      final chapters = List<LocalLibraryChapter>.of(snapshot.chapters);
+      chapters[order - 1] = actual;
       return LocalFolderReadingData(
           LocalLibraryBook(current.id, current.rootId, current.reference,
               current.title, current.coverPageId, chapters),
@@ -169,7 +172,7 @@ class ReaderTranslationTasks {
     if (config == null) {
       throw StateError('Provider changed');
     }
-    final book = _book(c['book']);
+    final book = _book(c['book'], c['order']);
     final glossary = TranslationGlossary.fromJson(c['glossary']);
     final int order = c['order'];
     final res = await book.loadEp(order);

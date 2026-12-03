@@ -217,4 +217,40 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect((images.active, images.waiting), (0, 0));
   });
+
+  test(
+      'restore cancels subscribers, waits for active reads and permits fresh reads afterwards',
+      () async {
+    final ready = Completer<void>(), reading = Completer<Uint8List>();
+    var reads = 0, finished = false;
+    final images = LocalLibraryImages(
+        maxActive: 1,
+        findCache: (_) async => null,
+        writeCache: (_, __) async {},
+        documentAccess: (_) => _Documents(() {
+              reads++;
+              if (reads == 1) {
+                ready.complete();
+                return reading.future;
+              }
+              return Future.value(Uint8List.fromList([3]));
+            }, () {}));
+    final pending = expectLater(
+        images.load(root, page).single, throwsA(isA<LocalScanCancelled>()));
+    await ready.future;
+    final waiting = expectLater(
+        images.load(root, const LocalLibraryPage('2', _page, '2.png')).single,
+        throwsA(isA<LocalScanCancelled>()));
+    final restore = images.beginRestore().then((_) => finished = true);
+    await Future.wait([pending, waiting]);
+    expect(finished, isFalse);
+    await expectLater(
+        images.load(root, page).single, throwsA(isA<LocalScanCancelled>()));
+    reading.complete(Uint8List.fromList([1]));
+    await restore;
+    expect((images.active, images.waiting, reads), (0, 0, 1));
+    images.finishRestore();
+    expect((await images.load(root, page).single).data, [3]);
+    images.close();
+  });
 }

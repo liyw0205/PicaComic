@@ -8,12 +8,16 @@ import '../data_maintenance.dart';
 import 'location.dart';
 import 'scan.dart';
 
+part 'backup.dart';
+
 class LocalLibraryRoot {
-  const LocalLibraryRoot(this.id, this.location, this.mode, this.scannedAt);
+  const LocalLibraryRoot(this.id, this.location, this.mode, this.scannedAt,
+      [this.needsReattach = false]);
   final String id;
   final LocalLibraryLocation location;
   final LocalScanMode mode;
   final DateTime scannedAt;
+  final bool needsReattach;
 }
 
 class LocalLibraryPage {
@@ -83,10 +87,20 @@ typedef LocalLibraryPosition = ({String chapter, String page});
 
 /// Keeps stable identities even when a scan temporarily removes their entries.
 class LocalLibraryIndex extends ChangeNotifier {
-  LocalLibraryIndex(String path) : _db = sqlite3.open(path) {
+  LocalLibraryIndex(this.path) : _db = sqlite3.open(path) {
+    _initialize();
+  }
+
+  void _initialize() {
     _db.execute('''CREATE TABLE IF NOT EXISTS roots (
       id TEXT PRIMARY KEY, location_key TEXT NOT NULL UNIQUE, location TEXT NOT NULL,
       mode TEXT NOT NULL, scanned_at INTEGER NOT NULL, active INTEGER NOT NULL)''');
+    if (!_db
+        .select('PRAGMA table_info(roots)')
+        .any((row) => row['name'] == 'needs_reattach')) {
+      _db.execute(
+          'ALTER TABLE roots ADD COLUMN needs_reattach INTEGER NOT NULL DEFAULT 0');
+    }
     _db.execute('''CREATE TABLE IF NOT EXISTS identities (
       root TEXT NOT NULL, kind TEXT NOT NULL, reference TEXT NOT NULL, id TEXT NOT NULL UNIQUE,
       PRIMARY KEY(root, kind, reference))''');
@@ -102,10 +116,55 @@ class LocalLibraryIndex extends ChangeNotifier {
       PRIMARY KEY(root, kind, path))''');
   }
 
-  final Database _db;
-  final _owner = Object();
+  final String path;
+  Database _db;
+  Object _owner = Object();
   final _generations = <String, int>{};
   bool _open = true;
+  int _deferred = 0;
+  bool _changed = false;
+
+  VoidCallback deferNotifications() {
+    _deferred++;
+    var resumed = false;
+    return () {
+      if (resumed) return;
+      resumed = true;
+      if (--_deferred == 0 && _changed) {
+        _changed = false;
+        notifyListeners();
+      }
+    };
+  }
+
+  @override
+  void notifyListeners() {
+    if (_deferred > 0) {
+      _changed = true;
+    } else {
+      super.notifyListeners();
+    }
+  }
+
+  void invalidateScans() {
+    _owner = Object();
+    _generations.clear();
+  }
+
+  void closeForRestore() {
+    if (!_open) return;
+    invalidateScans();
+    _open = false;
+    _db.dispose();
+  }
+
+  void reopenForRestore() {
+    if (_open) return;
+    _db = sqlite3.open(path);
+    _initialize();
+    _open = true;
+    notifyListeners();
+  }
 
   void _checkOpen() {
     if (!_open) throw StateError('Local library is closed');
@@ -122,7 +181,8 @@ class LocalLibraryIndex extends ChangeNotifier {
       row['id'],
       LocalLibraryLocation.fromJson(jsonDecode(row['location'])),
       LocalScanMode.values.byName(row['mode']),
-      DateTime.fromMillisecondsSinceEpoch(row['scanned_at'], isUtc: true));
+      DateTime.fromMillisecondsSinceEpoch(row['scanned_at'], isUtc: true),
+      row['needs_reattach'] == 1);
 
   LocalLibraryRoot? root(String id) {
     _checkOpen();
@@ -156,6 +216,32 @@ class LocalLibraryIndex extends ChangeNotifier {
             [snapshot.id, selected.id, selected.pages[page - 1].id]);
       }, operationName: 'local-library-reading-position');
 
+  Future<void> clearPositions({String? bookId}) => DataMaintenance.run(() {
+        _checkOpen();
+        if (bookId == null) {
+          _db.execute('DELETE FROM reading_positions');
+        } else {
+          _db.execute('DELETE FROM reading_positions WHERE book=?', [bookId]);
+        }
+      }, operationName: 'local-library-clear-reading');
+
+  Future<void> clearAll() => DataMaintenance.run(() {
+        _checkOpen();
+        _transaction(() {
+          for (final table in [
+            'reading_positions',
+            'identity_paths',
+            'books',
+            'identities',
+            'roots'
+          ]) {
+            _db.execute('DELETE FROM $table');
+          }
+        });
+        invalidateScans();
+        notifyListeners();
+      }, operationName: 'local-library-clear-all');
+
   List<LocalLibraryBook> books(String rootId) {
     _checkOpen();
     return List.unmodifiable(_db.select('''SELECT books.snapshot FROM books
@@ -182,6 +268,12 @@ class LocalLibraryIndex extends ChangeNotifier {
         _checkOpen();
         String? previousKey;
         int? previousGeneration;
+        if (reattachRootId == null &&
+            _db.select(
+                'SELECT 1 FROM roots WHERE location_key=? AND needs_reattach=1',
+                [location.key]).isNotEmpty) {
+          throw StateError('Restored directory requires explicit reattachment');
+        }
         if (reattachRootId != null) {
           final original = root(reattachRootId);
           if (original == null || original.mode != mode) {
@@ -338,15 +430,18 @@ class LocalLibraryIndex extends ChangeNotifier {
                 ? now
                 : (existing.single['scanned_at'] as int) + 1;
         _transaction(() {
-          _db.execute('''INSERT INTO roots VALUES(?,?,?,?,?,1)
+          _db.execute(
+              '''INSERT INTO roots(id,location_key,location,mode,scanned_at,active,needs_reattach)
+        VALUES(?,?,?,?,?,1,0)
         ON CONFLICT(id) DO UPDATE SET location_key=excluded.location_key, location=excluded.location,
-        mode=excluded.mode, scanned_at=excluded.scanned_at, active=1''', [
-            rootId,
-            location.key,
-            jsonEncode(location.toJson()),
-            scope.mode.name,
-            scannedAt
-          ]);
+        mode=excluded.mode, scanned_at=excluded.scanned_at, active=1, needs_reattach=0''',
+              [
+                rootId,
+                location.key,
+                jsonEncode(location.toJson()),
+                scope.mode.name,
+                scannedAt
+              ]);
           final insert = _db.prepare('INSERT INTO identities VALUES(?,?,?,?)');
           try {
             if (relocating) {

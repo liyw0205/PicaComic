@@ -28,6 +28,8 @@ import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:zip_flutter/zip_flutter.dart';
 
 import '../foundation/app.dart';
+import '../foundation/local_library/index.dart';
+import '../foundation/local_library/library.dart';
 
 Future<double> getFolderSize(Directory path) async {
   double total = 0;
@@ -328,6 +330,18 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
               .writeAsString(jsonEncode(config.toJson()), flush: true);
         }
         final reading = includes(BackupCategory.reading);
+        if (categories?.contains(BackupCategory.localLibrary) == true) {
+          final data = LocalLibrary.instance.index.exportLibrary();
+          LocalLibraryBackup.decode(data);
+          await File('${stage.path}/$localLibraryBackupName')
+              .writeAsString(jsonEncode(data), flush: true);
+        }
+        if (reading && File('${App.dataPath}/local_library.db').existsSync()) {
+          final data = LocalLibrary.instance.index.exportReading();
+          LocalReadingBackup.decode(data);
+          await File('${stage.path}/$localReadingBackupName')
+              .writeAsString(jsonEncode(data), flush: true);
+        }
         final browsing = includes(BackupCategory.browsing);
         final images = includes(BackupCategory.images);
         if (reading || browsing || images) {
@@ -480,11 +494,15 @@ Future<DataImportResult> importDataResult(String? filePath,
     var reloadDownloads = true;
     var importTranslations = false;
     var libraryRestoring = false;
+    var importLocalLibrary = false;
+    var localRestoring = false;
+    VoidCallback? resumeLocalNotifications;
     final trustedRestoreRoots = <String>[
       if (DownloadManager().path != null) DownloadManager().path!,
     ];
 
     Future<void> reopenDataFiles() async {
+      if (importLocalLibrary) LocalLibrary.instance.index.reopenForRestore();
       if (importTranslations) PageTranslation.instance.reopenForRestore();
       final futures = [
         if (importFavorites) LocalFavoritesManager().init(importLegacy: false),
@@ -502,6 +520,7 @@ Future<DataImportResult> importDataResult(String? filePath,
     }
 
     void closeDatabases() {
+      if (importLocalLibrary) LocalLibrary.instance.index.closeForRestore();
       if (importTranslations) PageTranslation.instance.closeForRestore();
       if (importFavorites) LocalFavoritesManager().close();
       if (importHistory) HistoryManager().close();
@@ -561,13 +580,46 @@ Future<DataImportResult> importDataResult(String? filePath,
               await File('${extracted.path}/translation-provider.json')
                   .readAsString())
           : null;
-      if (importTranslations || importTranslationConfig) {
+      final localLibraryFile =
+          File('${extracted.path}/$localLibraryBackupName');
+      final localReadingFile =
+          File('${extracted.path}/$localReadingBackupName');
+      final localLibraryBackup =
+          includes(BackupCategory.localLibrary) && localLibraryFile.existsSync()
+              ? LocalLibraryBackup.decode(
+                  jsonDecode(await localLibraryFile.readAsString()))
+              : null;
+      final localReadingBackup =
+          includes(BackupCategory.reading) && localReadingFile.existsSync()
+              ? LocalReadingBackup.decode(
+                  jsonDecode(await localReadingFile.readAsString()))
+              : null;
+      importLocalLibrary =
+          localLibraryBackup != null || localReadingBackup != null;
+      if (importTranslations || importTranslationConfig || importLocalLibrary) {
         if (ReaderTranslationTasks.available &&
             File(ReaderTranslationTasks.path).existsSync()) {
           await ReaderTranslationTasks.queue.pauseForRestore();
         }
       }
       final mergedTranslationPath = '${work.path}/page_translation.db';
+      final mergedLocalPath = '${work.path}/local_library.db';
+      if (importLocalLibrary) {
+        final local = LocalLibrary.instance;
+        resumeLocalNotifications = local.index.deferNotifications();
+        localRestoring = true;
+        await local.beginRestore();
+        local.index.snapshotTo(mergedLocalPath);
+        final staged = LocalLibraryIndex(mergedLocalPath);
+        try {
+          staged.mergeBackup(
+              library: localLibraryBackup,
+              reading: localReadingBackup,
+              pendingDirectory: '${App.dataPath}/local-library-pending');
+        } finally {
+          staged.close();
+        }
+      }
       if (importTranslations) {
         libraryRestoring = true;
         await PageTranslation.instance.beginRestore();
@@ -634,6 +686,8 @@ Future<DataImportResult> importDataResult(String? filePath,
       await File('${work.path}/settings.bak')
           .writeAsString(jsonEncode(appdata.settings), flush: true);
       final replacements = <String, String>{
+        if (importLocalLibrary)
+          '${App.dataPath}/local_library.db': mergedLocalPath,
         if (importTranslations)
           '${App.dataPath}/page_translation.db': mergedTranslationPath,
         if (importFavorites) ...{
@@ -767,6 +821,8 @@ Future<DataImportResult> importDataResult(String? filePath,
       }
       return DataImportResult.failed;
     } finally {
+      if (localRestoring) LocalLibrary.instance.finishRestore();
+      resumeLocalNotifications?.call();
       resumeReaderSettings();
       resumeReadingHistory();
       resumeFollowUpdates();

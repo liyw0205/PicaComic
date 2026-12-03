@@ -13,13 +13,18 @@ typedef ErrorListener = void Function();
 class CachedImageProvider
     extends BaseImageProvider<image_provider.CachedImageProvider> {
   /// Image provider for normal image.
-  const CachedImageProvider(this.url, {this.headers, this.sourceKey});
+  const CachedImageProvider(this.url, {this.headers, this.sourceKey})
+      : _localCacheKey = null;
+
+  const CachedImageProvider._local(
+      this.url, this._localCacheKey, this.headers, this.sourceKey);
 
   final String url;
 
   final Map<String, String>? headers;
 
   final String? sourceKey;
+  final String? _localCacheKey;
 
   @override
   Future<Uint8List> load(StreamController<ImageChunkEvent> chunkEvents) async {
@@ -82,9 +87,20 @@ class CachedImageProvider
 
   @override
   Future<CachedImageProvider> obtainKey(ImageConfiguration configuration) {
+    if (_localCacheKey == null && url.startsWith('local-library://cover/')) {
+      final library = LocalLibrary.instance;
+      final id = Uri.parse(url).pathSegments.single;
+      final book = library.index.book(id);
+      final root = book == null ? null : library.index.root(book.rootId);
+      return SynchronousFuture(CachedImageProvider._local(
+          url,
+          '$url#${root?.scannedAt.millisecondsSinceEpoch ?? 'removed'}',
+          headers,
+          sourceKey));
+    }
     return SynchronousFuture(this);
   }
 
   @override
-  String get key => url;
+  String get key => _localCacheKey ?? url;
 }

@@ -484,7 +484,7 @@ class FavoriteImageTile extends StatelessWidget {
       final library = LocalLibrary.instance;
       final book = library.index.book(image.otherInfo['comicId']);
       final root = book == null ? null : library.index.root(book.rootId);
-      if (book == null || root == null) {
+      if (book == null || root == null || root.needsReattach) {
         throw const FileSystemException('本地目录暂不可用，请重新关联');
       }
       final chapter = book.chapters.indexWhere(
@@ -736,7 +736,7 @@ class _ImageProvider extends BaseImageProvider<_ImageProvider> {
         final page = chapter?.pages
             .where((page) => page.id == image.otherInfo['localPageId'])
             .firstOrNull;
-        if (root == null || page == null) {
+        if (root == null || root.needsReattach || page == null) {
           throw const FileSystemException('原图片暂不可用，请重新关联本地目录');
         }
         final result = await library.images.load(root, page).single;

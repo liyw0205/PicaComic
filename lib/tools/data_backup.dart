@@ -9,6 +9,7 @@ import 'package:sqlite3/sqlite3.dart';
 import '../foundation/page_translation/translation_backup.dart';
 import '../foundation/page_translation/translation_provider.dart';
 import '../foundation/secret_store.dart';
+import '../foundation/local_library/index.dart';
 
 const backupManifestName = 'backup-manifest.json';
 
@@ -22,7 +23,8 @@ enum BackupCategory {
   sources('漫画源配置'),
   cookies('登录 Cookie'),
   translations('译文与术语'),
-  translationCredentials('翻译服务配置及 Key');
+  translationCredentials('翻译服务配置及 Key'),
+  localLibrary('本地漫画库索引');
 
   const BackupCategory(this.title);
   final String title;
@@ -40,6 +42,8 @@ Set<BackupCategory> inspectBackupCategories(Directory root, Map payload) {
     if (has('cookies.db')) BackupCategory.cookies,
     if (has('page_translation.db')) BackupCategory.translations,
     if (has('translation-provider.json')) BackupCategory.translationCredentials,
+    if (has(localLibraryBackupName)) BackupCategory.localLibrary,
+    if (has(localReadingBackupName)) BackupCategory.reading,
   };
   for (final dir in root.listSync().whereType<Directory>()) {
     final name = dir.uri.pathSegments.where((part) => part.isNotEmpty).last;
@@ -108,6 +112,9 @@ int? _metadataLimit(String name) => switch (name) {
       'appdata' => _backupSettingsBytes,
       backupManifestName => _backupManifestBytes,
       'translation-provider.json' => 128 * 1024,
+      localLibraryBackupName ||
+      localReadingBackupName =>
+        localLibraryBackupBytes,
       _ => null,
     };
 
@@ -820,6 +827,20 @@ Future<Map<String, dynamic>> extractDataBackup(String source, Directory root,
     }
     if (File('${root.path}/page_translation.db').existsSync()) {
       validateTranslationBackup('${root.path}/page_translation.db');
+    }
+    final localLibrary = File('${root.path}/$localLibraryBackupName');
+    if (localLibrary.existsSync()) {
+      if (await localLibrary.length() > localLibraryBackupBytes) {
+        throw const FormatException('本地库备份过大');
+      }
+      LocalLibraryBackup.decode(jsonDecode(await localLibrary.readAsString()));
+    }
+    final localReading = File('${root.path}/$localReadingBackupName');
+    if (localReading.existsSync()) {
+      if (await localReading.length() > localLibraryBackupBytes) {
+        throw const FormatException('本地阅读备份过大');
+      }
+      LocalReadingBackup.decode(jsonDecode(await localReading.readAsString()));
     }
     final translationConfig = File('${root.path}/translation-provider.json');
     if (translationConfig.existsSync()) {

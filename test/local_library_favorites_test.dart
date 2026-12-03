@@ -9,6 +9,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/local_library/library.dart';
 import 'package:pica_comic/foundation/local_library/location.dart';
 import 'package:pica_comic/foundation/local_library/scan.dart';
@@ -140,6 +141,10 @@ void main() {
       'local favorite saves original bytes, reloads missing copy and reopens stable page after reorder',
       (tester) async {
     final favorite = await save(tester);
+    final before = library.index.book(favorite.identity!.comicId)!;
+    final provider = CachedImageProvider(library.cover(before));
+    final oldKey = await provider.obtainKey(ImageConfiguration.empty);
+    final frozenKey = oldKey.key;
     final source = File('${media.path}/2/2.png');
     final stored = File('${root.path}/images/${favorite.imagePath}');
     await tester.runAsync(() async {
@@ -153,6 +158,9 @@ void main() {
           .writeAsBytes(image.encodePng(image.Image(width: 8, height: 8)));
       await scan();
     });
+    final changedKey = await provider.obtainKey(ImageConfiguration.empty);
+    expect(changedKey, isNot(oldKey));
+    expect(oldKey.key, frozenKey);
     final routes = _Routes();
     await tester.pumpWidget(MaterialApp(
         navigatorKey: App.navigatorKey,
