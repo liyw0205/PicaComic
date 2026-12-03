@@ -115,6 +115,7 @@ extension WorkReadingMarks on LocalFavoritesManager {
           row['updated_at']
         ]);
       }
+      _mergeFollowUpdateRecords(db);
     } finally {
       db.dispose();
     }

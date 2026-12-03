@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
@@ -8,6 +9,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
+import 'package:pica_comic/foundation/follow_updates/snapshot.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/download.dart';
@@ -29,6 +31,7 @@ import '../network/base_comic.dart';
 import '../network/webdav.dart';
 
 part 'reading_marks.dart';
+part 'follow_updates/storage.dart';
 
 String getCurTime() {
   return DateTime.now()
@@ -361,6 +364,11 @@ class LocalFavoritesManager {
   late Database _db;
   late String _deletionsPath;
   final marksVersion = ValueNotifier<int>(0);
+  final followUpdatesVersion = ValueNotifier<int>(0);
+  final _followOwner = Object();
+  int _followScopeEpoch = 0;
+  int _followNotificationDepth = 0;
+  bool _followNotificationPending = false;
   Map<WorkKey, ReadingMark>? _marksCache;
 
   bool _isOpen = false;
@@ -370,6 +378,7 @@ class LocalFavoritesManager {
   static String _identifier(String name) => '"${name.replaceAll('"', '""')}"';
 
   void close() {
+    _followScopeEpoch++;
     _marksCache = null;
     if (_isOpen) {
       _db.dispose();
@@ -414,6 +423,7 @@ class LocalFavoritesManager {
     );
     _checkAndCreate();
     marksVersion.value++;
+    _notifyFollowUpdates();
     if (importLegacy) await readData();
   }
 
@@ -436,6 +446,10 @@ class LocalFavoritesManager {
       _db.execute('''CREATE TABLE IF NOT EXISTS marks.works (
         source TEXT NOT NULL, target TEXT NOT NULL, state INTEGER NOT NULL,
         labels TEXT NOT NULL, updated_at INTEGER NOT NULL,
+        PRIMARY KEY (source, target)
+      )''');
+      _db.execute('''CREATE TABLE IF NOT EXISTS marks.follow_updates (
+        source TEXT NOT NULL, target TEXT NOT NULL, record TEXT NOT NULL,
         PRIMARY KEY (source, target)
       )''');
       final tables = _getTablesWithDB();
@@ -631,6 +645,7 @@ class LocalFavoritesManager {
             }
           });
         } finally {
+          _followScopeEpoch++;
           _modifiedAfterLastCache = true;
         }
       }, suppressSync: true, operationName: 'favorites-import');
@@ -639,6 +654,7 @@ class LocalFavoritesManager {
   Future<void> mergeFrom(String sourcePath) => DataMaintenance.run(() {
         final source = sqlite3.open(sourcePath, mode: OpenMode.readOnly);
         Database? sourceDeletions;
+        var merged = false;
         try {
           final tables = source
               .select(
@@ -717,11 +733,14 @@ class LocalFavoritesManager {
               }
             }
           });
+          merged = true;
         } finally {
           sourceDeletions?.dispose();
           source.dispose();
+          _followScopeEpoch++;
           _modifiedAfterLastCache = true;
           _invalidateMarks();
+          if (merged) _notifyFollowUpdates();
         }
       }, suppressSync: true, operationName: 'favorites-import');
 
@@ -931,6 +950,7 @@ class LocalFavoritesManager {
   }
 
   void _createFolderTable(String name) {
+    _followScopeEpoch++;
     _db.execute("""
       create table ${_identifier(name)}(
         target text,
@@ -1051,6 +1071,7 @@ class LocalFavoritesManager {
       order
     ]);
     _modifiedAfterLastCache = true;
+    _followScopeEpoch++;
     return true;
   }
 
@@ -1222,6 +1243,7 @@ class LocalFavoritesManager {
       drop table ${_identifier(name)};
     """);
     });
+    _followScopeEpoch++;
     _modifiedAfterLastCache = true;
     await saveData();
   }
@@ -1271,6 +1293,7 @@ class LocalFavoritesManager {
   }
 
   void _deleteComicWithTarget(String folder, String target, FavoriteType type) {
+    _followScopeEpoch++;
     final deletedAt = _nextSyncTime();
     for (final row in _matchingRows(folder, target, type)) {
       _recordDeletion(
@@ -1312,12 +1335,15 @@ class LocalFavoritesManager {
             _db.execute('DROP TABLE ${_identifier(folder)};');
           }
           _db.execute('delete from folder_sync; delete from folder_order;');
+          _db.execute('DELETE FROM marks.follow_updates;');
           _db.execute(
               "UPDATE marks.works SET state = 0, labels = '[]', "
               "updated_at = max(updated_at + 1, ?)",
               [DateTime.now().microsecondsSinceEpoch]);
         });
         _invalidateMarks();
+        _followScopeEpoch++;
+        _notifyFollowUpdates();
         _modifiedAfterLastCache = true;
         await saveData();
       });
@@ -1378,6 +1404,7 @@ class LocalFavoritesManager {
         where folder_name = ?;
       ''', [after, before]);
     });
+    _followScopeEpoch++;
     await saveData();
   }
 
