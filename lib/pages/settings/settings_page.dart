@@ -30,6 +30,8 @@ import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/atomic_file.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:pica_comic/tools/data_backup.dart';
+import 'package:pica_comic/foundation/comment_snapshots/database.dart'
+    show commentSnapshotDatabaseName;
 import 'package:url_launcher/url_launcher_string.dart';
 import '../../comic_source/comic_source.dart';
 import '../../foundation/app.dart';

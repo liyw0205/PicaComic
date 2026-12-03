@@ -4,14 +4,32 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/comment_snapshots/database.dart';
+import 'package:pica_comic/foundation/comment_snapshots/store.dart';
+import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/page_translation/translation_provider.dart';
+import 'package:pica_comic/foundation/secret_store.dart';
 import 'package:pica_comic/pages/settings/settings_page.dart';
 import 'package:pica_comic/tools/data_backup.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/sqlite3.dart';
+
+class _FailingSecrets extends MemorySecretStore {
+  bool fail = false;
+  @override
+  Future<void> write(String key, String value) async {
+    if (fail && key == translationConfigSecret) {
+      fail = false;
+      throw StateError('fixture credentials failure');
+    }
+    await super.write(key, value);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -33,7 +51,11 @@ void main() {
     histories.close();
     HistoryManager.cache = null;
   });
-  tearDownAll(() => root.delete(recursive: true));
+  tearDownAll(() async {
+    await DataMaintenance.waitForIdle();
+    CommentSnapshotStore.instance.closeForRestore();
+    await root.delete(recursive: true);
+  });
   History entry(String id) =>
       History(HistoryType.picacg, DateTime(2025), id, '', '', 1, 1, id);
 
@@ -91,6 +113,51 @@ void main() {
     expect(histories.getPage().single.target, 'read');
   });
 
+  test(
+      'comment snapshots export and restore only when their category is chosen',
+      () async {
+    final snapshots = CommentSnapshotStore.instance;
+    final savedScope = CommentSnapshotScope.comic('source', 'saved');
+    final localScope = CommentSnapshotScope.comic('source', 'local');
+    await snapshots.savePage(snapshots.begin(savedScope, title: 'Saved'),
+        CommentSnapshotPage(1, [SavedComment(content: 'archive text')]),
+        savedAt: DateTime.fromMillisecondsSinceEpoch(3000));
+    final out = '${root.path}/comments.picadata';
+    await exportDataToFile(false, out,
+        categories: {BackupCategory.browsing, BackupCategory.commentSnapshots});
+
+    final extracted = Directory('${root.path}/comments-extracted');
+    await extractDataBackup(out, extracted);
+    final payload =
+        jsonDecode(await File('${extracted.path}/appdata').readAsString())
+            as Map;
+    expect(inspectBackupCategories(extracted, payload),
+        {BackupCategory.browsing, BackupCategory.commentSnapshots});
+    validateCommentSnapshotDatabaseFile(
+        '${extracted.path}/$commentSnapshotDatabaseName');
+
+    await snapshots.delete(savedScope);
+    await snapshots.savePage(snapshots.begin(localScope, title: 'Local'),
+        CommentSnapshotPage(1, [SavedComment(content: 'local text')]));
+    expect(
+        await importDataResult(out,
+            chooseCategories: (available) async => {BackupCategory.browsing}),
+        DataImportResult.imported);
+    expect(snapshots.snapshot(savedScope), isNull);
+    expect(snapshots.readPage(localScope, 1)!.comments.single.content,
+        'local text');
+
+    expect(
+        await importDataResult(out,
+            chooseCategories: (available) async =>
+                {BackupCategory.commentSnapshots}),
+        DataImportResult.imported);
+    expect(snapshots.readPage(savedScope, 1)!.comments.single.content,
+        'archive text');
+    expect(snapshots.readPage(localScope, 1)!.comments.single.content,
+        'local text');
+  });
+
   test('incomplete selective archive fails validation', () async {
     final stage = await Directory('${root.path}/stage').create();
     await File('${stage.path}/appdata')
@@ -100,6 +167,76 @@ void main() {
     await writeDataBackupArchive(stage, out);
     await expectLater(extractDataBackup(out, Directory('${root.path}/broken')),
         throwsFormatException);
+  });
+
+  test('legacy archive without comments keeps snapshots and active writer',
+      () async {
+    final snapshots = CommentSnapshotStore.instance;
+    final scope = CommentSnapshotScope.comic('source', 'legacy-kept');
+    final writer = snapshots.begin(scope);
+    await snapshots.savePage(
+        writer, CommentSnapshotPage(1, [SavedComment(content: 'kept')]));
+    final stage = await root.createTemp('legacy-');
+    await File('${stage.path}/appdata')
+        .writeAsString(jsonEncode(appdata.toJson()));
+    await histories.snapshotCategoriesTo('${stage.path}/history.db',
+        reading: false, browsing: true, images: false);
+    final out = '${root.path}/legacy.picadata';
+    await writeDataBackupArchive(stage, out);
+    expect(
+        await importDataResult(out, chooseCategories: (available) async {
+          expect(available, isNot(contains(BackupCategory.commentSnapshots)));
+          return {BackupCategory.browsing};
+        }),
+        DataImportResult.imported);
+    expect(snapshots.readPage(scope, 1)!.comments.single.content, 'kept');
+    expect(
+        await snapshots.savePage(writer,
+            CommentSnapshotPage(2, [SavedComment(content: 'still current')])),
+        CommentSnapshotSaveResult.saved);
+  });
+
+  test('later restore failure rolls back comments and invalidates old writer',
+      () async {
+    final previousSecrets = SecretStoreRegistry.instance;
+    final secrets = _FailingSecrets();
+    SecretStoreRegistry.configure(secrets);
+    addTearDown(() => SecretStoreRegistry.configure(previousSecrets));
+    const incoming = TranslationConfig(
+        'https://example.org', 'new-model', 'new-key', 'English');
+    const original = TranslationConfig(
+        'https://example.org', 'old-model', 'old-key', 'English');
+    await incoming.save();
+    final snapshots = CommentSnapshotStore.instance;
+    final scope = CommentSnapshotScope.comic('source', 'rollback');
+    await snapshots.savePage(snapshots.begin(scope),
+        CommentSnapshotPage(1, [SavedComment(content: 'incoming')]),
+        savedAt: DateTime.fromMillisecondsSinceEpoch(3000));
+    final out = '${root.path}/comments-rollback.picadata';
+    await exportDataToFile(false, out, categories: {
+      BackupCategory.commentSnapshots,
+      BackupCategory.translationCredentials
+    });
+    await original.save();
+    final writer = snapshots.begin(scope);
+    await snapshots.savePage(
+        writer, CommentSnapshotPage(1, [SavedComment(content: 'original')]),
+        savedAt: DateTime.fromMillisecondsSinceEpoch(1000));
+    final observed = <String>[];
+    void observe() =>
+        observed.add(snapshots.readPage(scope, 1)!.comments.single.content);
+    snapshots.addListener(observe);
+    addTearDown(() => snapshots.removeListener(observe));
+    secrets.fail = true;
+    expect(await importDataResult(out), DataImportResult.failed);
+    expect(snapshots.readPage(scope, 1)!.comments.single.content, 'original');
+    expect(observed, ['original']);
+    expect((await TranslationConfig.load())!.key, original.key);
+    expect(
+        await snapshots.savePage(
+            writer, CommentSnapshotPage(2, [SavedComment(content: 'late')])),
+        CommentSnapshotSaveResult.stale);
+    expect(snapshots.readPage(scope, 2), isNull);
   });
 
   test('image category restores referenced picture bytes and keeps other files',

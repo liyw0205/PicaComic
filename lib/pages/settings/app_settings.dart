@@ -961,6 +961,8 @@ Future<void> exportDataSetting(BuildContext context) async {
   final available = BackupCategory.values.toSet();
   if (!File('${App.dataPath}/page_translation.db').existsSync())
     available.remove(BackupCategory.translations);
+  if (!File('${App.dataPath}/$commentSnapshotDatabaseName').existsSync())
+    available.remove(BackupCategory.commentSnapshots);
   try {
     if ((await TranslationConfig.load())?.valid != true)
       available.remove(BackupCategory.translationCredentials);

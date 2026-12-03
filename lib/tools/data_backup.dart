@@ -6,6 +6,7 @@ import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/sqlite3.dart';
+import '../foundation/comment_snapshots/database.dart';
 import '../foundation/page_translation/translation_backup.dart';
 import '../foundation/page_translation/translation_provider.dart';
 import '../foundation/secret_store.dart';
@@ -24,7 +25,8 @@ enum BackupCategory {
   cookies('登录 Cookie'),
   translations('译文与术语'),
   translationCredentials('翻译服务配置及 Key'),
-  localLibrary('本地漫画库索引');
+  localLibrary('本地漫画库索引'),
+  commentSnapshots('评论快照');
 
   const BackupCategory(this.title);
   final String title;
@@ -44,6 +46,7 @@ Set<BackupCategory> inspectBackupCategories(Directory root, Map payload) {
     if (has('translation-provider.json')) BackupCategory.translationCredentials,
     if (has(localLibraryBackupName)) BackupCategory.localLibrary,
     if (has(localReadingBackupName)) BackupCategory.reading,
+    if (has(commentSnapshotDatabaseName)) BackupCategory.commentSnapshots,
   };
   for (final dir in root.listSync().whereType<Directory>()) {
     final name = dir.uri.pathSegments.where((part) => part.isNotEmpty).last;
@@ -67,6 +70,10 @@ Set<BackupCategory> inspectBackupCategories(Directory root, Map payload) {
     } finally {
       db.dispose();
     }
+  }
+  if (has(commentSnapshotDatabaseName)) {
+    validateCommentSnapshotDatabaseFile(
+        '${root.path}/$commentSnapshotDatabaseName');
   }
   if (payload['backupCategories'] case final List declared) {
     result.removeWhere((category) => !declared.contains(category.name));
@@ -808,16 +815,22 @@ Future<Map<String, dynamic>> extractDataBackup(String source, Directory root,
     for (final entry in {
       'local_favorite.db': 'folder_order',
       'history.db': 'history',
-      'cookies.db': 'cookies'
+      'cookies.db': 'cookies',
+      commentSnapshotDatabaseName: 'snapshots',
     }.entries) {
       final file = File('${root.path}/${entry.key}');
       if (file.existsSync()) {
         checkBackupDatabase(file.path, entry.value);
       } else if (manifest.isNotEmpty &&
           !selective &&
-          entry.key != 'cookies.db') {
+          entry.key != 'cookies.db' &&
+          entry.key != commentSnapshotDatabaseName) {
         throw FormatException('Missing ${entry.key}');
       }
+    }
+    final commentSnapshots = File('${root.path}/$commentSnapshotDatabaseName');
+    if (commentSnapshots.existsSync()) {
+      validateCommentSnapshotDatabaseFile(commentSnapshots.path);
     }
     final favoriteDeletions = File('${root.path}/local_favorite.db.deletions');
     final marks = File('${root.path}/local_favorite.db.marks');

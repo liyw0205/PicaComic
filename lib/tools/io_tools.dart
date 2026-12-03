@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
+import 'package:pica_comic/foundation/comment_snapshots/store.dart';
 import 'package:pica_comic/foundation/page_translation/page_translation.dart';
 import 'package:pica_comic/foundation/page_translation/translation_backup.dart';
 import 'package:pica_comic/foundation/page_translation/translation_provider.dart';
@@ -329,6 +330,10 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
           await File('${stage.path}/translation-provider.json')
               .writeAsString(jsonEncode(config.toJson()), flush: true);
         }
+        if (categories?.contains(BackupCategory.commentSnapshots) == true) {
+          await CommentSnapshotStore.instance
+              .snapshotTo('${stage.path}/$commentSnapshotDatabaseName');
+        }
         final reading = includes(BackupCategory.reading);
         if (categories?.contains(BackupCategory.localLibrary) == true) {
           final data = LocalLibrary.instance.index.exportLibrary();
@@ -493,10 +498,12 @@ Future<DataImportResult> importDataResult(String? filePath,
     var reloadSources = true;
     var reloadDownloads = true;
     var importTranslations = false;
+    var importCommentSnapshots = false;
     var libraryRestoring = false;
     var importLocalLibrary = false;
     var localRestoring = false;
     VoidCallback? resumeLocalNotifications;
+    VoidCallback? resumeCommentSnapshotNotifications;
     final trustedRestoreRoots = <String>[
       if (DownloadManager().path != null) DownloadManager().path!,
     ];
@@ -504,6 +511,9 @@ Future<DataImportResult> importDataResult(String? filePath,
     Future<void> reopenDataFiles() async {
       if (importLocalLibrary) LocalLibrary.instance.index.reopenForRestore();
       if (importTranslations) PageTranslation.instance.reopenForRestore();
+      if (importCommentSnapshots) {
+        CommentSnapshotStore.instance.reopenForRestore();
+      }
       final futures = [
         if (importFavorites) LocalFavoritesManager().init(importLegacy: false),
         if (importHistory) HistoryManager().init(importLegacy: false),
@@ -522,6 +532,9 @@ Future<DataImportResult> importDataResult(String? filePath,
     void closeDatabases() {
       if (importLocalLibrary) LocalLibrary.instance.index.closeForRestore();
       if (importTranslations) PageTranslation.instance.closeForRestore();
+      if (importCommentSnapshots) {
+        CommentSnapshotStore.instance.closeForRestore();
+      }
       if (importFavorites) LocalFavoritesManager().close();
       if (importHistory) HistoryManager().close();
       if (reloadCookies) SingleInstanceCookieJar.instance?.dispose();
@@ -572,6 +585,12 @@ Future<DataImportResult> importDataResult(String? filePath,
       reloadDownloads = reloadSources || includes(BackupCategory.downloads);
       importTranslations = includes(BackupCategory.translations) &&
           File('${extracted.path}/page_translation.db').existsSync();
+      importCommentSnapshots = includes(BackupCategory.commentSnapshots) &&
+          File('${extracted.path}/$commentSnapshotDatabaseName').existsSync();
+      if (importCommentSnapshots) {
+        resumeCommentSnapshotNotifications =
+            CommentSnapshotStore.instance.deferNotifications();
+      }
       final importTranslationConfig =
           includes(BackupCategory.translationCredentials) &&
               File('${extracted.path}/translation-provider.json').existsSync();
@@ -604,6 +623,8 @@ Future<DataImportResult> importDataResult(String? filePath,
       }
       final mergedTranslationPath = '${work.path}/page_translation.db';
       final mergedLocalPath = '${work.path}/local_library.db';
+      final mergedCommentSnapshotsPath =
+          '${work.path}/$commentSnapshotDatabaseName';
       if (importLocalLibrary) {
         final local = LocalLibrary.instance;
         resumeLocalNotifications = local.index.deferNotifications();
@@ -626,6 +647,18 @@ Future<DataImportResult> importDataResult(String? filePath,
         PageTranslation.instance.snapshotTo(mergedTranslationPath);
         mergeTranslationBackup(
             mergedTranslationPath, '${extracted.path}/page_translation.db');
+      }
+      if (importCommentSnapshots) {
+        await CommentSnapshotStore.instance
+            .snapshotTo(mergedCommentSnapshotsPath);
+        final stagedSnapshots =
+            CommentSnapshotStore(mergedCommentSnapshotsPath);
+        try {
+          await stagedSnapshots
+              .mergeFrom('${extracted.path}/$commentSnapshotDatabaseName');
+        } finally {
+          stagedSnapshots.closeForRestore();
+        }
       }
       final candidate = Appdata()
         ..settings = List.of(appdata.settings)
@@ -690,6 +723,9 @@ Future<DataImportResult> importDataResult(String? filePath,
           '${App.dataPath}/local_library.db': mergedLocalPath,
         if (importTranslations)
           '${App.dataPath}/page_translation.db': mergedTranslationPath,
+        if (importCommentSnapshots)
+          '${App.dataPath}/$commentSnapshotDatabaseName':
+              mergedCommentSnapshotsPath,
         if (importFavorites) ...{
           '${App.dataPath}/local_favorite.db': mergedFavoritePath,
           '${App.dataPath}/local_favorite.db.deletions':
@@ -823,6 +859,7 @@ Future<DataImportResult> importDataResult(String? filePath,
     } finally {
       if (localRestoring) LocalLibrary.instance.finishRestore();
       resumeLocalNotifications?.call();
+      resumeCommentSnapshotNotifications?.call();
       resumeReaderSettings();
       resumeReadingHistory();
       resumeFollowUpdates();
