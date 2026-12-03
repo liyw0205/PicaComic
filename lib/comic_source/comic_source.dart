@@ -49,6 +49,12 @@ typedef CommentsLoader = Future<Res<List<Comment>>> Function(
 typedef SendCommentFunc = Future<Res<bool>> Function(
     String id, String? subId, String content, String? replyTo);
 
+typedef ChapterCommentsLoader = Future<Res<List<Comment>>> Function(
+    String comicId, String chapterId, int page, String? replyTo);
+
+typedef SendChapterCommentFunc = Future<Res<bool>> Function(
+    String comicId, String chapterId, String content, String? replyTo);
+
 typedef GetImageLoadingConfigFunc = FutureOr<Map<String, dynamic>> Function(
     String imageKey, String comicId, String epId);
 typedef GetThumbnailLoadingConfigFunc = Map<String, dynamic> Function(
@@ -180,6 +186,10 @@ class ComicSource {
 
   final SendCommentFunc? sendCommentFunc;
 
+  final ChapterCommentsLoader? chapterCommentsLoader;
+
+  final SendChapterCommentFunc? sendChapterCommentFunc;
+
   final RegExp? idMatcher;
 
   final Widget Function(BuildContext context, String id, String? cover)?
@@ -303,7 +313,9 @@ class ComicSource {
       this.url,
       this.version,
       this.commentsLoader,
-      this.sendCommentFunc)
+      this.sendCommentFunc,
+      {this.chapterCommentsLoader,
+      this.sendChapterCommentFunc})
       : initData = null,
         comicTileBuilderOverride = null,
         idMatcher = null,
@@ -329,6 +341,8 @@ class ComicSource {
     this.version = '',
     this.commentsLoader,
     this.sendCommentFunc,
+    this.chapterCommentsLoader,
+    this.sendChapterCommentFunc,
     this.initData,
     this.comicTileBuilderOverride,
     this.idMatcher,
@@ -354,6 +368,8 @@ class ComicSource {
         version = "",
         commentsLoader = null,
         sendCommentFunc = null,
+        chapterCommentsLoader = null,
+        sendChapterCommentFunc = null,
         initData = null,
         comicTileBuilderOverride = null,
         idMatcher = null,

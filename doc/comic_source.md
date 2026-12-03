@@ -12,6 +12,19 @@ v3.1.0版本对自定义漫画源功能进行了大幅改造
 
 模板中有详细的注释, 没必要在这里重复说明
 
+### 章节评论（开发中）
+
+源解析器已支持两个独立的可选函数，阅读器入口尚未接入，完整功能未发布。两项不声明或不是函数时视为不支持；旧 `comic.loadComments(id, subId, page, replyTo)` 与 `comic.sendComment(...)` 保持原义，普通 subId 不会被改作章节 ID。
+
+| 函数 | 参数与返回 |
+| --- | --- |
+| `comic.loadChapterComments(comicId, epId, page, replyTo)` | 作品 ID、稳定章节 ID、从 1 开始的页码及可空的回复 ID；返回 `{ comments: [...], maxPage: 3 }`，未知总页数时可省略 `maxPage` |
+| `comic.sendChapterComment(comicId, epId, content, replyTo)` | 作品 ID、稳定章节 ID、非空白内容及可空的回复 ID；正常结束视为成功，也可返回 `true`，明确返回 `false` 或抛错视为失败 |
+
+评论至少包含字符串 `content`；`userName`、`avatar`、`time` 为可选字符串，`replyCount` 为可选非负整数，`id` 为可选字符串或整数。`comments: []` 是合法空结果，`maxPage: 0` 只用于空结果；缺失评论列表或结构错误不是成功空页。失败应抛错，不能把网络错误转换成空评论。
+
+调用绑定声明该能力的源实例，移除或同 key 替换后旧调用失效。完整接入顺序及验收见[评论方案](source-comments.md)。
+
 ## API
 
 所有的API都可以在本项目`/assets/init.js`中找到

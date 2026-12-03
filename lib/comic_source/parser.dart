@@ -119,7 +119,8 @@ class ComicSourceParser {
       final commentsLoader = _parseCommentsLoader();
       final sendCommentFunc = _parseSendCommentFunc();
 
-      var source = ComicSource(
+      late final ComicSource source;
+      source = ComicSource(
           _name!,
           key,
           account,
@@ -138,7 +139,9 @@ class ComicSourceParser {
           url ?? "",
           version ?? "1.0.0",
           commentsLoader,
-          sendCommentFunc);
+          sendCommentFunc,
+          chapterCommentsLoader: _parseChapterCommentsLoader(() => source),
+          sendChapterCommentFunc: _parseSendChapterCommentFunc(() => source));
 
       await source.loadData();
 
@@ -652,6 +655,98 @@ class ComicSourceParser {
         return const Res.error("Comic Source Not Found");
       }
       return source.runWithLoginRetry(func, requireLogin: false);
+    };
+  }
+
+  ChapterCommentsLoader? _parseChapterCommentsLoader(
+      ComicSource Function() owner) {
+    final key = _key!;
+    if (JsEngine().runCode(
+            'typeof ComicSource.sources.$key.comic.loadChapterComments === "function"') !=
+        true) {
+      return null;
+    }
+    return (comicId, chapterId, page, replyTo) async {
+      if (comicId.isEmpty || chapterId.isEmpty || page < 1) {
+        return const Res.error('Invalid chapter comments request');
+      }
+      final source = owner();
+      return source.runWithLoginRetry(() async {
+        try {
+          final result = await JsEngine().runCode('''
+            ComicSource.sources.$key.comic.loadChapterComments(
+              ${jsonEncode(comicId)}, ${jsonEncode(chapterId)},
+              ${jsonEncode(page)}, ${jsonEncode(replyTo)})
+          ''');
+          if (result is! Map || result['comments'] is! List) {
+            return const Res.error('Invalid chapter comments response');
+          }
+          final maxPage = result['maxPage'];
+          if (maxPage != null && (maxPage is! int || maxPage < 0)) {
+            return const Res.error('Invalid chapter comments pagination');
+          }
+          final comments = (result['comments'] as List).map((value) {
+            if (value is! Map ||
+                value['content'] is! String ||
+                (value['userName'] != null && value['userName'] is! String) ||
+                (value['avatar'] != null && value['avatar'] is! String) ||
+                (value['time'] != null && value['time'] is! String) ||
+                (value['replyCount'] != null &&
+                    (value['replyCount'] is! int || value['replyCount'] < 0)) ||
+                (value['id'] != null &&
+                    value['id'] is! String &&
+                    value['id'] is! int)) {
+              throw const FormatException('Invalid chapter comment');
+            }
+            return Comment(
+              value['userName'] ?? '',
+              value['avatar'],
+              value['content'],
+              value['time'],
+              value['replyCount'],
+              value['id']?.toString(),
+            );
+          }).toList();
+          if (maxPage == 0 && comments.isNotEmpty) {
+            return const Res.error('Invalid chapter comments pagination');
+          }
+          return Res(comments, subData: maxPage);
+        } catch (error, stack) {
+          log('${safeNetworkError(error)}\n$stack', 'Network', LogLevel.error);
+          return Res<List<Comment>>.error(error.toString());
+        }
+      }, requireLogin: false);
+    };
+  }
+
+  SendChapterCommentFunc? _parseSendChapterCommentFunc(
+      ComicSource Function() owner) {
+    final key = _key!;
+    if (JsEngine().runCode(
+            'typeof ComicSource.sources.$key.comic.sendChapterComment === "function"') !=
+        true) {
+      return null;
+    }
+    return (comicId, chapterId, content, replyTo) async {
+      if (comicId.isEmpty || chapterId.isEmpty || content.trim().isEmpty) {
+        return const Res.error('Invalid chapter comment request');
+      }
+      final source = owner();
+      return source.runWithLoginRetry(() async {
+        try {
+          final result = await JsEngine().runCode('''
+            ComicSource.sources.$key.comic.sendChapterComment(
+              ${jsonEncode(comicId)}, ${jsonEncode(chapterId)},
+              ${jsonEncode(content)}, ${jsonEncode(replyTo)})
+          ''');
+          return result == false
+              ? const Res<bool>.error('Failed to send chapter comment')
+              : const Res(true);
+        } catch (error, stack) {
+          log('${safeNetworkError(error)}\n$stack', 'Network', LogLevel.error);
+          return Res<bool>.error(error.toString());
+        }
+      }, requireLogin: false);
     };
   }
 
