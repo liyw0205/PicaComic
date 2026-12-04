@@ -29,6 +29,12 @@ class _PicacgSettingsState extends State<PicacgSettings> {
           onTap: () => context.to(() => const PicacgLeaveMessagesPage()),
         ),
         ListTile(
+          leading: const Icon(Icons.comment_outlined),
+          title: Text("我的评论".tl),
+          trailing: const Icon(Icons.arrow_right),
+          onTap: () => context.to(() => const PicacgMyCommentsPage()),
+        ),
+        ListTile(
           leading: const Icon(Icons.dns),
           title: Text("设置分流".tl),
           trailing: Select(

@@ -385,6 +385,126 @@ class LeaveMessages {
   }
 }
 
+class PicacgUserComment {
+  const PicacgUserComment({
+    required this.id,
+    required this.content,
+    required this.comicId,
+    required this.comicTitle,
+    required this.time,
+    required this.likes,
+    required this.replies,
+    required this.isLiked,
+  });
+
+  final String id;
+  final String content;
+  final String comicId;
+  final String comicTitle;
+  final String time;
+  final int likes;
+  final int replies;
+  final bool isLiked;
+
+  factory PicacgUserComment.fromJson(dynamic value) {
+    Map<String, dynamic> asMap(dynamic value) {
+      if (value is Map<String, dynamic>) return value;
+      if (value is Map) return value.cast<String, dynamic>();
+      throw const FormatException('Invalid user comment');
+    }
+
+    final json = asMap(value);
+    final comic = asMap(json['_comic']);
+    final id = json['_id'];
+    final content = json['content'];
+    final comicId = comic['_id'];
+    final comicTitle = comic['title'];
+    final time = json['created_at'];
+    if (id is! String ||
+        id.isEmpty ||
+        content is! String ||
+        comicId is! String ||
+        comicId.isEmpty ||
+        comicTitle is! String ||
+        time is! String) {
+      throw const FormatException('Invalid user comment fields');
+    }
+    int readCount(String key) {
+      final value = json[key];
+      final parsed = value is int ? value : int.tryParse('$value');
+      if (parsed == null || parsed < 0) {
+        throw const FormatException('Invalid user comment count');
+      }
+      return parsed;
+    }
+
+    return PicacgUserComment(
+      id: id,
+      content: content,
+      comicId: comicId,
+      comicTitle: comicTitle,
+      time: time,
+      likes: readCount('likesCount'),
+      replies: readCount('commentsCount'),
+      isLiked: json['isLiked'] == true,
+    );
+  }
+
+  Comment toComment(Profile? profile) => Comment(
+        profile?.name ?? 'Unknown',
+        profile?.avatarUrl ?? defaultAvatarUrl,
+        profile?.id ?? '',
+        profile?.level ?? 0,
+        content,
+        replies,
+        id,
+        isLiked,
+        likes,
+        profile?.frameUrl,
+        profile?.slogan,
+        time,
+      );
+}
+
+class PicacgUserComments {
+  const PicacgUserComments({
+    required this.page,
+    required this.pages,
+    required this.items,
+  });
+
+  final int page;
+  final int pages;
+  final List<PicacgUserComment> items;
+
+  factory PicacgUserComments.fromJson(
+      Map<String, dynamic> json, int requestedPage) {
+    final data = json['data'];
+    final commentsValue = data is Map ? data['comments'] : null;
+    if (commentsValue is! Map) {
+      throw const FormatException('Invalid user comments response');
+    }
+    int readInt(String key, int fallback, {required int minimum}) {
+      final value = commentsValue[key] ?? fallback;
+      final parsed = value is int ? value : int.tryParse('$value');
+      if (parsed == null || parsed < minimum) {
+        throw const FormatException('Invalid user comments pagination');
+      }
+      return parsed;
+    }
+
+    final docs = commentsValue['docs'];
+    if (docs is! List || requestedPage < 1) {
+      throw const FormatException('Invalid user comments response');
+    }
+    return PicacgUserComments(
+      page: readInt('page', requestedPage, minimum: 1),
+      pages: readInt('pages', 0, minimum: 0),
+      items: List.unmodifiable(docs.map(PicacgUserComment.fromJson)),
+    );
+  }
+}
+
 class GameItemBrief {
   String id;
   String iconUrl;

@@ -625,6 +625,20 @@ class PicacgNetwork {
   Future<bool> sendLeaveMessage(String content) =>
       comment(picacgLeaveMessageComicId, content, false);
 
+  Future<Res<PicacgUserComments>> getMyComments(int page) async {
+    if (page < 1) return const Res.error('Invalid page');
+    final response = await get(
+      '$apiUrl/users/my-comments?page=$page',
+      expiredTime: CacheExpiredTime.no,
+    );
+    if (response.error) return Res.fromErrorRes(response);
+    try {
+      return Res(PicacgUserComments.fromJson(response.data, page));
+    } catch (_) {
+      return const Res.error('评论数据格式错误');
+    }
+  }
+
   /// 获取收藏夹
   Future<Res<List<ComicItemBrief>>> getFavorites(
       int page, bool newToOld) async {
