@@ -103,6 +103,7 @@ class _NhSettingsState extends State<NhSettings> {
         ValueListenableBuilder(
           valueListenable: NhentaiTagSettings.changes,
           builder: (context, _, __) => SwitchListTile(
+            key: const ValueKey("settings-nh-tag-stack"),
             secondary: const Icon(Icons.layers_outlined),
             title: Text('点标签时叠加到当前标签'.tl),
             value: NhentaiTagSettings.stackEnabled,
@@ -124,7 +125,7 @@ class _NhSettingsState extends State<NhSettings> {
         ),
         ListTile(
           leading: const Icon(Icons.delete_forever),
-          title: Text("${"删除".tl} cookie"),
+          title: Text("删除 cookie".tl),
           onTap: () => deleteAllCookie(),
           trailing: const Icon(Icons.arrow_right),
         )

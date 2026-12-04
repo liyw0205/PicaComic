@@ -118,6 +118,7 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
       children: [
         const Divider(),
         ListTile(
+          key: ValueKey("settings-custom-source-${source.key}"),
           title: Text(source.name),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
@@ -135,7 +136,8 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
                 message: "Update",
                 child: IconButton(
                     onPressed: () {
-                      unawaited(update(source));
+                      unawaited(
+                          update(source, onChanged: _refreshSourceSettings));
                     },
                     icon: const Icon(Icons.update)),
               ),
@@ -158,6 +160,14 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
     );
   }
 
+  void _refreshSourceSettings() {
+    if (!mounted) return;
+    setState(() {});
+    context
+        .findAncestorStateOfType<_SettingsPageState>()
+        ?._refreshSettingsSearch();
+  }
+
   Future<void> delete(ComicSource source) {
     showConfirmDialog(App.globalContext!, "删除".tl, "要删除此漫画源吗?".tl, () {
       unawaited(() async {
@@ -171,6 +181,8 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
           MyApp.updater?.call();
         } catch (e) {
           showToast(message: e.toString());
+        } finally {
+          _refreshSourceSettings();
         }
       }());
     });
@@ -207,10 +219,13 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
       if (dialogContext.mounted) Navigator.pop(dialogContext);
     } catch (e) {
       showToast(message: e.toString());
+    } finally {
+      _refreshSourceSettings();
     }
   }
 
-  static Future<void> update(ComicSource source) async {
+  static Future<void> update(ComicSource source,
+      {VoidCallback? onChanged}) async {
     if (!source.url.isURL) {
       showToast(message: "Invalid url config");
       return;
@@ -269,6 +284,8 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
             ComicSource.sources.insert(index, source);
           }
           if (!cancel) showToast(message: e.toString());
+        } finally {
+          onChanged?.call();
         }
       }
       controller.close();
@@ -400,9 +417,13 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
   Future<void> addSource(String js, String fileName) async {
     var comicSource = await ComicSourceParser().createAndParse(js, fileName);
     ComicSource.sources.add(comicSource);
-    await _addAllPagesWithComicSource(comicSource);
-    await appdata.updateSettings();
-    MyApp.updater?.call();
+    try {
+      await _addAllPagesWithComicSource(comicSource);
+      await appdata.updateSettings();
+      MyApp.updater?.call();
+    } finally {
+      _refreshSourceSettings();
+    }
   }
 }
 
@@ -533,6 +554,7 @@ class _BuiltInSourcesState extends State<_BuiltInSources> {
   Widget buildTile(int index) {
     var key = builtInSources[index];
     return ListTile(
+      key: ValueKey("settings-built-in-source-$key"),
       title: Text(ComicSource.builtIn.firstWhere((e) => e.key == key).name.tl),
       trailing: Switch(
         value: appdata.appSettings.isComicSourceEnabled(key),
@@ -560,14 +582,17 @@ class _BuiltInSourcesState extends State<_BuiltInSources> {
       }
       if (mounted) {
         setState(() {});
-        context
-            .findAncestorStateOfType<_ComicSourceSettingsState>()
-            ?.setState(() {});
       }
     } catch (e) {
       if (mounted) showToast(message: e.toString());
     } finally {
       isLoading = false;
+      if (mounted) {
+        setState(() {});
+        context
+            .findAncestorStateOfType<_ComicSourceSettingsState>()
+            ?._refreshSourceSettings();
+      }
     }
   }
 }

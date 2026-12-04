@@ -38,6 +38,8 @@ import 'package:url_launcher/url_launcher_string.dart';
 import '../../comic_source/comic_source.dart';
 import '../../foundation/app.dart';
 import '../../foundation/local_favorites.dart';
+import '../../foundation/read_progress_filter.dart';
+import '../../foundation/reader_settings.dart';
 import '../../network/cookie_jar.dart';
 import '../../network/download.dart';
 import '../../network/eh_network/eh_main_network.dart';
@@ -82,6 +84,7 @@ part "comic_source_settings.dart";
 part "blocking_keyword_page.dart";
 part "app_settings.dart";
 part 'components.dart';
+part 'settings_search.dart';
 
 class SettingsPage extends StatefulWidget {
   static void open([int initialPage = -1]) {
@@ -103,16 +106,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
 
   bool get enableTwoViews => !UiMode.m1(context);
 
-  final categories = <String>[
-    "浏览",
-    "漫画源",
-    "阅读",
-    "外观",
-    "本地收藏",
-    "APP",
-    "网络",
-    "关于"
-  ];
+  final categories = settingsSearchCategories;
 
   final icons = <IconData>[
     Icons.explore,
@@ -126,6 +120,10 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
   ];
 
   double offset = 0;
+
+  final _settingsSearchController = TextEditingController();
+  String _settingsSearchQuery = "";
+  int _settingsSearchGeneration = 0;
 
   late final HorizontalDragGestureRecognizer gestureRecognizer;
 
@@ -144,6 +142,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
 
   @override
   void initState() {
+    ReaderSettings.instance.addListener(_refreshSettingsSearch);
     currentPage = widget.initialPage;
     gestureRecognizer = HorizontalDragGestureRecognizer(debugOwner: this)
       ..onUpdate = ((details) => setState(() => offset += details.delta.dx))
@@ -190,11 +189,13 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
   }
 
   @override
-  dispose() {
-    super.dispose();
+  void dispose() {
+    ReaderSettings.instance.removeListener(_refreshSettingsSearch);
     gestureRecognizer.dispose();
+    _settingsSearchController.dispose();
     App.temporaryDisablePopGesture = false;
     _route?.unregisterPopEntry(this);
+    super.dispose();
   }
 
   @override
@@ -300,17 +301,49 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
               const SizedBox(
                 width: 24,
               ),
-              Text(
-                "设置".tl,
-                style: Theme.of(context).textTheme.headlineSmall,
+              Expanded(
+                child: Text(
+                  "设置".tl,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
               )
             ]),
           ),
           const SizedBox(
             height: 4,
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: TextField(
+              key: const ValueKey("settings-search-field"),
+              controller: _settingsSearchController,
+              onChanged: (value) =>
+                  setState(() => _settingsSearchQuery = value),
+              decoration: InputDecoration(
+                hintText: "搜索设置".tl,
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: _settingsSearchQuery.trim().isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: "清除".tl,
+                        onPressed: () {
+                          _settingsSearchController.clear();
+                          setState(() => _settingsSearchQuery = "");
+                        },
+                        icon: const Icon(Icons.close),
+                      ),
+                isDense: true,
+                border: const OutlineInputBorder(),
+              ),
+            ),
+          ),
           Expanded(
-            child: buildCategories(),
+            child: _settingsSearchQuery.trim().isEmpty
+                ? buildCategories()
+                : _buildSettingsSearchResults(
+                    context, _settingsSearchQuery, _openSettingsSearchResult),
           )
         ],
       ),
@@ -335,11 +368,14 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           const SizedBox(
             width: 16,
           ),
-          Text(
-            name,
-            style: Theme.of(context).textTheme.titleMedium,
+          Expanded(
+            child: Text(
+              name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
           ),
-          const Spacer(),
           if (selected) const Icon(Icons.arrow_right)
         ]),
       );
@@ -499,7 +535,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
         ),
         ListTile(
           leading: const Icon(Icons.history),
-          title: const Text('版本历史'),
+          title: Text('版本历史'.tl),
           onTap: () => context.to(() => const ReleaseHistoryPage()),
         ),
         SwitchSetting(
@@ -707,6 +743,67 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
     );
   }
 
+  void _refreshSettingsSearch() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _openSettingsSearchResult(SettingsSearchEntry selected) {
+    final candidates = searchSettings(selected.title);
+    final entry = candidates
+        .where((entry) =>
+            entry.category == selected.category &&
+            entry.id == selected.id &&
+            entry.section == selected.section &&
+            entry.title == selected.title &&
+            entry.targetKey == selected.targetKey &&
+            entry.occurrence == selected.occurrence)
+        .firstOrNull;
+    if (entry == null) {
+      _refreshSettingsSearch();
+      return;
+    }
+    final generation = ++_settingsSearchGeneration;
+    FocusScope.of(context).unfocus();
+    setState(() => currentPage = entry.category);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          generation != _settingsSearchGeneration ||
+          currentPage != entry.category ||
+          _route?.isActive == false) {
+        return;
+      }
+      final pageKey = ValueKey("settings-page-body-${entry.category}");
+      Element? pageElement;
+      void findPage(Element element) {
+        if (element.widget.key == pageKey) {
+          pageElement = element;
+          return;
+        }
+        element.visitChildElements(findPage);
+      }
+
+      context.visitChildElements(findPage);
+      final root = pageElement;
+      if (root == null) {
+        showToast(message: "无法定位设置项".tl);
+        return;
+      }
+
+      final target = findSettingsSearchTarget(root, entry);
+      if (target == null) {
+        showToast(message: "无法定位设置项".tl);
+        return;
+      }
+      unawaited(Scrollable.ensureVisible(
+        target,
+        duration: const Duration(milliseconds: 250),
+        alignment: 0.16,
+      ));
+    });
+  }
+
   Widget buildRight() {
     final Widget body = switch (currentPage) {
       -1 => const SizedBox(),
@@ -737,7 +834,10 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
                         onPressed: () => setState(() => currentPage = -1),
                       )),
             SliverToBoxAdapter(
-              child: body,
+              child: KeyedSubtree(
+                key: ValueKey("settings-page-body-$currentPage"),
+                child: body,
+              ),
             )
           ],
         ),

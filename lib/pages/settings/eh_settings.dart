@@ -60,6 +60,7 @@ class _EhSettingsState extends State<EhSettings> {
         ValueListenableBuilder(
           valueListenable: EhTagSettings.changes,
           builder: (context, _, __) => ListTile(
+            key: const ValueKey("settings-eh-tag-stack"),
             leading: const Icon(Icons.layers_outlined),
             title: Text("点标签时叠加到当前标签".tl),
             subtitle: Text("在标签搜索结果里打开画廊, 再点标签会和搜索里的标签一起搜索, 最多 @n 个"

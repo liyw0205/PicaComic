@@ -1,0 +1,516 @@
+part of pica_settings;
+
+const settingsSearchCategories = [
+  "浏览",
+  "漫画源",
+  "阅读",
+  "外观",
+  "本地收藏",
+  "APP",
+  "网络",
+  "关于",
+];
+
+class SettingsSearchEntry {
+  const SettingsSearchEntry({
+    required this.title,
+    required this.category,
+    this.id,
+    this.section,
+    this.keywords = const [],
+    this.isAvailable,
+    this.targetText,
+    this.targetKey,
+    this.occurrence = 0,
+  });
+
+  final String title;
+  final int category;
+  final String? id;
+  final String? section;
+  final List<String> keywords;
+  final bool Function()? isAvailable;
+  final String Function()? targetText;
+  final Key? targetKey;
+
+  // Resolved from currently visible entries so disabled sources do not shift it.
+  final int occurrence;
+
+  SettingsSearchEntry withOccurrence(int value) => SettingsSearchEntry(
+        title: title,
+        category: category,
+        id: id,
+        section: section,
+        keywords: keywords,
+        isAvailable: isAvailable,
+        targetText: targetText,
+        targetKey: targetKey,
+        occurrence: value,
+      );
+
+  String get path => [
+        settingsSearchCategories[category].tl,
+        if (section != null) section!.tl,
+      ].join(" · ");
+
+  bool get available => isAvailable?.call() ?? true;
+}
+
+final _settingsSearchIndex = <SettingsSearchEntry>[
+  // Browse
+  const SettingsSearchEntry(title: "初始页面", category: 0),
+  const SettingsSearchEntry(title: "网络收藏页面", category: 0),
+  const SettingsSearchEntry(title: "探索页面", category: 0),
+  const SettingsSearchEntry(title: "分类页面", category: 0),
+  const SettingsSearchEntry(title: "漫画列表显示方式", category: 0),
+  const SettingsSearchEntry(title: "关键词屏蔽", category: 0, keywords: ["过滤"]),
+  const SettingsSearchEntry(title: "屏蔽女性向", category: 0, keywords: ["女性向标签"]),
+  const SettingsSearchEntry(title: "完全隐藏屏蔽的作品", category: 0),
+  const SettingsSearchEntry(title: "按阅读进度隐藏", category: 0, keywords: ["已读"]),
+  SettingsSearchEntry(
+    title: "隐藏阈值",
+    category: 0,
+    keywords: ["阅读进度", "百分比"],
+    isAvailable: () => ReadProgressFilter.instance.settings.enabled,
+  ),
+  const SettingsSearchEntry(title: "检查剪切板中的链接", category: 0, keywords: ["剪贴板"]),
+  const SettingsSearchEntry(title: "默认搜索源", category: 0),
+  const SettingsSearchEntry(title: "启用侧边翻页栏", category: 0),
+  const SettingsSearchEntry(title: "自动添加语言筛选", category: 0),
+  const SettingsSearchEntry(title: "漫画块显示模式", category: 0),
+  const SettingsSearchEntry(title: "漫画块大小", category: 0),
+  const SettingsSearchEntry(title: "漫画块缩略图布局", category: 0),
+  const SettingsSearchEntry(title: "显示收藏状态", category: 0),
+  const SettingsSearchEntry(title: "显示阅读位置", category: 0),
+  const SettingsSearchEntry(title: "图片收藏大小", category: 0),
+
+  // Source enable switches are always visible; detailed controls follow the
+  // source page's own enable conditions.
+  const SettingsSearchEntry(
+      title: "添加漫画源", category: 1, keywords: ["URL", "导入源"]),
+  const SettingsSearchEntry(
+      title: "选择文件", category: 1, section: "添加漫画源", keywords: ["导入源", "js"]),
+  const SettingsSearchEntry(title: "浏览列表", category: 1, section: "添加漫画源"),
+  for (final source in ComicSource.builtIn)
+    SettingsSearchEntry(
+      title: source.name,
+      category: 1,
+      id: source.key,
+      section: "内置漫画源",
+      keywords: [source.key],
+      targetKey: ValueKey("settings-built-in-source-${source.key}"),
+    ),
+  SettingsSearchEntry(
+    title: "留言板",
+    category: 1,
+    section: "哔咔漫画",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("picacg"),
+  ),
+  SettingsSearchEntry(
+    title: "我的评论",
+    category: 1,
+    section: "哔咔漫画",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("picacg"),
+  ),
+  SettingsSearchEntry(
+    title: "设置分流",
+    category: 1,
+    section: "哔咔漫画",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("picacg"),
+  ),
+  SettingsSearchEntry(
+    title: "设置图片质量",
+    category: 1,
+    section: "哔咔漫画",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("picacg"),
+  ),
+  SettingsSearchEntry(
+    title: "搜索及分类排序模式",
+    category: 1,
+    section: "哔咔漫画",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("picacg"),
+  ),
+  SettingsSearchEntry(
+    title: "收藏夹漫画排序模式",
+    category: 1,
+    section: "哔咔漫画",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("picacg"),
+  ),
+  SettingsSearchEntry(
+    title: "显示头像框",
+    category: 1,
+    section: "哔咔漫画",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("picacg"),
+  ),
+  SettingsSearchEntry(
+    title: "自动打卡",
+    category: 1,
+    section: "哔咔漫画",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("picacg"),
+  ),
+  SettingsSearchEntry(
+    title: "画廊站点",
+    category: 1,
+    section: "E-Hentai",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("ehentai"),
+  ),
+  SettingsSearchEntry(
+    title: "优先加载原图",
+    category: 1,
+    section: "E-Hentai",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("ehentai"),
+  ),
+  SettingsSearchEntry(
+    title: "点标签时叠加到当前标签",
+    category: 1,
+    section: "E-Hentai",
+    targetKey: const ValueKey("settings-eh-tag-stack"),
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("ehentai"),
+  ),
+  SettingsSearchEntry(
+    title: "忽略警告",
+    category: 1,
+    section: "E-Hentai",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("ehentai"),
+  ),
+  SettingsSearchEntry(
+    title: "优先显示副标题",
+    category: 1,
+    section: "E-Hentai",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("ehentai"),
+  ),
+  SettingsSearchEntry(
+    title: "配置文件",
+    category: 1,
+    section: "E-Hentai",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("ehentai"),
+  ),
+  SettingsSearchEntry(
+    title: "点标签时叠加到当前标签",
+    category: 1,
+    section: "nhentai",
+    targetKey: const ValueKey("settings-nh-tag-stack"),
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("nhentai"),
+  ),
+  SettingsSearchEntry(
+    title: "默认排除标签",
+    category: 1,
+    section: "nhentai",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("nhentai"),
+  ),
+  SettingsSearchEntry(
+    title: "删除 cookie",
+    category: 1,
+    section: "nhentai",
+    keywords: ["清除 cookie", "登录"],
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("nhentai"),
+  ),
+  SettingsSearchEntry(
+    title: "自动选择域名",
+    category: 1,
+    section: "禁漫天堂",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("jm"),
+  ),
+  SettingsSearchEntry(
+    title: "API域名",
+    category: 1,
+    section: "禁漫天堂",
+    keywords: ["API 域名"],
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("jm"),
+  ),
+  SettingsSearchEntry(
+    title: "图片分流",
+    category: 1,
+    section: "禁漫天堂",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("jm"),
+  ),
+  SettingsSearchEntry(
+    title: "收藏夹漫画排序模式",
+    category: 1,
+    section: "禁漫天堂",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("jm"),
+  ),
+  SettingsSearchEntry(
+    title: "更新API域名",
+    category: 1,
+    section: "禁漫天堂",
+    keywords: ["更新 API 域名"],
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("jm"),
+  ),
+  SettingsSearchEntry(
+    title: "自动签到",
+    category: 1,
+    section: "禁漫天堂",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("jm"),
+  ),
+  SettingsSearchEntry(
+    title: "CDN 域名",
+    category: 1,
+    section: "Hitomi",
+    keywords: ["CDN", "域名"],
+    targetText: () => "CDN ${"域名".tl}",
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("hitomi"),
+  ),
+  SettingsSearchEntry(
+    title: "域名",
+    category: 1,
+    section: "绅士漫画",
+    keywords: ["站点", "网址"],
+    isAvailable: () => appdata.appSettings.isComicSourceEnabled("htmanga"),
+  ),
+
+  // Reader
+  const SettingsSearchEntry(
+      title: "图片翻译设置", category: 2, keywords: ["AI 翻译", "OCR"]),
+  const SettingsSearchEntry(title: "翻译库", category: 2, keywords: ["译文", "术语"]),
+  const SettingsSearchEntry(title: "译文显示", category: 2),
+  SettingsSearchEntry(
+    title: "翻译性能",
+    category: 2,
+    isAvailable: () => ReaderTranslationTasks.available,
+  ),
+  SettingsSearchEntry(
+    title: "翻译任务",
+    category: 2,
+    isAvailable: () => ReaderTranslationTasks.available,
+  ),
+  const SettingsSearchEntry(title: "阅读模式", category: 2, keywords: ["翻页"]),
+  const SettingsSearchEntry(title: "点按翻页", category: 2, keywords: ["手势"]),
+  const SettingsSearchEntry(title: "反转点按翻页", category: 2, keywords: ["手势"]),
+  SettingsSearchEntry(
+    title: "使用音量键翻页",
+    category: 2,
+    keywords: ["音量键", "volume"],
+    isAvailable: () => App.isAndroid,
+  ),
+  const SettingsSearchEntry(title: "自动翻页时间间隔", category: 2, keywords: ["自动翻页"]),
+  const SettingsSearchEntry(title: "宽屏时显示控制按钮", category: 2),
+  SettingsSearchEntry(
+    title: "保持屏幕常亮",
+    category: 2,
+    keywords: ["屏幕", "awake"],
+    isAvailable: () => App.isAndroid,
+  ),
+  const SettingsSearchEntry(title: "深色模式下降低图片亮度", category: 2),
+  SettingsSearchEntry(
+    title: "固定屏幕方向",
+    category: 2,
+    keywords: ["横屏", "竖屏", "旋转"],
+    isAvailable: () => App.isAndroid,
+  ),
+  const SettingsSearchEntry(
+      title: "图片预加载", category: 2, keywords: ["缓存", "预读"]),
+  const SettingsSearchEntry(
+      title: "双击缩放", category: 2, keywords: ["double tap", "zoom"]),
+  const SettingsSearchEntry(
+      title: "长按缩放", category: 2, keywords: ["long press", "zoom"]),
+  const SettingsSearchEntry(
+      title: "显示页面信息", category: 2, keywords: ["页码", "页数"]),
+  const SettingsSearchEntry(title: "使用深色背景", category: 2),
+
+  // Appearance
+  const SettingsSearchEntry(title: "首页历史样式", category: 3, keywords: ["历史记录"]),
+  const SettingsSearchEntry(title: "主题选择", category: 3, keywords: ["颜色"]),
+  const SettingsSearchEntry(title: "深色模式", category: 3, keywords: ["夜间模式"]),
+  SettingsSearchEntry(
+    title: "纯黑色模式",
+    category: 3,
+    isAvailable: () =>
+        appdata.settings[32] == "0" || appdata.settings[32] == "2",
+  ),
+  SettingsSearchEntry(
+    title: "高刷新率模式",
+    category: 3,
+    keywords: ["刷新率"],
+    isAvailable: () => App.isAndroid,
+  ),
+
+  // Local favorites
+  const SettingsSearchEntry(title: "快速收藏", category: 4),
+  const SettingsSearchEntry(title: "新收藏添加至", category: 4, keywords: ["收藏排序"]),
+  const SettingsSearchEntry(title: "阅读后移动本地收藏至", category: 4),
+  const SettingsSearchEntry(title: "点击漫画时", category: 4),
+  const SettingsSearchEntry(title: "下拉更新拉取页数", category: 4),
+
+  // App
+  const SettingsSearchEntry(
+      title: "Logs", category: 5, keywords: ["日志", "log"]),
+  const SettingsSearchEntry(title: "检查更新", category: 5, keywords: ["版本"]),
+  const SettingsSearchEntry(title: "版本历史", category: 5, keywords: ["更新日志"]),
+  const SettingsSearchEntry(title: "启动时检查更新", category: 5),
+  const SettingsSearchEntry(
+    title: "自动保存评论",
+    category: 5,
+    keywords: ["已加载评论", "离线评论", "评论快照"],
+  ),
+  SettingsSearchEntry(
+    title: "设置下载目录",
+    category: 5,
+    isAvailable: () => App.isDesktop || App.isAndroid,
+  ),
+  const SettingsSearchEntry(title: "缓存大小限制", category: 5, keywords: ["缓存"]),
+  const SettingsSearchEntry(title: "清除缓存", category: 5),
+  const SettingsSearchEntry(title: "删除所有数据", category: 5),
+  const SettingsSearchEntry(title: "导出用户数据", category: 5),
+  const SettingsSearchEntry(title: "导入用户数据", category: 5),
+  const SettingsSearchEntry(
+      title: "数据同步", category: 5, keywords: ["WebDAV", "备份"]),
+  SettingsSearchEntry(
+    title: "阻止屏幕截图",
+    category: 5,
+    isAvailable: () => App.isAndroid,
+  ),
+  const SettingsSearchEntry(
+      title: "需要身份验证", category: 5, keywords: ["生物识别", "密码"]),
+  const SettingsSearchEntry(title: "语言", category: 5, keywords: ["language"]),
+  const SettingsSearchEntry(title: "下载并行", category: 5, keywords: ["并发", "线程"]),
+  SettingsSearchEntry(
+    title: "应用链接",
+    category: 5,
+    isAvailable: () => App.isAndroid,
+  ),
+  SettingsSearchEntry(
+    title: "Debug",
+    category: 5,
+    keywords: ["调试"],
+    isAvailable: () => kDebugMode,
+  ),
+
+  // Network
+  const SettingsSearchEntry(
+      title: "设置代理", category: 6, keywords: ["HTTP", "SOCKS5"]),
+  const SettingsSearchEntry(
+      title: "VPN自动切换", category: 6, keywords: ["代理", "VPN"]),
+  const SettingsSearchEntry(
+      title: "启用", category: 6, section: "Hosts", keywords: ["hosts"]),
+  const SettingsSearchEntry(
+      title: "规则", category: 6, section: "Hosts", keywords: ["hosts", "rule"]),
+
+  // About
+  const SettingsSearchEntry(
+      title: "项目地址", category: 7, keywords: ["GitHub", "源码"]),
+  const SettingsSearchEntry(
+      title: "问题反馈 (Github)", category: 7, keywords: ["issue", "反馈"]),
+];
+
+@visibleForTesting
+List<SettingsSearchEntry> searchSettings(
+  String query, {
+  Iterable<SettingsSearchEntry>? entries,
+}) {
+  final normalized = query.trim().toLowerCase();
+  if (normalized.isEmpty) return const [];
+
+  final availableEntries =
+      (entries ?? settingsSearchEntries).where((entry) => entry.available);
+  final occurrences = <String, int>{};
+  final results = <SettingsSearchEntry>[];
+  for (final entry in availableEntries) {
+    final occurrenceKey = "${entry.category}\u0000${entry.title.tl}";
+    final occurrence = occurrences.update(
+      occurrenceKey,
+      (value) => value + 1,
+      ifAbsent: () => 0,
+    );
+    final resolved = entry.withOccurrence(occurrence);
+    final terms = [
+      resolved.title,
+      settingsSearchCategories[resolved.category],
+      if (resolved.section != null) resolved.section!,
+      ...resolved.keywords
+    ];
+    final searchable = [
+      for (final term in terms) ...[
+        term,
+        term.tl,
+        for (final locale in AppTranslation.translations.values)
+          if (locale[term] != null) locale[term]!,
+      ]
+    ];
+    if (searchable.any((value) => value.toLowerCase().contains(normalized))) {
+      results.add(resolved);
+    }
+  }
+  return results;
+}
+
+@visibleForTesting
+List<SettingsSearchEntry> get settingsSearchIndexForTesting =>
+    List.unmodifiable(_settingsSearchIndex);
+
+List<SettingsSearchEntry> get settingsSearchEntries =>
+    [..._settingsSearchIndex, ..._customSourceSearchEntries()];
+
+@visibleForTesting
+BuildContext? findSettingsSearchTarget(
+  BuildContext pageContext,
+  SettingsSearchEntry entry,
+) {
+  if (entry.targetKey != null) {
+    Element? target;
+    void findKeyedTarget(Element element) {
+      if (element.widget.key == entry.targetKey) {
+        target = element;
+        return;
+      }
+      element.visitChildElements(findKeyedTarget);
+    }
+
+    pageContext.visitChildElements(findKeyedTarget);
+    return target;
+  }
+
+  final matches = <BuildContext>[];
+  void findTitle(Element element) {
+    final widget = element.widget;
+    if (widget is Text &&
+        widget.data == (entry.targetText?.call() ?? entry.title.tl)) {
+      matches.add(element);
+    }
+    element.visitChildElements(findTitle);
+  }
+
+  pageContext.visitChildElements(findTitle);
+  if (entry.occurrence >= matches.length) return null;
+  return matches[entry.occurrence];
+}
+
+List<SettingsSearchEntry> _customSourceSearchEntries() => [
+      for (final source
+          in ComicSource.sources.where((source) => !source.isBuiltIn))
+        SettingsSearchEntry(
+          title: source.name,
+          category: 1,
+          id: source.key,
+          section: "自定义漫画源",
+          keywords: [source.key, source.version],
+          targetKey: ValueKey("settings-custom-source-${source.key}"),
+          isAvailable: () => identical(ComicSource.find(source.key), source),
+        ),
+    ];
+
+Widget _buildSettingsSearchResults(
+  BuildContext context,
+  String query,
+  void Function(SettingsSearchEntry entry) onOpen,
+) {
+  final results = searchSettings(query);
+  if (results.isEmpty) {
+    return Center(child: Text("没有匹配的设置".tl));
+  }
+  return ListView.builder(
+    padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
+    itemCount: results.length,
+    itemBuilder: (context, index) {
+      final entry = results[index];
+      return ListTile(
+        key: ValueKey(
+            "settings-search-${entry.category}-${entry.id ?? entry.section}-${entry.title}-${entry.occurrence}"),
+        leading: Icon(Icons.tune, color: Theme.of(context).colorScheme.primary),
+        title: Text(entry.title.tl),
+        subtitle: Text(entry.path),
+        onTap: () => onOpen(entry),
+      );
+    },
+  );
+}

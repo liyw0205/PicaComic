@@ -122,7 +122,7 @@ void main() {
     await directory.delete(recursive: true);
   });
 
-  Future<void> open(WidgetTester tester) async {
+  Future<void> open(WidgetTester tester, {bool settingsPage = false}) async {
     activeTester = tester;
     tester.view.physicalSize = const Size(1000, 1600);
     tester.view.devicePixelRatio = 1;
@@ -133,9 +133,11 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       navigatorKey: App.navigatorKey,
       theme: ThemeData(splashFactory: NoSplash.splashFactory),
-      home: const Scaffold(
-        body: SingleChildScrollView(child: ComicSourceSettings()),
-      ),
+      home: settingsPage
+          ? const SettingsPage(initialPage: 1)
+          : const Scaffold(
+              body: SingleChildScrollView(child: ComicSourceSettings()),
+            ),
     ));
     await tester.pumpAndSettle();
   }
@@ -214,6 +216,92 @@ void main() {
     expect(ComicSource.find(source.key)?.version, '2.0.0');
     expect(
         await tester.runAsync(sourceFile.readAsString), _script(url, '2.0.0'));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('updating a source refreshes its controls and search results',
+      (tester) async {
+    await open(tester, settingsPage: true);
+    await tester.enterText(
+        find.byKey(const ValueKey('settings-search-field')), '2.0.0');
+    await tester.pumpAndSettle();
+    expect(find.text('没有匹配的设置'), findsOneWidget);
+    await startUpdate(tester);
+    responses.single.ready.complete(_script(url, '2.0.0'));
+    await _pumpAsyncUntil(
+        tester, () => ComicSource.find(source.key)?.version == '2.0.0');
+    await tester.pumpAndSettle();
+
+    expect(find.text('没有匹配的设置'), findsNothing);
+    expect(
+        find.descendant(
+            of: find.byType(ComicSourceSettings), matching: find.text('2.0.0')),
+        findsOneWidget);
+    final result = find.byKey(const ValueKey(
+        'settings-search-1-settings_fixture-Settings fixture-0'));
+    expect(result, findsOneWidget);
+    await tester.tap(result);
+    await tester.pumpAndSettle();
+    expect(
+        find.byKey(const ValueKey('settings-custom-source-settings_fixture')),
+        findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('deleting a source removes its control and search result',
+      (tester) async {
+    await open(tester, settingsPage: true);
+    await tester.enterText(find.byKey(const ValueKey('settings-search-field')),
+        'Settings fixture');
+    await tester.pumpAndSettle();
+    final labels = find.byWidgetPredicate(
+        (widget) => widget is Text && widget.data == 'Settings fixture');
+    expect(labels, findsNWidgets(2));
+    await tester.tap(find.byTooltip('Delete'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => tester.tap(find.text('确认')));
+    await _pumpAsyncUntil(tester, () => ComicSource.find(source.key) == null);
+    await tester.pumpAndSettle();
+
+    expect(labels, findsNothing);
+    expect(find.text('没有匹配的设置'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('adding a source refreshes its control and active search',
+      (tester) async {
+    await open(tester, settingsPage: true);
+    await tester.enterText(
+        find.byKey(const ValueKey('settings-search-field')), 'Added fixture');
+    await tester.pumpAndSettle();
+    expect(find.text('没有匹配的设置'), findsOneWidget);
+    final urlField = find.descendant(
+        of: find.byType(ComicSourceSettings), matching: find.byType(TextField));
+    await tester.enterText(urlField, url);
+    await tester.runAsync(
+        () => tester.testTextInput.receiveAction(TextInputAction.done));
+    await _pumpAsyncUntil(tester, () => responses.isNotEmpty);
+    responses.single.ready.complete(_script(url)
+        .replaceFirst('Settings fixture', 'Added fixture')
+        .replaceFirst('settings_fixture', 'settings_added_fixture'));
+    await _pumpAsyncUntil(
+        tester, () => ComicSource.find('settings_added_fixture') != null);
+    final added = ComicSource.find('settings_added_fixture')!;
+    addTearDown(() async {
+      final file = File(added.filePath);
+      if (await file.exists()) await file.delete();
+    });
+    await tester.pumpAndSettle();
+
+    expect(find.text('没有匹配的设置'), findsNothing);
+    expect(
+        find.byKey(const ValueKey(
+            'settings-search-1-settings_added_fixture-Added fixture-0')),
+        findsOneWidget);
+    expect(
+        find.byKey(
+            const ValueKey('settings-custom-source-settings_added_fixture')),
+        findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
