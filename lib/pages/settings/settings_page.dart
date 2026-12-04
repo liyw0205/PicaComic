@@ -25,6 +25,7 @@ import 'package:pica_comic/main.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/pages/logs_page.dart';
+import 'package:pica_comic/pages/picacg/leave_messages_page.dart';
 import 'package:pica_comic/pages/search_result_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/atomic_file.dart';

@@ -13,7 +13,7 @@ import 'models.dart';
 
 export "models.dart";
 
-const defaultAvatarUrl = "DEFAULT AVATAR URL";
+const picacgLeaveMessageComicId = '5822a6e3ad7ede654696e482';
 
 ///哔咔网络请求类
 class PicacgNetwork {
@@ -607,6 +607,23 @@ class PicacgNetwork {
     await loadMoreCommends(t, type: type);
     return t;
   }
+
+  Future<Res<LeaveMessages>> getLeaveMessages(int page) async {
+    if (page < 1) return const Res.error('Invalid page');
+    final response = await get(
+      '$apiUrl/comics/$picacgLeaveMessageComicId/comments?page=$page',
+      expiredTime: CacheExpiredTime.no,
+    );
+    if (response.error) return Res.fromErrorRes(response);
+    try {
+      return Res(LeaveMessages.fromJson(response.data, page));
+    } catch (_) {
+      return const Res.error('留言数据格式错误');
+    }
+  }
+
+  Future<bool> sendLeaveMessage(String content) =>
+      comment(picacgLeaveMessageComicId, content, false);
 
   /// 获取收藏夹
   Future<Res<List<ComicItemBrief>>> getFavorites(

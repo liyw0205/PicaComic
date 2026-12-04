@@ -23,6 +23,12 @@ class _PicacgSettingsState extends State<PicacgSettings> {
           title: Text("哔咔漫画".tl),
         ),
         ListTile(
+          leading: const Icon(Icons.forum_outlined),
+          title: Text("留言板".tl),
+          trailing: const Icon(Icons.arrow_right),
+          onTap: () => context.to(() => const PicacgLeaveMessagesPage()),
+        ),
+        ListTile(
           leading: const Icon(Icons.dns),
           title: Text("设置分流".tl),
           trailing: Select(

@@ -1,6 +1,8 @@
 import "package:pica_comic/foundation/history.dart";
 import "package:pica_comic/network/base_comic.dart";
 
+const defaultAvatarUrl = "DEFAULT AVATAR URL";
+
 class Profile {
   String id;
   String title;
@@ -263,6 +265,124 @@ class Reply {
   int total;
   List<Comment> comments;
   Reply(this.id, this.loaded, this.total, this.comments);
+}
+
+class LeaveMessageItem {
+  const LeaveMessageItem(this.comment, this.floor);
+
+  final Comment comment;
+  final int? floor;
+}
+
+class LeaveMessages {
+  const LeaveMessages({
+    required this.page,
+    required this.pages,
+    required this.total,
+    required this.limit,
+    required this.items,
+  });
+
+  final int page;
+  final int pages;
+  final int total;
+  final int limit;
+  final List<LeaveMessageItem> items;
+
+  factory LeaveMessages.fromJson(Map<String, dynamic> json, int requestedPage) {
+    Map<String, dynamic> asMap(dynamic value) {
+      if (value is Map<String, dynamic>) return value;
+      if (value is Map) return value.cast<String, dynamic>();
+      throw const FormatException('Invalid leave message response');
+    }
+
+    int readInt(dynamic value, {required int minimum}) {
+      final parsed = value is int ? value : int.tryParse('$value');
+      if (parsed == null || parsed < minimum) {
+        throw const FormatException('Invalid leave message pagination');
+      }
+      return parsed;
+    }
+
+    final data = asMap(json['data']);
+    final comments = asMap(data['comments']);
+    final pages = readInt(comments['pages'], minimum: 0);
+    final total = readInt(comments['total'], minimum: 0);
+    final limit = readInt(comments['limit'], minimum: 1);
+    final docs = comments['docs'];
+    final topComments = data['topComments'] ?? const [];
+    if (docs is! List || topComments is! List || requestedPage < 1) {
+      throw const FormatException('Invalid leave message response');
+    }
+
+    Comment parseComment(dynamic value) {
+      final doc = asMap(value);
+      final userValue = doc['_user'];
+      final user = userValue == null ? null : asMap(userValue);
+      final avatar = user?['avatar'];
+      var avatarUrl = defaultAvatarUrl;
+      if (avatar is Map) {
+        final fileServer = avatar['fileServer'];
+        final path = avatar['path'];
+        if (fileServer is String && path is String) {
+          avatarUrl = '$fileServer/static/$path';
+        }
+      }
+      final id = doc['_id'];
+      final content = doc['content'];
+      final createdAt = doc['created_at'];
+      if (id is! String ||
+          id.trim().isEmpty ||
+          content is! String ||
+          createdAt is! String) {
+        throw const FormatException('Invalid leave message item');
+      }
+      final replyCount = doc['commentsCount'];
+      final likes = doc['likesCount'];
+      final level = user?['level'];
+      final frame = user?['character'];
+      final slogan = user?['slogan'];
+      return Comment(
+        user?['name'] is String ? user!['name'] as String : 'Unknown',
+        avatarUrl,
+        user?['_id'] is String ? user!['_id'] as String : '',
+        level is int ? level : 1,
+        content,
+        replyCount is int ? replyCount : 0,
+        id,
+        doc['isLiked'] == true,
+        likes is int ? likes : 0,
+        frame is String ? frame : null,
+        slogan is String ? slogan : null,
+        createdAt,
+      );
+    }
+
+    final items = <LeaveMessageItem>[];
+    final seen = <String>{};
+    if (requestedPage == 1) {
+      for (final value in topComments) {
+        final comment = parseComment(value);
+        if (seen.add(comment.id)) {
+          items.add(LeaveMessageItem(comment, null));
+        }
+      }
+    }
+    for (var index = 0; index < docs.length; index++) {
+      final comment = parseComment(docs[index]);
+      final floor = total - ((requestedPage - 1) * limit + index);
+      if (seen.add(comment.id)) {
+        items.add(LeaveMessageItem(comment, floor));
+      }
+    }
+    return LeaveMessages(
+      page: requestedPage,
+      pages: pages,
+      total: total,
+      limit: limit,
+      items: List.unmodifiable(items),
+    );
+  }
 }
 
 class GameItemBrief {
