@@ -193,6 +193,25 @@ void main() {
     expect(store.readPage(scope, 1)!.comments.single.content, 'new');
   });
 
+  test('stale lock and delete confirmations preserve the newer writer',
+      () async {
+    final scope = CommentSnapshotScope.comic('src', 'book');
+    await store.savePage(store.begin(scope), page(1, 'old'));
+    final version = store.snapshot(scope)!.version;
+    final writer = store.begin(scope);
+    await store.savePage(writer, page(1, 'new'));
+    expect(
+        await store.setLocked(scope, true, expectedVersion: version), isFalse);
+    expect(await store.delete(scope, expectedVersion: version), isFalse);
+    expect(await store.savePage(writer, page(2, 'still current')),
+        CommentSnapshotSaveResult.saved);
+    expect(store.snapshot(scope)!.locked, isFalse);
+    expect(store.readPage(scope, 1)!.comments.single.content, 'new');
+    expect(store.adjacentPage(scope, 1), 2);
+    expect(store.adjacentPage(scope, 2, previous: true), 1);
+    expect(store.adjacentPage(scope, 2), isNull);
+  });
+
   test('SQLite failure rolls back replacement and preserves old snapshot',
       () async {
     final scope = CommentSnapshotScope.comic('src', 'book');

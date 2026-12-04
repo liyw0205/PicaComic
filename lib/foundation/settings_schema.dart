@@ -70,6 +70,7 @@ class SettingsSchema {
       88,
       91,
       92,
+      101,
       ReaderSettingsData.statusIndex,
     ]) {
       range(i, 0, 1);

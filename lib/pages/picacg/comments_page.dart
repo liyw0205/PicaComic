@@ -2,12 +2,16 @@ import 'dart:async';
 
 import 'package:pica_comic/components/comment.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/comment_snapshots/adapters.dart';
+import 'package:pica_comic/foundation/comment_snapshots/capture.dart';
+import 'package:pica_comic/foundation/comment_snapshots/models.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 class CommentsPageLogic extends StateController {
+  final _snapshots = CommentSnapshotCapture();
   bool isLoading = true;
   var comments = Comments([], "", 0, 0);
   bool sending = false;
@@ -21,10 +25,18 @@ class CommentsPageLogic extends StateController {
     if (isDisposed || _initialRequestInFlight) return;
     _initialRequestInFlight = true;
     final generation = ++_generation;
+    final run = _snapshots.start(
+        CommentSnapshotScope.comic('picacg', id,
+            subId: type == 'comics' ? null : type),
+        isCurrent: () => !isDisposed && generation == _generation);
     try {
       final result = await network.getCommends(id, type: type);
       if (isDisposed || generation != _generation) return;
       comments = result;
+      if (result.loaded == 1) {
+        unawaited(_snapshots.save(run, 1, result.comments, savedPicacgComment,
+            maxPage: result.pages));
+      }
       isLoading = false;
       update();
     } catch (_) {
@@ -41,6 +53,7 @@ class CommentsPageLogic extends StateController {
 
   void retry(String id) {
     if (isDisposed || _initialRequestInFlight) return;
+    _snapshots.cancel();
     _generation++;
     _sendGeneration++;
     _nextPageInFlight = false;
@@ -73,6 +86,10 @@ class CommentsPageLogic extends StateController {
         return;
       }
       controller.clear();
+      final run = _snapshots.start(
+          CommentSnapshotScope.comic('picacg', id,
+              subId: type == 'comics' ? null : type),
+          isCurrent: () => !isDisposed && loadGeneration == _generation);
       final result = await network.getCommends(id, type: type);
       if (isDisposed ||
           generation != _sendGeneration ||
@@ -80,6 +97,10 @@ class CommentsPageLogic extends StateController {
         return;
       }
       comments = result;
+      if (result.loaded == 1) {
+        unawaited(_snapshots.save(run, 1, result.comments, savedPicacgComment,
+            maxPage: result.pages));
+      }
       update();
     } catch (_) {
       if (!isDisposed &&
@@ -98,6 +119,7 @@ class CommentsPageLogic extends StateController {
   @override
   void dispose() {
     _sendGeneration++;
+    _snapshots.cancel();
     controller.dispose();
     super.dispose();
   }
@@ -112,12 +134,20 @@ class CommentsPageLogic extends StateController {
     }
     _nextPageInFlight = true;
     final generation = _generation;
+    final previousPage = target.loaded;
+    final previousCount = target.comments.length;
+    final run = _snapshots.run;
     try {
       await network.loadMoreCommends(target, type: type);
       if (isDisposed ||
           generation != _generation ||
           !identical(comments, target)) {
         return;
+      }
+      if (run != null && target.loaded == previousPage + 1) {
+        unawaited(_snapshots.save(run, target.loaded,
+            target.comments.sublist(previousCount), savedPicacgComment,
+            maxPage: target.pages));
       }
       update();
     } catch (_) {
@@ -142,8 +172,10 @@ class CommentsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Widget body = StateBuilder<CommentsPageLogic>(
+      key: ValueKey((id, type)),
       init: CommentsPageLogic(),
       builder: (logic) {
+        logic._snapshots.bindRoute(ModalRoute.of(context));
         if (logic.isLoading) {
           unawaited(logic.loadInitial(id, type));
           return const Center(
@@ -190,7 +222,9 @@ class CommentsPage extends StatelessWidget {
                       likes: comment.likes,
                       liked: comment.isLiked,
                       comments: comment.reply,
-                      onTap: () => showReply(context, comment.id, comment),
+                      onTap: () => showReply(context, comment.id, comment,
+                          scope: CommentSnapshotScope.comic('picacg', id,
+                              subId: type == 'comics' ? null : type)),
                     );
                   })),
                   if (logic.comments.loaded != logic.comments.pages &&
@@ -288,6 +322,9 @@ void showComments(BuildContext context, String id) {
 }
 
 class ReplyPageLogic extends StateController {
+  ReplyPageLogic({this.snapshotScope});
+  final CommentSnapshotScope? snapshotScope;
+  final _snapshots = CommentSnapshotCapture();
   bool isLoading = true;
   var comments = Reply("", 0, 1, []);
   bool sending = false;
@@ -301,10 +338,19 @@ class ReplyPageLogic extends StateController {
     if (isDisposed || _initialRequestInFlight) return;
     _initialRequestInFlight = true;
     final generation = ++_generation;
+    final scope = snapshotScope;
+    final run = scope == null
+        ? null
+        : _snapshots.start(scope,
+            isCurrent: () => !isDisposed && generation == _generation);
     try {
       final result = await network.getReply(id);
       if (isDisposed || generation != _generation) return;
       comments = result;
+      if (run != null && result.loaded == 1) {
+        unawaited(_snapshots.save(run, 1, result.comments, savedPicacgComment,
+            maxPage: result.total));
+      }
       isLoading = false;
       update();
     } catch (_) {
@@ -321,6 +367,7 @@ class ReplyPageLogic extends StateController {
 
   void retry(String id) {
     if (isDisposed || _initialRequestInFlight) return;
+    _snapshots.cancel();
     _generation++;
     _sendGeneration++;
     _nextPageInFlight = false;
@@ -353,6 +400,11 @@ class ReplyPageLogic extends StateController {
         return;
       }
       controller.clear();
+      final scope = snapshotScope;
+      final run = scope == null
+          ? null
+          : _snapshots.start(scope,
+              isCurrent: () => !isDisposed && loadGeneration == _generation);
       final result = await network.getReply(id);
       if (isDisposed ||
           generation != _sendGeneration ||
@@ -360,6 +412,10 @@ class ReplyPageLogic extends StateController {
         return;
       }
       comments = result;
+      if (run != null && result.loaded == 1) {
+        unawaited(_snapshots.save(run, 1, result.comments, savedPicacgComment,
+            maxPage: result.total));
+      }
       update();
     } catch (_) {
       if (!isDisposed &&
@@ -378,6 +434,7 @@ class ReplyPageLogic extends StateController {
   @override
   void dispose() {
     _sendGeneration++;
+    _snapshots.cancel();
     controller.dispose();
     super.dispose();
   }
@@ -392,12 +449,20 @@ class ReplyPageLogic extends StateController {
     }
     _nextPageInFlight = true;
     final generation = _generation;
+    final previousPage = target.loaded;
+    final previousCount = target.comments.length;
+    final run = _snapshots.run;
     try {
       await network.getMoreReply(target);
       if (isDisposed ||
           generation != _generation ||
           !identical(comments, target)) {
         return;
+      }
+      if (run != null && target.loaded == previousPage + 1) {
+        unawaited(_snapshots.save(run, target.loaded,
+            target.comments.sublist(previousCount), savedPicacgComment,
+            maxPage: target.total));
       }
       update();
     } catch (_) {
@@ -414,15 +479,19 @@ class ReplyPage extends StatelessWidget {
   final String id;
   final Comment replyTo;
   final bool popUp;
+  final CommentSnapshotScope? snapshotScope;
 
-  const ReplyPage(this.id, this.replyTo, {this.popUp = false, Key? key})
+  const ReplyPage(this.id, this.replyTo,
+      {this.popUp = false, this.snapshotScope, Key? key})
       : super(key: key);
 
   @override
   Widget build(BuildContext context) {
     var body = StateBuilder<ReplyPageLogic>(
-      init: ReplyPageLogic(),
+      key: ValueKey((id, snapshotScope?.key)),
+      init: ReplyPageLogic(snapshotScope: snapshotScope),
       builder: (commentsPageLogic) {
+        commentsPageLogic._snapshots.bindRoute(ModalRoute.of(context));
         if (commentsPageLogic.isLoading) {
           unawaited(commentsPageLogic.loadInitial(id));
           return const Center(
@@ -578,13 +647,15 @@ class ReplyPage extends StatelessWidget {
   }
 }
 
-void showReply(BuildContext context, String id, Comment replyTo) {
+void showReply(BuildContext context, String id, Comment replyTo,
+    {CommentSnapshotScope? scope}) {
   showSideBar(
       context,
       ReplyPage(
         id,
         replyTo,
         popUp: true,
+        snapshotScope: scope?.reply(id),
       ),
       title: "回复".tl,
       showBarrier: false);

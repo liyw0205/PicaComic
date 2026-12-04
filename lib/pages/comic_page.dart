@@ -9,6 +9,9 @@ import 'package:pica_comic/components/comment.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/components/select_download_eps.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/comment_snapshots/adapters.dart';
+import 'package:pica_comic/foundation/comment_snapshots/capture.dart';
+import 'package:pica_comic/foundation/comment_snapshots/models.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/image_loader/stream_image_provider.dart';
@@ -496,6 +499,7 @@ class SourceCommentsPage extends StatefulWidget {
 }
 
 class _SourceCommentsPageState extends State<SourceCommentsPage> {
+  final _snapshots = CommentSnapshotCapture();
   bool _loading = true;
   bool _loadingInitial = false;
   bool _loadingMore = false;
@@ -538,6 +542,7 @@ class _SourceCommentsPageState extends State<SourceCommentsPage> {
         if (mounted && identical(_route, route)) {
           _routePopped = true;
           _generation++;
+          _snapshots.cancel();
         }
       }));
     }
@@ -558,6 +563,7 @@ class _SourceCommentsPageState extends State<SourceCommentsPage> {
   }
 
   Future<void> _restart({bool keepComments = false}) {
+    _snapshots.cancel();
     setState(() {
       _generation++;
       _loadingInitial = false;
@@ -600,6 +606,14 @@ class _SourceCommentsPageState extends State<SourceCommentsPage> {
     if (_loadingInitial) return;
     _loadingInitial = true;
     final generation = _generation;
+    final scope = widget.chapterId != null
+        ? CommentSnapshotScope.chapter(
+            widget.source.key, widget.comicId, widget.chapterId!,
+            replyId: widget.replyId)
+        : CommentSnapshotScope.comic(widget.source.key, widget.comicId,
+            subId: widget.subId, replyId: widget.replyId);
+    final run = _snapshots.start(scope,
+        isCurrent: () => _accepts(generation) && widget._isCurrent);
     try {
       var res = await widget._load(1);
       if (!_accepts(generation)) return;
@@ -613,6 +627,8 @@ class _SourceCommentsPageState extends State<SourceCommentsPage> {
           });
         }
       } else {
+        unawaited(_snapshots.save(run, 1, res.data, savedCustomComment,
+            maxPage: res.subData));
         setState(() {
           _comments = List<Comment>.of(res.data);
           _loading = false;
@@ -660,6 +676,11 @@ class _SourceCommentsPageState extends State<SourceCommentsPage> {
           _paginationError = res.errorMessage ?? "Unknown Error";
         });
       } else {
+        final run = _snapshots.run;
+        if (run != null) {
+          unawaited(_snapshots.save(run, page, res.data, savedCustomComment,
+              maxPage: res.subData));
+        }
         setState(() {
           _comments!.addAll(res.data);
           _page = page;
@@ -687,6 +708,7 @@ class _SourceCommentsPageState extends State<SourceCommentsPage> {
   @override
   void dispose() {
     _generation++;
+    _snapshots.cancel();
     controller.dispose();
     _scrollController.dispose();
     super.dispose();

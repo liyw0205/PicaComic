@@ -188,7 +188,11 @@ void main() {
       await tester.pump();
       expect(calls, 1);
       expect(
-          tester.widget<IconButton>(find.byType(IconButton)).onPressed, isNull);
+          tester
+              .widgetList<IconButton>(find.byType(IconButton))
+              .singleWhere((button) => button.tooltip == '刷新章节')
+              .onPressed,
+          isNull);
 
       manager.updateComic(
           initial.id,
@@ -259,7 +263,11 @@ void main() {
       expect(find.text('fixture refresh failed'), findsOneWidget);
       expect((await manager.getComicOrNull(initial.id))!.eps, initial.eps);
       expect(logic.comics.single, same(initial));
-      expect(tester.widget<IconButton>(find.byType(IconButton)).onPressed,
+      expect(
+          tester
+              .widgetList<IconButton>(find.byType(IconButton))
+              .singleWhere((button) => button.tooltip == '刷新章节')
+              .onPressed,
           isNotNull);
       await tester.pump(const Duration(seconds: 3));
 

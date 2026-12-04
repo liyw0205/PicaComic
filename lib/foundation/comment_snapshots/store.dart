@@ -44,6 +44,7 @@ class CommentSnapshotStore extends ChangeNotifier {
   bool _disposed = false;
   int _deferred = 0;
   bool _changed = false;
+  bool get isOpen => _connection != null && !_disposed;
   Database get _db =>
       _connection ??
       (throw StateError('Comment snapshots are closed or restoring'));
@@ -208,12 +209,28 @@ class CommentSnapshotStore extends ChangeNotifier {
     return result;
   }
 
-  Future<bool> setLocked(CommentSnapshotScope scope, bool value) {
-    _writers.remove(scope.key);
+  int? adjacentPage(CommentSnapshotScope scope, int page,
+      {bool previous = false}) {
+    final comparison = previous ? '<' : '>';
+    final order = previous ? 'DESC' : 'ASC';
+    return _db.select('''SELECT p.page FROM pages p
+      JOIN snapshots s ON s.scope=p.scope AND s.version=p.version
+      WHERE p.scope=? AND p.page $comparison ? ORDER BY p.page $order LIMIT 1''',
+        [scope.key, page]).firstOrNull?['page'];
+  }
+
+  Future<bool> setLocked(CommentSnapshotScope scope, bool value,
+      {String? expectedVersion}) {
+    if (expectedVersion == null) _writers.remove(scope.key);
     return DataMaintenance.run(() {
-      final row = _db.select('SELECT locked FROM snapshots WHERE scope=?',
+      final row = _db.select(
+          'SELECT locked,version FROM snapshots WHERE scope=?',
           [scope.key]).firstOrNull;
-      if (row == null || (row['locked'] == 1) == value) return false;
+      if (row == null ||
+          (row['locked'] == 1) == value ||
+          expectedVersion != null && row['version'] != expectedVersion)
+        return false;
+      _writers.remove(scope.key);
       _transaction(() => _db.execute(
           'UPDATE snapshots SET locked=? WHERE scope=?',
           [value ? 1 : 0, scope.key]));
@@ -222,10 +239,14 @@ class CommentSnapshotStore extends ChangeNotifier {
     }, operationName: 'comment-snapshot-lock');
   }
 
-  Future<bool> delete(CommentSnapshotScope scope) {
-    _writers.remove(scope.key);
+  Future<bool> delete(CommentSnapshotScope scope, {String? expectedVersion}) {
+    if (expectedVersion == null) _writers.remove(scope.key);
     return DataMaintenance.run(() {
-      if (snapshot(scope) == null) return false;
+      final saved = snapshot(scope);
+      if (saved == null ||
+          expectedVersion != null && saved.version != expectedVersion)
+        return false;
+      _writers.remove(scope.key);
       _transaction(() =>
           _db.execute('DELETE FROM snapshots WHERE scope=?', [scope.key]));
       notifyListeners();

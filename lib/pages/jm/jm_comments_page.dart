@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:pica_comic/components/comment.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/comment_snapshots/adapters.dart';
+import 'package:pica_comic/foundation/comment_snapshots/capture.dart';
+import 'package:pica_comic/foundation/comment_snapshots/models.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/network/jm_network/jm_models.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -13,11 +16,14 @@ typedef JmCommentsLoader = Future<Res<List<Comment>>> Function(
     String id, int page, String mode);
 
 class JmCommentsPageLogic extends StateController {
-  JmCommentsPageLogic(this.totalComments, {JmCommentsLoader? loader})
+  JmCommentsPageLogic(this.totalComments,
+      {JmCommentsLoader? loader, this.snapshotScope})
       : _loader = loader ??
             ((id, page, mode) => jmNetwork.getComment(id, page, mode));
 
   final JmCommentsLoader _loader;
+  final CommentSnapshotScope? snapshotScope;
+  final _snapshots = CommentSnapshotCapture();
 
   bool loading = true;
   List<Comment>? comments;
@@ -29,7 +35,8 @@ class JmCommentsPageLogic extends StateController {
   bool _moreRequestInFlight = false;
   int _generation = 0;
 
-  static const _defaultMode = "manhua";
+  String get _defaultMode =>
+      snapshotScope?.kind == CommentSnapshotKind.chapter ? 'all' : 'manhua';
 
   int _requestTotal(dynamic value) {
     if (value is int) return value;
@@ -48,6 +55,9 @@ class JmCommentsPageLogic extends StateController {
     if (isDisposed || _initialRequestInFlight) return;
 
     final requestGeneration = _generation;
+    final run = _snapshots.start(
+        snapshotScope ?? CommentSnapshotScope.comic('jm', id),
+        isCurrent: () => !isDisposed && requestGeneration == _generation);
     _initialRequestInFlight = true;
     try {
       final res = await _loader(id, 1, mode ?? _defaultMode);
@@ -57,6 +67,8 @@ class JmCommentsPageLogic extends StateController {
       } else {
         comments = List<Comment>.from(res.data);
         totalComments = _requestTotal(res.subData);
+        unawaited(_snapshots.save(run, 1, res.data, savedJmComment,
+            endReached: res.data.isEmpty || comments!.length >= totalComments));
         page = 1;
       }
       loading = false;
@@ -75,6 +87,7 @@ class JmCommentsPageLogic extends StateController {
 
   void retry() {
     if (isDisposed) return;
+    _snapshots.cancel();
     _generation++;
     message = null;
     comments = null;
@@ -105,6 +118,13 @@ class JmCommentsPageLogic extends StateController {
         currentComments.addAll(res.data);
         page = requestedPage;
         totalComments = _requestTotal(res.subData);
+        final run = _snapshots.run;
+        if (run != null) {
+          unawaited(_snapshots.save(
+              run, requestedPage, res.data, savedJmComment,
+              endReached:
+                  res.data.isEmpty || comments!.length >= totalComments));
+        }
         update();
       }
     } catch (_) {
@@ -118,6 +138,7 @@ class JmCommentsPageLogic extends StateController {
 
   void refresh_() {
     if (isDisposed) return;
+    _snapshots.cancel();
     _generation++;
     comments = null;
     message = null;
@@ -132,6 +153,7 @@ class JmCommentsPageLogic extends StateController {
   @override
   void dispose() {
     _generation++;
+    _snapshots.cancel();
     controller.dispose();
     super.dispose();
   }
@@ -139,18 +161,21 @@ class JmCommentsPageLogic extends StateController {
 
 class JmCommentsPage extends StatelessWidget {
   const JmCommentsPage(this.id, this.totalComments,
-      {this.mode, this.popUp = false, Key? key})
+      {this.mode, this.popUp = false, this.snapshotScope, Key? key})
       : super(key: key);
   final String id;
   final bool popUp;
   final String? mode;
   final int totalComments;
+  final CommentSnapshotScope? snapshotScope;
 
   @override
   Widget build(BuildContext context) {
     Widget body = StateBuilder<JmCommentsPageLogic>(
-        init: JmCommentsPageLogic(totalComments),
+        key: ValueKey((id, mode, snapshotScope?.key)),
+        init: JmCommentsPageLogic(totalComments, snapshotScope: snapshotScope),
         builder: (logic) {
+          logic._snapshots.bindRoute(ModalRoute.of(context));
           if (logic.loading) {
             unawaited(logic.get(id, mode));
             return const Center(
@@ -305,4 +330,16 @@ void showComments(BuildContext context, String id, int totalComments,
         mode: mode,
       ),
       title: "评论".tl);
+}
+
+void showChapterComments(
+    BuildContext context, String comicId, String chapterId, int totalComments) {
+  showSideBar(
+      context,
+      JmCommentsPage(chapterId, totalComments,
+          popUp: true,
+          mode: 'all',
+          snapshotScope:
+              CommentSnapshotScope.chapter('jm', comicId, chapterId)),
+      title: '章节评论'.tl);
 }

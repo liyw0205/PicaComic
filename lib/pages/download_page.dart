@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/comment_snapshots/download_identity.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/custom_download_model.dart';
@@ -43,6 +44,7 @@ import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/components/components.dart';
 
 import 'htmanga/ht_comic_page.dart';
+import 'saved_comments_page.dart';
 
 extension ReadComic on DownloadedItem {
   Future<void> read({int? ep}) async {
@@ -1055,6 +1057,7 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView> {
   @override
   Widget build(BuildContext context) {
     getInfo();
+    final commentIdentity = downloadedCommentIdentity(comic);
     return Padding(
       padding: const EdgeInsets.only(left: 16, right: 16),
       child: Column(
@@ -1070,6 +1073,17 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView> {
                     style: const TextStyle(fontSize: 22),
                   ),
                 ),
+                if (commentIdentity != null)
+                  IconButton(
+                    tooltip: '已保存评论'.tl,
+                    icon: const Icon(Icons.comment_outlined),
+                    onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                            builder: (_) => SavedCommentsPage(
+                                source: commentIdentity.$1,
+                                comicId: commentIdentity.$2,
+                                title: comic.name))),
+                  ),
                 if (comic is CustomDownloadedItem ||
                     comic is DownloadedComic ||
                     comic is DownloadedJmComic)

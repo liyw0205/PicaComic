@@ -86,6 +86,8 @@ class JmNetwork {
 
   static JmNetwork? cache;
 
+  int get commentSessionGeneration => _loginRevision;
+
   static const builtInApiDomains = <String>[
     "www.cdnhjk.net",
     "www.cdngwc.cc",

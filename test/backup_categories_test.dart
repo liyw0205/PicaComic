@@ -196,6 +196,31 @@ void main() {
         CommentSnapshotSaveResult.saved);
   });
 
+  test('corrupt comment archive fails before changing local data or writers',
+      () async {
+    final snapshots = CommentSnapshotStore.instance;
+    final scope = CommentSnapshotScope.comic('source', 'corrupt-kept');
+    final writer = snapshots.begin(scope);
+    await snapshots.savePage(
+        writer, CommentSnapshotPage(1, [SavedComment(content: 'kept')]));
+    final out = '${root.path}/comments-corrupt.picadata';
+    await exportDataToFile(false, out,
+        categories: {BackupCategory.commentSnapshots});
+    final stage = Directory('${root.path}/corrupt-extracted');
+    await extractDataBackup(out, stage);
+    final db = sqlite3.open('${stage.path}/$commentSnapshotDatabaseName');
+    db.execute('DELETE FROM pages WHERE scope=? AND page=1', [scope.key]);
+    db.dispose();
+    await writeBackupManifest(stage, selective: true);
+    await writeDataBackupArchive(stage, out);
+    expect(await importDataResult(out), DataImportResult.failed);
+    expect(snapshots.readPage(scope, 1)!.comments.single.content, 'kept');
+    expect(
+        await snapshots.savePage(writer,
+            CommentSnapshotPage(2, [SavedComment(content: 'still current')])),
+        CommentSnapshotSaveResult.saved);
+  });
+
   test('later restore failure rolls back comments and invalidates old writer',
       () async {
     final previousSecrets = SecretStoreRegistry.instance;

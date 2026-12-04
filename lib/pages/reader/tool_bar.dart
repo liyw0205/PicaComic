@@ -378,6 +378,32 @@ extension ToolBar on ComicReadingPage {
                             ),
                           ),
                         ),
+                        if (readingData is CustomReadingData ||
+                            readingData is PicacgReadingData ||
+                            readingData is EhReadingData ||
+                            readingData is JmReadingData ||
+                            readingData is NhentaiReadingData)
+                          IconButton(
+                            tooltip: '已保存评论'.tl,
+                            icon: const Icon(Icons.comment_outlined),
+                            onPressed: () {
+                              if (!_isCurrentReader(logic)) return;
+                              Navigator.of(context)
+                                  .push(MaterialPageRoute<void>(
+                                      builder: (_) => SavedCommentsPage(
+                                            source: readingData.sourceKey,
+                                            comicId: readingData.id,
+                                            title: readingData.title,
+                                            chapterId: readingData
+                                                        is CustomReadingData ||
+                                                    readingData is JmReadingData
+                                                ? readingData.eps?.keys
+                                                    .elementAtOrNull(
+                                                        logic.order - 1)
+                                                : null,
+                                          )));
+                            },
+                          ),
                         if (Abi.current() == Abi.androidArm64)
                           _translationMenu(context, logic),
                         Padding(

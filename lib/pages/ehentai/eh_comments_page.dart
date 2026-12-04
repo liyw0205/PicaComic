@@ -7,6 +7,9 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:pica_comic/comic_source/built_in/ehentai.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/comment_snapshots/adapters.dart';
+import 'package:pica_comic/foundation/comment_snapshots/capture.dart';
+import 'package:pica_comic/foundation/comment_snapshots/models.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
@@ -33,9 +36,11 @@ class CommentsPageLogic extends StateController {
   var controller = TextEditingController();
   bool _requestInFlight = false;
   int _generation = 0;
+  final _snapshots = CommentSnapshotCapture();
 
   void retry() {
     if (isDisposed) return;
+    _snapshots.cancel();
     _generation++;
     _requestInFlight = false;
     isLoading = true;
@@ -47,6 +52,8 @@ class CommentsPageLogic extends StateController {
   Future<void> get(String url) async {
     if (isDisposed || _requestInFlight) return;
     final requestGeneration = _generation;
+    final run = _snapshots.start(CommentSnapshotScope.comic('ehentai', url),
+        isCurrent: () => !isDisposed && requestGeneration == _generation);
     _requestInFlight = true;
     try {
       final res = await _loader(url);
@@ -54,6 +61,8 @@ class CommentsPageLogic extends StateController {
       if (res.error) {
         message = res.errorMessageWithoutNull;
       } else {
+        unawaited(
+            _snapshots.save(run, 1, res.data, savedEhComment, maxPage: 1));
         comments = res.data;
         message = null;
       }
@@ -69,6 +78,14 @@ class CommentsPageLogic extends StateController {
         _requestInFlight = false;
       }
     }
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _snapshots.cancel();
+    controller.dispose();
+    super.dispose();
   }
 }
 
@@ -240,8 +257,10 @@ class CommentsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Widget body = StateBuilder<CommentsPageLogic>(
+      key: ValueKey(url),
       init: CommentsPageLogic(),
       builder: (logic) {
+        logic._snapshots.bindRoute(ModalRoute.of(context));
         if (logic.isLoading) {
           unawaited(logic.get(url));
           return const Center(

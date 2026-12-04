@@ -3,6 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/comment.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/comment_snapshots/adapters.dart';
+import 'package:pica_comic/foundation/comment_snapshots/capture.dart';
+import 'package:pica_comic/foundation/comment_snapshots/models.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/network/network_logging.dart';
@@ -24,10 +27,13 @@ class NhentaiCommentsPageLogic extends StateController {
   String? message;
   bool _requestInFlight = false;
   int _generation = 0;
+  final _snapshots = CommentSnapshotCapture();
 
   Future<void> get() async {
     if (isDisposed || _requestInFlight) return;
     final requestGeneration = _generation;
+    final run = _snapshots.start(CommentSnapshotScope.comic('nhentai', id),
+        isCurrent: () => !isDisposed && requestGeneration == _generation);
     _requestInFlight = true;
     try {
       final res = await _loader(id);
@@ -35,6 +41,8 @@ class NhentaiCommentsPageLogic extends StateController {
       if (res.error) {
         message = res.errorMessageWithoutNull;
       } else {
+        unawaited(
+            _snapshots.save(run, 1, res.data, savedNhentaiComment, maxPage: 1));
         comments = List<NhentaiComment>.from(res.data);
       }
       loading = false;
@@ -53,6 +61,7 @@ class NhentaiCommentsPageLogic extends StateController {
 
   void retry() {
     if (isDisposed) return;
+    _snapshots.cancel();
     _generation++;
     _requestInFlight = false;
     loading = true;
@@ -64,6 +73,7 @@ class NhentaiCommentsPageLogic extends StateController {
   @override
   void dispose() {
     _generation++;
+    _snapshots.cancel();
     super.dispose();
   }
 }
@@ -76,8 +86,10 @@ class NhentaiCommentsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return StateBuilder<NhentaiCommentsPageLogic>(
+      key: ValueKey(id),
       init: NhentaiCommentsPageLogic(id),
       builder: (logic) {
+        logic._snapshots.bindRoute(ModalRoute.of(context));
         if (logic.loading) {
           unawaited(logic.get());
           return const Center(

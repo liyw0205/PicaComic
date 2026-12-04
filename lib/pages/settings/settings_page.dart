@@ -54,6 +54,7 @@ import '../../network/update.dart';
 import '../update_dialog.dart';
 import 'translation_library_page.dart';
 import 'history_display_style_setting.dart';
+import 'comment_snapshot_setting.dart';
 import 'read_progress_filter_setting.dart';
 import '../reader/translation_display_dialog.dart';
 import '../reader/translation_performance_dialog.dart';
@@ -507,6 +508,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
         ListTile(
           title: Text("数据".tl),
         ),
+        const CommentSnapshotSetting(),
         if (App.isDesktop || App.isAndroid)
           ListTile(
             leading: const Icon(Icons.folder),

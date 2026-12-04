@@ -24,6 +24,7 @@ import 'foundation/reader_settings.dart';
 import 'foundation/reader_settings_data.dart';
 import 'foundation/image_enhancement_settings.dart';
 import 'foundation/local_library/library.dart';
+import 'foundation/comment_snapshots/store.dart';
 export 'foundation/def.dart';
 
 String get pathSep => Platform.pathSeparator;
@@ -149,6 +150,7 @@ class Appdata {
     "", //98 阅读器图片增强
     "0", //99 首页历史样式：封面/文字
     "", //100 按阅读进度隐藏
+    "0", //101 自动保存已加载的评论
   ];
 
   /// 隐式数据, 用于存储一些不需要用户设置的数据, 此数据通常为某些组件的状态, 此设置不应当被同步
@@ -507,6 +509,9 @@ Future<void> clearAppdata() async {
     }
     if (await File('${App.dataPath}/page_translation.db').exists()) {
       await PageTranslation.instance.clearResults(clearGlossaries: true);
+    }
+    if (await File('${App.dataPath}/$commentSnapshotDatabaseName').exists()) {
+      await CommentSnapshotStore.instance.clearAll();
     }
     if (await File('${App.dataPath}/local_library.db').exists()) {
       final library = LocalLibrary.instance;
