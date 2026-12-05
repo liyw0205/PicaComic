@@ -33,6 +33,23 @@ void main() {
     if (directory.existsSync()) await directory.delete(recursive: true);
   });
 
+  test('notifies completed list changes but not consecutive duplicate entries',
+      () {
+    var notifications = 0;
+    void onChange() => notifications++;
+    LogManager.changes.addListener(onChange);
+    addTearDown(() => LogManager.changes.removeListener(onChange));
+    final before = LogManager.changes.value;
+    LogManager.addLog(LogLevel.warning, 'Network', 'same warning');
+    LogManager.addLog(LogLevel.warning, 'Network', 'same warning');
+    expect(LogManager.logs, hasLength(1));
+    expect(LogManager.changes.value, before + 1);
+    LogManager.clear();
+    expect(LogManager.logs, isEmpty);
+    expect(LogManager.changes.value, before + 2);
+    expect(notifications, 2);
+  });
+
   test('serializes a burst of network events and preserves safe fields',
       () async {
     const secret = 'network-secret-queue-test';

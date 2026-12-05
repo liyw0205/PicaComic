@@ -16,6 +16,7 @@ void log(
 
 class LogManager {
   static final List<Log> _logs = <Log>[];
+  static final ValueNotifier<int> changes = ValueNotifier<int>(0);
 
   // File writes are deliberately serialized. A large number of network
   // callbacks can arrive in the same frame, and overlapping append calls do
@@ -110,9 +111,13 @@ class LogManager {
         _logs.removeAt(0);
       }
     }
+    changes.value++;
   }
 
-  static void clear() => _logs.clear();
+  static void clear() {
+    _logs.clear();
+    changes.value++;
+  }
 
   @override
   String toString() {
@@ -285,12 +290,13 @@ class Log {
   final LogLevel level;
   final String title;
   final String content;
-  final DateTime time = DateTime.now();
+  final DateTime time;
 
   @override
   toString() => "${level.name} $title $time \n$content\n\n";
 
-  Log(this.level, this.title, this.content);
+  Log(this.level, this.title, this.content, [DateTime? time])
+      : time = time ?? DateTime.now();
 
   static void info(String title, String message) {
     LogManager.addLog(LogLevel.info, title, message);
