@@ -513,4 +513,117 @@ void main() {
     expect(await outside.readAsString(), one('x').encode());
     await store.close();
   });
+
+  test('publication and cleanup finish before the next build starts', () async {
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final order = <String>[];
+    var callbacks = 0;
+    final store = HistoryWidgetStore(Directory('${root.path}/widget'),
+        afterRefresh: (written) async {
+      expect(written, isTrue);
+      order.add('callback-${++callbacks}');
+      if (callbacks == 1) {
+        entered.complete();
+        await release.future;
+      }
+      order.add('done-$callbacks');
+    });
+    final first = store.refresh(() async => one('first'));
+    await entered.future;
+    final second = store.refresh(() async {
+      order.add('build-second');
+      return one('second');
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(order, ['callback-1']);
+    release.complete();
+    expect(await first, isFalse);
+    expect(await second, isTrue);
+    expect(order,
+        ['callback-1', 'done-1', 'build-second', 'callback-2', 'done-2']);
+    await store.close();
+  });
+
+  test('failed and superseded active builds still run cleanup', () async {
+    final entered = Completer<void>();
+    final release = Completer<HistoryWidgetSnapshot>();
+    final written = <bool>[];
+    final store = HistoryWidgetStore(Directory('${root.path}/widget'),
+        afterRefresh: (value) async => written.add(value));
+    final old = store.refresh(() {
+      entered.complete();
+      return release.future;
+    });
+    await entered.future;
+    final latest = store.refresh(() async => one('latest'));
+    release.complete(one('old'));
+    expect(await old, isFalse);
+    expect(await latest, isTrue);
+    await expectLater(
+        store.refresh(() => throw StateError('failed')), throwsStateError);
+    expect(written, [false, true, false]);
+    expect((await store.read())!.entries.single.identity.target, 'latest');
+    await store.close();
+  });
+
+  test('close waits for cleanup and discards the pending publication',
+      () async {
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final store = HistoryWidgetStore(Directory('${root.path}/widget'),
+        afterRefresh: (_) async {
+      entered.complete();
+      await release.future;
+    });
+    final first = store.refresh(() async => one('first'));
+    await entered.future;
+    var built = false, closed = false;
+    final second = store.refresh(() async {
+      built = true;
+      return one('second');
+    });
+    final closing = store.close().then((_) => closed = true);
+    expect(await second, isFalse);
+    expect(built, isFalse);
+    expect(closed, isFalse);
+    release.complete();
+    expect(await first, isFalse);
+    await closing;
+    expect(closed, isTrue);
+    expect((await store.read())!.entries.single.identity.target, 'first');
+  });
+
+  test('a failed publication retains the written snapshot and queue recovers',
+      () async {
+    var callbacks = 0;
+    final store = HistoryWidgetStore(Directory('${root.path}/widget'),
+        afterRefresh: (_) async {
+      if (++callbacks == 1) throw StateError('native unavailable');
+    });
+    await expectLater(
+        store.refresh(() async => one('first')), throwsStateError);
+    expect((await store.read())!.entries.single.identity.target, 'first');
+    expect(await store.refresh(() async => one('second')), isTrue);
+    expect(callbacks, 2);
+    await store.close();
+  });
+
+  test('cleanup failure does not replace the original build or write failure',
+      () async {
+    const failure = FileSystemException('write failed');
+    var callbacks = 0;
+    final store = HistoryWidgetStore(Directory('${root.path}/widget'),
+        writeText: (_, __) async => throw failure,
+        afterRefresh: (written) async {
+          expect(written, isFalse);
+          callbacks++;
+          throw StateError('cleanup failed');
+        });
+    await expectLater(
+        store.refresh(() async => one('first')), throwsA(same(failure)));
+    expect(callbacks, 1);
+    expect(await store.read(), isNull);
+    await store.close();
+  });
 }

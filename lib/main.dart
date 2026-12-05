@@ -15,6 +15,7 @@ import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/follow_updates/checker.dart';
 import 'package:pica_comic/foundation/interface_font_manager.dart';
+import 'package:pica_comic/foundation/history_widget_updater.dart';
 import 'package:pica_comic/foundation/page_translation/ocr_worker.dart';
 import 'package:pica_comic/init.dart';
 import 'package:pica_comic/network/http_client.dart';
@@ -106,7 +107,9 @@ void main(List<String> args) {
 }
 
 class MyApp extends StatefulWidget {
-  const MyApp({super.key});
+  const MyApp({super.key, this.historyWidgetUpdater});
+
+  final HistoryWidgetUpdater? historyWidgetUpdater;
 
   static void Function()? updater;
 
@@ -120,6 +123,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   bool forceRebuild = false;
 
   Timer? _proxyRefreshTimer;
+
+  late final HistoryWidgetUpdater _historyWidgetUpdater;
 
   StreamSubscription<dynamic>? _mouseButtonSubscription;
 
@@ -149,6 +154,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     // lifecycle handling never blocks the UI thread.
     if (state != AppLifecycleState.resumed) {
       unawaited(LogManager.flush());
+    } else {
+      _historyWidgetUpdater.requestRefresh();
     }
     bool enableAuth = appdata.settings[13] == "1";
     if (App.isAndroid && appdata.settings[38] == "1") {
@@ -198,6 +205,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void initState() {
+    _historyWidgetUpdater =
+        widget.historyWidgetUpdater ?? HistoryWidgetUpdater();
     MyApp.updater = () => setState(() => forceRebuild = true);
     InterfaceFontManager.instance.addListener(_refreshInterfaceFont);
     time = DateTime.now();
@@ -211,7 +220,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(FollowUpdateChecker.instance.checkAutomatically());
+      if (!mounted) return;
+      unawaited(_historyWidgetUpdater.start());
+      unawaited(FollowUpdateChecker.instance.checkAutomatically());
     });
     _proxyRefreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (vpnAutoSwitchEnabled) {
@@ -228,6 +239,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    unawaited(_historyWidgetUpdater.close());
     unawaited(_mouseButtonSubscription?.cancel().catchError(
       (Object error, StackTrace stack) {
         LogManager.addLog(LogLevel.warning, 'Mouse listener',

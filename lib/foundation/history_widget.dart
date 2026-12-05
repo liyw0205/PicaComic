@@ -233,10 +233,13 @@ class HistoryWidgetStore {
   HistoryWidgetStore(
     this.directory, {
     Future<void> Function(File, String)? writeText,
-  }) : _writeText = writeText ?? writeTextFileAtomically;
+    Future<void> Function(bool wroteSnapshot)? afterRefresh,
+  })  : _writeText = writeText ?? writeTextFileAtomically,
+        _afterRefresh = afterRefresh;
 
   final Directory directory;
   final Future<void> Function(File, String) _writeText;
+  final Future<void> Function(bool wroteSnapshot)? _afterRefresh;
   Completer<void>? _idle;
   _WidgetRefresh? _pending;
   int _generation = 0;
@@ -261,17 +264,30 @@ class HistoryWidgetStore {
         final request = _pending!;
         _pending = null;
         bool current() => !_closed && request.generation == _generation;
+        var written = false;
+        Object? failure;
+        StackTrace? failureStack;
         try {
           final snapshot = await request.build();
-          if (!current()) {
-            request.result.complete(false);
-            continue;
+          if (current()) {
+            await _writeText(_file, snapshot.encode());
+            written = true;
           }
-          await _writeText(_file, snapshot.encode());
-          // A started atomic write may finish, but cannot overtake the next write.
-          request.result.complete(current());
         } catch (error, stack) {
-          request.result.completeError(error, stack);
+          failure = error;
+          failureStack = stack;
+        }
+        try {
+          // Cleanup and native publication cannot overlap the next build.
+          await _afterRefresh?.call(written);
+        } catch (error, stack) {
+          failure ??= error;
+          failureStack ??= stack;
+        }
+        if (failure != null) {
+          request.result.completeError(failure, failureStack);
+        } else {
+          request.result.complete(written && current());
         }
       }
     } finally {
