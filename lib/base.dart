@@ -25,6 +25,8 @@ import 'foundation/reader_settings_data.dart';
 import 'foundation/image_enhancement_settings.dart';
 import 'foundation/local_library/library.dart';
 import 'foundation/comment_snapshots/store.dart';
+import 'foundation/interface_font_settings.dart';
+import 'foundation/interface_font_manager.dart';
 export 'foundation/def.dart';
 
 String get pathSep => Platform.pathSeparator;
@@ -151,6 +153,7 @@ class Appdata {
     "0", //99 首页历史样式：封面/文字
     "", //100 按阅读进度隐藏
     "0", //101 自动保存已加载的评论
+    "", //102 界面字体文件 ID，仅引用本机已导入字体
   ];
 
   /// 隐式数据, 用于存储一些不需要用户设置的数据, 此数据通常为某些组件的状态, 此设置不应当被同步
@@ -422,6 +425,8 @@ class Appdata {
 
   List<String> _exportSettings(bool includeSensitive) {
     final values = List<String>.from(settings);
+    // Interface fonts are local files, not portable settings or sync assets.
+    values[interfaceFontSettingIndex] = '';
     if (values[ReaderSettingsData.firstPageIndex].isEmpty) {
       values[ReaderSettingsData.firstPageIndex] =
           implicitData[1] == '1' ? '1' : '0';
@@ -470,11 +475,13 @@ class Appdata {
         final tags = List<String>.from(json['favoriteTags'] ?? const []);
         var downloadPath = settings[22];
         var authRequired = settings[13];
+        var interfaceFontId = settings[interfaceFontSettingIndex];
         for (var i = 0; i < settings.length && i < newSettings.length; i++) {
           settings[i] = newSettings[i];
         }
         settings[22] = downloadPath;
         settings[13] = authRequired;
+        settings[interfaceFontSettingIndex] = interfaceFontId;
         for (var i = 0; i < firstUse.length && i < newFirstUse.length; i++) {
           firstUse[i] = newFirstUse[i];
         }
@@ -545,6 +552,7 @@ Future<void> clearAppdata() async {
     }
     await oldAppdata.history.clearHistory();
     await oldAppdata.history.clearBrowsingHistory();
+    await InterfaceFontManager.instance.clearLocalFiles();
     appdata = Appdata();
     await appdata.readData();
     await eraseCache();

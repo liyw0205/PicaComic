@@ -310,6 +310,12 @@ final _settingsSearchIndex = <SettingsSearchEntry>[
 
   // Appearance
   const SettingsSearchEntry(title: "首页历史样式", category: 3, keywords: ["历史记录"]),
+  const SettingsSearchEntry(
+    title: "界面字体",
+    category: 3,
+    keywords: ["字体", "字型"],
+    targetKey: ValueKey("settings-interface-font"),
+  ),
   const SettingsSearchEntry(title: "主题选择", category: 3, keywords: ["颜色"]),
   const SettingsSearchEntry(title: "深色模式", category: 3, keywords: ["夜间模式"]),
   SettingsSearchEntry(

@@ -14,6 +14,7 @@ import 'package:pica_comic/foundation/image_loader/base_image_provider.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/follow_updates/checker.dart';
+import 'package:pica_comic/foundation/interface_font_manager.dart';
 import 'package:pica_comic/foundation/page_translation/ocr_worker.dart';
 import 'package:pica_comic/init.dart';
 import 'package:pica_comic/network/http_client.dart';
@@ -198,6 +199,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   @override
   void initState() {
     MyApp.updater = () => setState(() => forceRebuild = true);
+    InterfaceFontManager.instance.addListener(_refreshInterfaceFont);
     time = DateTime.now();
     TagsTranslation.readData();
     if (App.isAndroid && appdata.settings[38] == "1") {
@@ -233,6 +235,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       },
     ));
     _proxyRefreshTimer?.cancel();
+    InterfaceFontManager.instance.removeListener(_refreshInterfaceFont);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -240,6 +243,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   @override
   void didChangePlatformBrightness() {
     setState(() {});
+  }
+
+  void _refreshInterfaceFont() {
+    if (mounted) setState(() {});
   }
 
   (ColorScheme, ColorScheme) _generateColorSchemes(
@@ -281,12 +288,14 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           theme: ThemeData(
             colorScheme: lightColor,
             useMaterial3: true,
-            fontFamily: App.isWindows ? "font" : "",
+            fontFamily: InterfaceFontManager.instance.activeFontFamily ??
+                (App.isWindows ? "font" : ""),
           ),
           darkTheme: ThemeData(
             colorScheme: darkColor,
             useMaterial3: true,
-            fontFamily: App.isWindows ? "font" : "",
+            fontFamily: InterfaceFontManager.instance.activeFontFamily ??
+                (App.isWindows ? "font" : ""),
             brightness: Brightness.dark,
           ),
           themeMode: appdata.appSettings.darkMode == 2

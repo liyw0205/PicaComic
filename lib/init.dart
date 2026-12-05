@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/interface_font_manager.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart'
     show ReaderTranslationTasks;
@@ -54,6 +55,8 @@ final _startup = StartupCoordinator([
   StartupStep('settings', () async {
     await appdata.readData(throwOnError: true);
   }),
+  StartupStep('interface font', InterfaceFontManager.instance.restore,
+      essential: false),
   StartupStep('secret migration', () async {
     await Webdav.migrateLegacyConfig();
   }, essential: false),

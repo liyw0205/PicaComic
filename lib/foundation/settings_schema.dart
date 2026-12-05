@@ -2,6 +2,7 @@ import 'page_translation/translation_style.dart';
 import 'reader_settings_data.dart';
 import 'image_enhancement_settings.dart';
 import 'read_progress_filter_settings.dart';
+import 'interface_font_settings.dart';
 
 class SettingsSchema {
   static const version = 1;
@@ -141,6 +142,11 @@ class SettingsSchema {
         ReaderSettingsData.firstPageIndex,
         const ['', '0', '1']
             .contains(result[ReaderSettingsData.firstPageIndex]));
+    check(
+        interfaceFontSettingIndex,
+        result[interfaceFontSettingIndex].isEmpty ||
+            RegExp(r'^[a-f0-9]{64}$')
+                .hasMatch(result[interfaceFontSettingIndex]));
     return result;
   }
 }

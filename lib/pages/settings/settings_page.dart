@@ -37,6 +37,7 @@ import 'package:pica_comic/foundation/comment_snapshots/database.dart'
 import 'package:url_launcher/url_launcher_string.dart';
 import '../../comic_source/comic_source.dart';
 import '../../foundation/app.dart';
+import '../../foundation/interface_font_manager.dart';
 import '../../foundation/local_favorites.dart';
 import '../../foundation/read_progress_filter.dart';
 import '../../foundation/reader_settings.dart';
@@ -60,6 +61,7 @@ import 'translation_library_page.dart';
 import 'history_display_style_setting.dart';
 import 'comment_snapshot_setting.dart';
 import 'read_progress_filter_setting.dart';
+import 'interface_font_page.dart';
 import '../reader/translation_display_dialog.dart';
 import '../reader/translation_performance_dialog.dart';
 import '../../foundation/page_translation/translation_provider.dart';
@@ -406,6 +408,24 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
   Widget buildAppearanceSettings() => Column(
         children: [
           const HistoryDisplayStyleSetting(),
+          AnimatedBuilder(
+            animation: InterfaceFontManager.instance,
+            builder: (context, _) {
+              final manager = InterfaceFontManager.instance;
+              final name = manager.activeFontName;
+              final unavailable =
+                  manager.selectedFontId.isNotEmpty && name == null;
+              return ListTile(
+                key: const ValueKey('settings-interface-font'),
+                leading: const Icon(Icons.font_download_outlined),
+                title: Text("界面字体".tl),
+                subtitle: Text(
+                    unavailable ? "所选字体不可用，当前使用系统字体".tl : name ?? "系统字体".tl),
+                trailing: const Icon(Icons.arrow_right),
+                onTap: () => context.to(() => InterfaceFontPage()),
+              );
+            },
+          ),
           ListTile(
             leading: const Icon(Icons.color_lens),
             title: Text("主题选择".tl),
