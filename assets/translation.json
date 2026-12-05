@@ -1,5 +1,13 @@
 {
   "zh_TW": {
+    "EH Cookie 管理": "EH Cookie 管理",
+    "无法读取 Cookie": "無法讀取 Cookie",
+    "Cookie 复制失败": "Cookie 複製失敗",
+    "Cookie 保存失败，原值未改变": "Cookie 儲存失敗，原值未變更",
+    "账号状态已变化，请重新打开": "帳號狀態已變更，請重新開啟",
+    "未设置": "未設定",
+    "保存中": "儲存中",
+    "编辑": "編輯",
     "按阅读进度隐藏": "按閱讀進度隱藏",
     "隐藏阈值": "隱藏閾值",
     "无法保存进度筛选": "無法儲存進度篩選",
@@ -728,6 +736,14 @@
     "请勿反馈相关问题": "請勿回饋相關問題"
   },
   "en_US": {
+    "EH Cookie 管理": "EH cookies",
+    "无法读取 Cookie": "Unable to read cookies",
+    "Cookie 复制失败": "Unable to copy cookie",
+    "Cookie 保存失败，原值未改变": "Could not save cookie; the original value was not changed",
+    "账号状态已变化，请重新打开": "The account changed; reopen this dialog",
+    "未设置": "Not set",
+    "保存中": "Saving",
+    "编辑": "Edit",
     "按阅读进度隐藏": "Hide by reading progress",
     "隐藏阈值": "Progress threshold",
     "无法保存进度筛选": "Unable to save progress filter",

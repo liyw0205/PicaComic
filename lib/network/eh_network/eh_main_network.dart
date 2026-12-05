@@ -8,11 +8,13 @@ import 'package:dio/dio.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart';
 import 'package:pica_comic/comic_source/built_in/ehentai.dart';
+import 'package:pica_comic/comic_source/comic_source.dart' show ComicSource;
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/eh_network/account_cookies.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
 import 'package:pica_comic/network/eh_network/get_gallery_id.dart';
 import 'package:pica_comic/network/res.dart';
@@ -64,6 +66,31 @@ class EhNetwork {
   String id = "";
   String hash = "";
   String igneous = "";
+
+  EhAccountCookies createAccountCookieManager() {
+    final data = appdata;
+    final source = ComicSource.find('ehentai');
+    final sourceData = ehentai.data;
+    final account = sourceData['account'];
+    return EhAccountCookies(
+      cookieJar: cookieJar,
+      site: () => Uri.parse(ehBaseUrl),
+      isCurrent: () =>
+          identical(source, ehentai) &&
+          identical(source, ComicSource.find('ehentai')) &&
+          identical(cookieJar, SingleInstanceCookieJar.instance) &&
+          identical(data, appdata) &&
+          identical(sourceData, ehentai.data) &&
+          account != null &&
+          sourceData['account'] == account,
+      onCommitted: (snapshot) {
+        id = snapshot.values['ipb_member_id']!;
+        hash = snapshot.values['ipb_pass_hash']!;
+        igneous = snapshot.values['igneous']!;
+        cookiesStr = snapshot.header;
+      },
+    );
+  }
 
   ///设置请求cookie
   Future<String> getCookies(bool setNW, [String? url]) async {
