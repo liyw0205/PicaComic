@@ -30,16 +30,20 @@
 | --- | --- | --- |
 | 原生行点击 | `RemoteViews` 列表使用显式 MainActivity 的 PendingIntent 模板，行 fill-in 只提供 `type`、`sourceKey`、`target`；标题仍只打开应用 | 仅列表模板按 Android 要求可变，普通打开保持不可变；身份复用现有校验，不携带页码、封面 URL 或凭据，不提供任意跳转目标 |
 | 冷/热事件桥接 | 初始 Intent 与 `onNewIntent` 共用捕获入口；捕获后移除 extra，生成进程内事件 ID，只保留最新待消费点击。平台提供一次性取出及轻量可用通知 | 通知不是点击队列；无效输入拒绝，消息使用有界解析，身份 JSON 预算 8 KiB，兼容合法 target 转义后的长度。重注册不重放已消费事件，不落盘事件或旧进度 |
-| 初始化与鉴权 | MyApp 启动成功、应用 resumed、主 Navigator 已挂载且首次引导完成后才消费；原 AuthPage 解锁并退出后再导航 | 不新建鉴权流程，不绕过锁屏；鉴权取消保留最新待消费事件，新的点击替换旧事件。复用原导航观察与生命周期，关闭后不再消费 |
-| 准备阅读数据 | 按类型和当前 source key 重新查原历史；内建源复用各自详情/章节接口，自定义源核对唯一启用来源，本地库复用稳定章节/页定位 | 每次异步返回后核对最新事件、来源与历史；只准备 ReadingData，不提前构造阅读器。已删除记录不重建，来源缺失/歧义不猜测，无可靠位置不改成第一页 |
-| 已有阅读器切换 | 同书已在当前阅读器时保留当前会话；不同书先完成可用性检查，再通过原导航退出旧阅读器，确认实际保存及释放后重读当前进度并构造新实例 | `didPop` 或固定 300ms 延迟不能作为释放完成证明；不能旧 dispose 清掉新单例，不无条件清空整套导航。准备失败保留原阅读器，迟到旧事件不打开新页 |
+| 初始化与鉴权 | MyApp 启动成功、应用 resumed、主 Navigator 已挂载且首次引导完成后才消费；原 AuthPage 解锁并退出后再导航。消费控制器绑定实际平台通知，一活动/一最新等待，以事件会话及序号去重 | 不新建鉴权流程，不绕过锁屏；鉴权取消保留最新待消费事件，新的点击替换旧事件。复用原导航观察与生命周期，后台或关闭后不再启动消费，迟到响应不得导航；不能只做未接主入口的通用队列 |
+| 准备阅读数据 | 按类型和当前 source key 重新查原历史；内建源复用各自详情/章节接口，自定义源核对唯一启用来源，本地库复用稳定章节/页定位 | 每次异步返回后核对最新事件、来源、账号会话与历史；只准备 ReadingData，不提前构造阅读器。身份核对同时包含类型及 source key，不能只凭历史 target 主键；已删除记录不重建，来源缺失/歧义不猜测，无可靠位置不改成第一页 |
+| 已有阅读器切换 | 检查 root 与 MainPage 内层两个导航栈；同书已在当前阅读器时保留当前会话，不同书先完成可用性检查，再通过原导航退出旧阅读器。确认实际退出、dispose 完成及保存结果后重读当前进度，再构造新实例 | `didPop`、固定 300ms 或单独的 `logic.isDisposed` 均不能作为完整释放/保存证明；`DataMaintenance.waitForIdle()` 不传播任务错误，不能据此宣称保存成功。不能旧 dispose 清掉新单例，不无条件清空整套导航；准备失败保留原阅读器，保存失败保留可恢复位置并反馈，不打开过时事件 |
 | 安全回退 | 记录/来源有效但阅读位置不可用时回原详情并给出反馈；本地目录需重新关联时回本地详情，保留原进度 | 删除、缺源、身份歧义只提示或返回已有入口；故障只记录错误类型，不把失败写成新的历史或清缓存。启动请求只消费一次，显式重试产生新的用户操作 |
 
 来源适配先核对以下差异，不把快照 key 或 target 机械传入所有阅读器：
 
 - 哔咔、JM、绅士漫画及自定义源需要当前有效章节数据，使用各自现有 ReadingData 和章节身份；绅士漫画快照 key `htmanga` 与阅读器 key `htManga` 显式映射。
-- EH 使用当前 Gallery；Hitomi 通过 `HiNetwork.getComicInfo` 核对历史链接与 numeric ID 映射；NH 复用原 `NhentaiReadingData` 和图片加载，不改下载器或 API 登录。
+- EH 使用当前 Gallery 并核对作品链接及有效页数；Hitomi 当前 `HitomiComic.target == id`，历史通常是 numeric ID，也兼容旧 URL，使用已有 `hitomiGalleryIdFromTarget()` 后再经 `HiNetwork.getComicInfo` 核对作品；NH 复用原 `NhentaiReadingData` 和图片加载，不改下载器或 API 登录。
 - 本地库使用 `LocalFolderReadingData.resume()` 的稳定章节/页 ID；`needsReattach`、缺书或缺页明确回退，不能覆盖原进度。自定义源被替换、移除或 hash 歧义时拒绝迟到结果。
+
+本轮只细化方案，以下均未实现：root 导航观察需与 MainPage 既有 `NaviObserver` 配合，沿用 `AuthPage.lock/initial`；旧阅读器退出确认需同时覆盖 route 实际移除、组件完整 dispose 和本次保存的成功/失败结果，不能仅检查单例已移除。会话校验仅内存比较，账号、token 或 Cookie 不写入小组件、事件及日志。
+
+当前代码依据：`lib/main.dart`、`lib/pages/main_page.dart`、`lib/pages/auth_page.dart`、`lib/components/navigation_bar.dart`；保存及释放依据为 `lib/pages/reader/comic_reading_page.dart`、`lib/foundation/state_controller.dart` 和 `lib/foundation/data_maintenance.dart`；Hitomi 身份依据为 `lib/network/hitomi_network/hitomi_models.dart`。以上是接续约束，不将现有普通阅读或保存流程泛化为新修复批次。
 
 实施及验证按三个检查点推进，均由本代理执行，不派子代理：
 
