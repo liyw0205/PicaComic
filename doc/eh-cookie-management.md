@@ -1,6 +1,6 @@
 # EH Cookie 管理
 
-状态：5b-4 独立页面、共享控件与事务保存已接通，本地组合验收通过；`4.3.127+4430` 的 annotated tag 已推送，[tag CI](https://github.com/liyw0205/PicaComic/actions/runs/47520881205)运行中，待构建/发行核验。本批接续界面字体发行，不重做已交付的多格式 Cookie 登录。
+状态：5b-4 独立页面、共享控件与事务保存已接通，本地及发行核验通过；`4.3.127+4430` 的 [tag CI](https://github.com/liyw0205/PicaComic/actions/runs/47520881205)构建/发布成功，[Release](https://github.com/liyw0205/PicaComic/releases/tag/v4.3.127)已生成并完成元数据核验。本批关闭，不重做已交付的多格式 Cookie 登录；下一项为 SauceNAO。
 
 ## 开工依据
 
@@ -43,6 +43,12 @@
 事务服务 14 项、页面及网络工厂 22 项专项通过；包含 Cookie 迁移、EH 验证、多格式解析、账号页面和绅士漫画网页登录的十文件组合共 124 项通过。覆盖真实 SQLite 第二站点失败、属性/子路径/无关域保留、空值及过期值、旧快照/来源/账号/库替换、恢复排队、复制失败与迟到结果、独立入口/重进刷新及 320px 窄屏 2.5 倍文字。
 
 页面保存在 `tester.runAsync` 中执行并等待维护队列，避免只排队未执行却因旧值不变误报通过。原失败回归也检查可见错误；保存和复制日志只记录错误类型，不含凭据。功能与测试文件格式、analyzer baseline（0 errors/0 warnings）、async-boundary 与差异检查通过。真实账号和设备未实测，当前本地通过不替代 tag CI 或 Release 核验。
+
+## 发行核验
+
+2026-12-05，annotated `v4.3.127` 指向功能提交 `dbc7d2b954f09734a2fee6619f40a743b30e050d`，由 tag push 自动触发的 CI `47520881205` 构建及发布成功。全量 Flutter 回归 2039 项通过、1 项真实模型 widget 跳过，native curl 7 项通过；原文消除样例、原生库压缩及 APK 签名检查通过。
+
+按该功能提交核验四种 APK 的版本 `4.3.127+4430`、GitHub asset digest/size、SHA256SUMS 和同批签名一致，Release 正文与 `.126` 到 `.127` 间四条中文提交一致。arm64 包为 28,386,908 字节，较 `.126` 增加 7,232 字节；未下载完整 APK 做本地全包校验，不把元数据核验写成完整包校验或真实账号/设备实测。
 
 ## Issue 取舍
 
