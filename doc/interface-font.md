@@ -1,6 +1,6 @@
 # 界面字体
 
-状态：5b-3 已完成本地验收，版本同步为 `4.3.126+4429`；待提交推送、发布 tag 及发行核验。设备/ADB 未测试。
+状态：5b-3 已以 `4.3.126+4429` 提交推送、发布 tag 并完成发行核验。设备/ADB 未测试。
 
 ## 上游取舍
 
@@ -40,5 +40,7 @@ Flutter 不提供动态字体卸载接口，取消预览不会留下磁盘文件
 - 持久化回归使用仓库已有 NotoSansSC 字体，验证真实 `FontLoader`、设置落盘、重启重建、写入失败、备份隔离、清空文件及实际字形像素差异。测试字体不加入 APK 资产。
 - 最终字体专项 24 项通过；与设置搜索、单书设置、历史样式、进度筛选、译文样式、设置导入、分类备份及恢复事务组合共 12 文件 137 项通过。analyzer baseline 为 0 errors/0 warnings，格式、async-boundary、翻译 JSON 解析及差异检查通过，native curl 7 项通过。
 - 新增页面测试覆盖缺失字体引用切回系统字体；真实文件 I/O 使用 `tester.runAsync`，不在 widget 的 FakeAsync 中等待文件恢复。一次 Termux 测试启动挂起后清理本轮进程，单文件及最终完整组合均复跑通过，不把中断日志作为通过证据。
-- 组合回归及静态检查通过后同步 `4.3.x` 与 build number，中文提交推送并发匹配 tag；核验 CI、四种 APK 元数据、SHA-256 和 tag 间中文更新日志。
+- 功能提交为 `0a87d32ea5e4255b33ef2b531baf73aeecebe829`；[tag CI](https://github.com/liyw0205/PicaComic/actions/runs/47513506227) 构建和发布成功，全量 2003 项通过、1 项跳过，native curl 7 项通过，字体专项 24 项在 CI 中均通过。
+- [Release](https://github.com/liyw0205/PicaComic/releases/tag/v4.3.126) 的四种 APK、元数据、GitHub asset digest/size、SHA256SUMS 及同批签名核对一致，版本为 `4.3.126+4429`；更新日志自动列出 `.125` 到 `.126` 间三条中文提交。本轮没有下载完整 APK，不将元数据/摘要核对称为本地全包校验。
+- arm64 APK 为 28,379,676 bytes（约 27.07 MiB），相较 `.125` 的 28,351,172 bytes 增加 28,504 bytes；仅作为同架构发行体积比较，不据此宣称其他平台或安装占用不变。
 - 本地回归与真实设备结果分别记录，不运行 ADB。此项交付后再推进 EH Cookie 管理，不等待其余工具完成。
