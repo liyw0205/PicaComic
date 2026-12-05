@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/tools/history_widget_platform.dart';
@@ -20,10 +22,20 @@ void main() {
   });
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
+  Future<ByteData?> send(MethodCall call) async {
+    final reply = Completer<ByteData?>();
+    await messenger.handlePlatformMessage(
+        channel.name, channel.codec.encodeMethodCall(call), reply.complete);
+    return reply.future;
+  }
+
   test('unsupported platform does not call native code', () async {
     final platform = HistoryWidgetPlatform(supported: false);
     expect(await platform.directory(), isNull);
     expect(await platform.refresh(), isFalse);
+    expect(await platform.takeLaunch(), isNull);
+    platform.listenForLaunches(() => fail('Unsupported platform notification'));
+    platform.stopListeningForLaunches();
     expect(calls, isEmpty);
   });
 
@@ -90,5 +102,84 @@ void main() {
         platform.directory(), throwsA(isA<MissingPluginException>()));
     await expectLater(
         platform.refresh(), throwsA(isA<MissingPluginException>()));
+  });
+
+  test('take retrieves one typed event without forwarding history or options',
+      () async {
+    final platform = HistoryWidgetPlatform(supported: true);
+    response = {
+      'eventId': 'bb1fbbbd-3461-466c-b1af-696cc9024f64/1',
+      'identity': {'type': 5, 'sourceKey': 'nhentai', 'target': '674565'},
+    };
+    final launch = await platform.takeLaunch();
+    expect(launch!.identity.target, '674565');
+    expect(launch.identity.sourceKey, 'nhentai');
+    expect(calls.single.method, 'takeLaunch');
+    expect(calls.single.arguments, isNull);
+    response = null;
+    expect(await platform.takeLaunch(), isNull);
+  });
+
+  test('take rejects malformed replies and preserves platform failures',
+      () async {
+    final platform = HistoryWidgetPlatform(supported: true);
+    for (final value in [
+      1,
+      false,
+      'id',
+      [],
+      {},
+      {'eventId': '1'}
+    ]) {
+      response = value;
+      await expectLater(platform.takeLaunch(), throwsFormatException);
+    }
+    messenger.setMockMethodCallHandler(channel, (_) async {
+      throw PlatformException(code: 'history_widget_error');
+    });
+    await expectLater(platform.takeLaunch(), throwsA(isA<PlatformException>()));
+    messenger.setMockMethodCallHandler(channel, null);
+    await expectLater(
+        platform.takeLaunch(), throwsA(isA<MissingPluginException>()));
+  });
+
+  test('native availability is a payload-free notification, not a launch',
+      () async {
+    final platform = HistoryWidgetPlatform(supported: true);
+    var notifications = 0;
+    platform.listenForLaunches(() => notifications++);
+    try {
+      final reply = await send(const MethodCall('launchAvailable'));
+      expect(channel.codec.decodeEnvelope(reply!), isNull);
+      expect(notifications, 1);
+      expect(calls, isEmpty);
+      expect(await send(const MethodCall('unknown')), isNull);
+      final invalid =
+          await send(const MethodCall('launchAvailable', 'old-page'));
+      expect(() => channel.codec.decodeEnvelope(invalid!),
+          throwsA(isA<PlatformException>()));
+      expect(notifications, 1);
+    } finally {
+      platform.stopListeningForLaunches();
+    }
+    expect(await send(const MethodCall('launchAvailable')), isNull);
+    expect(notifications, 1);
+  });
+
+  test('replacing and restarting a listener does not retain old callbacks',
+      () async {
+    final platform = HistoryWidgetPlatform(supported: true);
+    var oldNotifications = 0;
+    var newNotifications = 0;
+    platform.listenForLaunches(() => oldNotifications++);
+    platform.listenForLaunches(() => newNotifications++);
+    await send(const MethodCall('launchAvailable'));
+    platform.stopListeningForLaunches();
+    platform.stopListeningForLaunches();
+    platform.listenForLaunches(() => newNotifications++);
+    await send(const MethodCall('launchAvailable'));
+    platform.stopListeningForLaunches();
+    expect(oldNotifications, 0);
+    expect(newNotifications, 2);
   });
 }

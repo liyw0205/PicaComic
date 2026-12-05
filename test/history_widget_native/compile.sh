@@ -34,6 +34,16 @@ else
 fi
 compile "$@" -Werror -classpath "$classpath" -jvm-target 17 -d "$build/classes" \
     android/app/src/main/kotlin/com/github/pacalini/pica_comic/HistoryWidgetSnapshot.kt \
+    android/app/src/main/kotlin/com/github/pacalini/pica_comic/HistoryWidgetLaunch.kt \
     android/app/src/main/kotlin/com/github/pacalini/pica_comic/HistoryWidget.kt \
     android/app/src/main/kotlin/com/github/pacalini/pica_comic/HistoryWidgetBridge.kt
 printf 'History widget Kotlin modules compiled: %s\nResources linked: %s\n' "$ANDROID_JAR" "$resource_jar"
+
+if [ -n "${ANDROID_APP_CLASSPATH:-}" ]; then
+    compile "$@" -classpath "$classpath:$ANDROID_APP_CLASSPATH" -jvm-target 17 -d "$build/activity" \
+        android/app/src/main/kotlin/com/github/pacalini/pica_comic/*.kt \
+        android/app/src/main/kotlin/com/github/pacalini/pica_comic/*.java \
+        android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+    test -f "$build/activity/com/github/pacalini/pica_comic/MainActivity.class"
+    printf 'MainActivity and application Kotlin sources compiled against real Android dependencies.\n'
+fi

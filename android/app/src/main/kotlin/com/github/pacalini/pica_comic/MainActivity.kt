@@ -11,6 +11,7 @@ import io.flutter.plugins.GeneratedPluginRegistrant
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.os.Bundle
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Environment
@@ -31,6 +32,17 @@ class MainActivity: FlutterFragmentActivity() {
     private val updates by lazy { UpdateInstaller(this) }
     private val localDocuments by lazy { LocalLibraryDocuments(this) }
     private val historyWidget by lazy { HistoryWidgetBridge(this) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        historyWidget.capture(intent)
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        historyWidget.capture(intent)
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
 
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

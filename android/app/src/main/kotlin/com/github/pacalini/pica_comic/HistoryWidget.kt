@@ -9,6 +9,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
@@ -45,6 +46,13 @@ class HistoryWidget : AppWidgetProvider() {
                     views.setOnClickPendingIntent(R.id.history_widget_header,
                         PendingIntent.getActivity(context, 0, open,
                             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                    val launch = Intent(HistoryWidgetLaunchProtocol.ACTION)
+                        .setClassName(context, "${context.packageName}.MainActivity")
+                        .setData(Uri.parse("pica-widget://open/$id"))
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    val mutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                    views.setPendingIntentTemplate(R.id.history_widget_list,
+                        PendingIntent.getActivity(context, id, launch, PendingIntent.FLAG_UPDATE_CURRENT or mutable))
                     manager.updateAppWidget(id, views)
                 }
                 manager.notifyAppWidgetViewDataChanged(ids, R.id.history_widget_list)
@@ -84,6 +92,8 @@ private class HistoryWidgetFactory(private val context: Context) : RemoteViewsSe
     override fun getViewAt(position: Int): RemoteViews? {
         val entry = entries.getOrNull(position) ?: return null
         return RemoteViews(context.packageName, R.layout.history_widget_item).apply {
+            setOnClickFillInIntent(R.id.history_widget_item, Intent().putExtra(
+                HistoryWidgetLaunchProtocol.EXTRA_IDENTITY, HistoryWidgetLaunchProtocol.encodeIdentity(entry.identity)))
             setTextViewText(R.id.history_widget_title, entry.title)
             setTextViewText(R.id.history_widget_source, entry.sourceName)
             setContentDescription(R.id.history_widget_cover, entry.title)

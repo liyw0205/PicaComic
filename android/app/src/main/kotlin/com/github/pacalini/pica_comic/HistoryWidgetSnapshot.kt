@@ -8,7 +8,38 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 
-data class HistoryWidgetIdentity(val type: Long, val target: String, val sourceKey: String?)
+data class HistoryWidgetIdentity(val type: Long, val target: String, val sourceKey: String?) {
+    init {
+        require(target.isNotEmpty() && target.toByteArray(Charsets.UTF_8).size <= 2048)
+        require(target.none { it.code < 32 })
+        require(sourceKey == null || (sourceKey.isNotEmpty() && sourceKey.toByteArray(Charsets.UTF_8).size <= 128))
+        require(!builtinKeys.containsKey(type) || builtinKeys[type] == sourceKey)
+    }
+
+    fun toMap(): Map<String, Any?> = mapOf("type" to type, "target" to target, "sourceKey" to sourceKey)
+
+    companion object {
+        private val builtinKeys = mapOf(
+            -1L to "local-folder", 0L to "picacg", 1L to "ehentai", 2L to "jm",
+            3L to "hitomi", 4L to "htmanga", 5L to "nhentai",
+        )
+
+        fun fromJson(map: JSONObject): HistoryWidgetIdentity {
+            val type = when (val value = map.opt("type")) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> error("Invalid widget integer")
+            }
+            val target = map.opt("target") as? String ?: error("Invalid widget target")
+            val sourceKey = when (val value = map.opt("sourceKey")) {
+                null, JSONObject.NULL -> null
+                is String -> value
+                else -> error("Invalid widget source")
+            }
+            return HistoryWidgetIdentity(type, target, sourceKey)
+        }
+    }
+}
 
 data class HistoryWidgetEntry(
     val identity: HistoryWidgetIdentity,
@@ -29,10 +60,6 @@ data class HistoryWidgetSnapshot(val updatedAt: Long, val entries: List<HistoryW
         const val MAX_THUMBNAIL_HEIGHT = 168
         private const val MAX_TIME = 8640000000000000L
         private val thumbnailName = Regex("^[a-f0-9]{64}\\.png$")
-        private val builtinKeys = mapOf(
-            -1L to "local-folder", 0L to "picacg", 1L to "ehentai", 2L to "jm",
-            3L to "hitomi", 4L to "htmanga", 5L to "nhentai",
-        )
 
         fun directory(filesDirectory: File): File {
             val directory = File(filesDirectory.canonicalFile, "history_widget")
@@ -65,14 +92,7 @@ data class HistoryWidgetSnapshot(val updatedAt: Long, val entries: List<HistoryW
             val result = (0 until entries.length()).map { index ->
                 val item = entries.opt(index) as? JSONObject ?: error("Invalid widget entry")
                 val identityMap = item.opt("identity") as? JSONObject ?: error("Invalid widget identity")
-                val type = integer(identityMap, "type")
-                val target = string(identityMap, "target")
-                val sourceKey = nullableString(identityMap, "sourceKey")
-                require(target.isNotEmpty() && target.toByteArray(Charsets.UTF_8).size <= 2048)
-                require(target.none { it.code < 32 })
-                require(sourceKey == null || (sourceKey.isNotEmpty() && sourceKey.toByteArray(Charsets.UTF_8).size <= 128))
-                require(!builtinKeys.containsKey(type) || builtinKeys[type] == sourceKey)
-                val identity = HistoryWidgetIdentity(type, target, sourceKey)
+                val identity = HistoryWidgetIdentity.fromJson(identityMap)
                 require(identities.add(identity))
                 val title = string(item, "title")
                 val sourceName = string(item, "sourceName")
