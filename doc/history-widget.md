@@ -1,6 +1,6 @@
 # 最近阅读桌面小组件
 
-6a 按[整合方案](fork-integration.md#6a最近阅读桌面小组件)独立开发，仅支持 Android。采用固定 CCBKV `f656aa86dd4c90232e99172361e0f88d8a29c62c` 的最近六条、封面占位及冷/热启动桥接；不复制其拒绝内建源的续读 helper，也不引入 Compose/Glance。历史投影与快照基础已验收，尚无用户可用的小组件，不升版本、不发 tag。
+6a 按[整合方案](fork-integration.md#6a最近阅读桌面小组件)独立开发，仅支持 Android。采用固定 CCBKV `f656aa86dd4c90232e99172361e0f88d8a29c62c` 的最近六条、封面占位及冷/热启动桥接；不复制其拒绝内建源的续读 helper，也不引入 Compose/Glance。快照及原生读取/展示/平台通道代码已通过本地检查，运行刷新、封面生成及点击续读尚未接入，不是可用功能，不升版本、不发 tag。
 
 ## 完整交付条件
 
@@ -28,7 +28,7 @@
 
 快照来源类型、作品 target 和当前 source key 组成身份；内建与本地使用稳定 key，自定义源只接受唯一匹配，移除或重复匹配时显示未知来源，不能因此猜另一来源。阅读位置仅作展示，不作为点击恢复的权威。所有集合不可变，构建后修改 History 不能改写已排队内容。
 
-同一 store 始终只有一个活动构建/写入和一个最新等待项；被替换的等待项立即以 false 完成，不因慢 IO 保留无界 Future/构建链。构建代次过时就跳过；已经开始的原子写入允许安全收尾，但不能晚于后续新版本提交。构建/写入失败保留上一完整文件，后续刷新仍能运行；关闭或失效阻止未开始的写入。元数据复用 `writeTextFileAtomically`，固定文件名，不删除外部文件。原生侧下一阶段提供应用私有目录并负责通知所有组件刷新，不使用可配置的共享数据目录。
+同一 store 始终只有一个活动构建/写入和一个最新等待项；被替换的等待项立即以 false 完成，不因慢 IO 保留无界 Future/构建链。构建代次过时就跳过；已经开始的原子写入允许安全收尾，但不能晚于后续新版本提交。构建/写入失败保留上一完整文件，后续刷新仍能运行；关闭或失效阻止未开始的写入。元数据复用 `writeTextFileAtomically`，固定文件名，不删除外部文件。原生通道现已提供应用私有目录及所有组件刷新接口，不使用可配置的共享数据目录；运行订阅仍未接入。
 
 ### 规划门禁
 
@@ -38,8 +38,22 @@
 
 ## 验收记录
 
+### 原生展示接入边界
+
+本原生检查点新增 Kotlin 快照读取/RemoteViews、原生平台通道、Dart 平台适配和资源/Manifest；沿用现有 MainActivity 注册/关闭方式，不改签名或权限。`HistoryWidgetSnapshot.directory(Context.filesDir)` 固定内部目录并拒绝组件目录符号链接；使用系统 `org.json` 并复核与 Dart 的整数、身份、数量、Unicode 和文件边界。坏快照保留已显示内容，平台刷新返回失败而不是伪成功。原生只读衍生文件，不读取历史库或请求网络。
+
+封面解码先检查 PNG、96 KiB 及 120×168 像素上限；最多六张的像素数据为 483,840 字节（约 472.5 KiB），缺图使用原应用图标占位。六条用可滚动原生列表，小尺寸不挤成不可读网格；标题两行、来源一行，行高随系统字级增长，日夜颜色分别定义。多个组件使用不同 adapter URI，不混用列表 factory。当前仅标题可打开应用，条目续读尚未实现，不用打开应用代替续读验收。
+
+验收采用 Kotlin/真实 Android SDK 编译、aapt2 编译及资源链接、主机原生解析/文件回归和 Dart 跨端快照 fixture/资源检查。不新增运行依赖，不使用虚构 R stub 代替资源链接，不将主机编译等同于真实桌面测试。MainActivity 和 Manifest 原无未提交修改，`rg` 已核对注册/销毁入口及无现有组件；失败回到本原生检查点，不影响阅读历史。运行订阅、封面生成/清理及点击续读仍按后续阶段完成后才发 tag。
+
 基础模块 `lib/foundation/history_widget.dart` 和 `test/history_widget_test.dart` 已完成本地验收：25 项专项及上述历史展示/删除、浏览记录、进度过滤、本地库及分类恢复的九文件组合共 148 项通过。真实 SQLite → 投影 → 原子落盘 → 进度变化/清空 → 历史恢复链路已测试；读取坏 JSON、超限、符号链接和真实文件系统失败，以及同实例失败后恢复均有回归。
 
 实际 Red/Green 修正新解析器的浮点版本号、最小整数时间戳边界及自定义来源重复匹配误取首项；1000 个刷新请求的测试证明原 Future 链会等待慢 IO，改成一活动/一等待且过时等待立即完成。文本 Unicode 码点上限、内建/本地及自定义源身份、未知来源不猜测、不可变快照和已开始写入安全收尾已覆盖。没有修改原历史、下载、缓存或阅读器。analyzer baseline 0 errors/0 warnings、async-boundary、格式及差异检查通过。
 
-原生展示、封面、运行接入和点击续读尚未完成，接续步骤 2，再步骤 3/4。真实桌面、设备、完整 APK 或全来源续读未测试，不能以基础测试代替完整交付；基础提交不属于 `v4.3.128`，不发半成品 tag。
+原生读取/展示/平台代码的本地检查已通过：7 项 MethodChannel、6 项跨端 fixture/资源契约和原快照 25 项共 38 项；与历史、浏览、本地库及恢复的 11 文件最终组合 161 项通过。主机 Kotlin/`org.json` 的 13 项解析与文件测试通过，包含实际目录、符号链接、UTF-8、JSON/缩略图字节上限、整数及 Unicode 边界。测试-only `org.json` 不进入安装包，不能代替 Android 系统 JSON 或真实桌面结果。
+
+`test/history_widget_native/compile.sh` 使用真实 aapt2 编译全部资源、结构化处理实际 Manifest 的 Gradle 占位符、链接并生成 R，再编译三个新增 Kotlin 模块；没有伪造 R 或自建 Android API stub。Kotlin 2.2.20、Android API 36 与实际 Flutter JAR 编译通过（`-Werror`）；Termux aapt2 2.19 不识别 API 35/36 的资源表，资源链接实际使用 API 34。API 36 完整资源/Gradle/MainActivity 编译、真实封面像素/桌面、设备及完整 APK 尚未验证，后续完整 CI 另行核对，不把本地模块编译说成整包成功。编译器的 Jansi 主机 libc 警告不影响退出码或源代码检查。
+
+复现原生检查时设置 `JSON_JAR`（主机测试库）、`ANDROID_JAR`（编译 SDK）、`FLUTTER_JAR`，按需设置 `ANDROID_RESOURCE_JAR`，分别运行 `sh test/history_widget_native/run.sh` 和 `sh test/history_widget_native/compile.sh`。Kotlin 可用 `KOTLINC`，或 `KOTLIN_COMPILER_CLASSPATH` 配合 `KOTLIN_STDLIB`；目录由脚本动态定位。Dart fixture/资源测试随原 Flutter 回归运行，不新增发行依赖。analyzer baseline 0 errors/0 warnings、async-boundary、格式/脚本语法、文档链接及差异检查通过。
+
+基础检查点 `489f32a4` 已中文提交推送。接续步骤 2 的运行订阅与缓存封面生成/清理，再步骤 3 的冷/热启动一次消费及全来源当前进度续读，最后步骤 4 完整交付。真实桌面、设备、完整 APK 或全来源续读未测试，不能以基础测试代替完整交付；以上检查点不属于 `v4.3.128`，不发半成品 tag。6b 前台服务仍在随后批次，不缩小整体目标。

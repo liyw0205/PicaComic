@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="history_widget_surface">#242424</color>
+    <color name="history_widget_text">#F2F2F2</color>
+    <color name="history_widget_secondary">#BBBBBB</color>
+</resources>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="history_widget_name">最近阅读</string>
+    <string name="history_widget_empty">暂无阅读记录</string>
+    <color name="history_widget_surface">#FAFAFA</color>
+    <color name="history_widget_text">#202124</color>
+    <color name="history_widget_secondary">#5F6368</color>
+</resources>
