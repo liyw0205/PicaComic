@@ -9,7 +9,9 @@ import 'package:file_selector/file_selector.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 
+import '../foundation/def.dart';
 import 'app_dio.dart';
+import 'source_network_policy.dart';
 
 part 'saucenao_parser.dart';
 part 'saucenao_databases.dart';
@@ -214,9 +216,20 @@ class SauceNaoClient {
   SauceNaoClient({Dio? dio})
       : _dio = dio ?? (Dio()..httpClientAdapter = AppHttpAdapter(false)) {
     _dio.options.connectTimeout = const Duration(seconds: 15);
+    _dio.options.headers['user-agent'] = webUA;
+    _dio.options.extra['sourceKey'] = searchPolicyKey;
+    for (final key in [searchPolicyKey, thumbnailPolicyKey]) {
+      SourceNetworkPolicy.instance.configure(
+          key,
+          const SourceNetworkConfig(
+              maxConcurrent: 2, maxRetries: 0, maxResponseBytes: maxHtmlBytes));
+    }
   }
   final Dio _dio;
   static const maxHtmlBytes = 2 * 1024 * 1024;
+  static const maxThumbnailBytes = 2 * 1024 * 1024;
+  static const searchPolicyKey = 'tool:saucenao-search';
+  static const thumbnailPolicyKey = 'tool:saucenao-thumbnails';
   static final endpoint = Uri.parse('https://saucenao.com/search.php');
 
   Future<List<SauceNaoResult>> search(
@@ -259,7 +272,9 @@ class SauceNaoClient {
       final body = response.data;
       if (body == null)
         throw const SauceNaoError(SauceNaoFailure.invalidResponse);
-      final content = await _readHtml(body, cancelToken);
+      final content = utf8.decode(
+          await _readBytes(body, cancelToken, maxHtmlBytes),
+          allowMalformed: true);
       if (cancelToken.isCancelled)
         throw const SauceNaoError(SauceNaoFailure.cancelled);
       if (status == 429)
@@ -276,6 +291,8 @@ class SauceNaoClient {
       return parseSauceNaoHtml(content);
     } on SauceNaoError {
       rethrow;
+    } on SourceNetworkException catch (error) {
+      throw _sourceFailure(error);
     } on DioException catch (e) {
       throw SauceNaoError(
           e.type == DioExceptionType.cancel
@@ -289,8 +306,61 @@ class SauceNaoClient {
     }
   }
 
-  Future<String> _readHtml(ResponseBody body, CancelToken token) async {
-    final done = Completer<String>();
+  Future<Uint8List> thumbnail(Uri uri, CancelToken token) async {
+    if (token.isCancelled) {
+      throw const SauceNaoError(SauceNaoFailure.cancelled);
+    }
+    final url = SauceNaoUrl.parse(uri.toString()).uri;
+    try {
+      final response = await _dio.get<ResponseBody>(url.toString(),
+          cancelToken: token,
+          options: Options(
+              extra: const {'sourceKey': thumbnailPolicyKey},
+              responseType: ResponseType.stream,
+              followRedirects: false,
+              receiveTimeout: const Duration(seconds: 30),
+              validateStatus: (_) => true));
+      final body = response.data;
+      if (body == null) {
+        throw const SauceNaoError(SauceNaoFailure.invalidResponse);
+      }
+      final bytes = await _readBytes(body, token, maxThumbnailBytes);
+      if (response.statusCode != 200) {
+        throw SauceNaoError(SauceNaoFailure.invalidResponse,
+            statusCode: response.statusCode);
+      }
+      final image = await SauceNaoImage.prepare('thumbnail', bytes);
+      if (token.isCancelled) {
+        throw const SauceNaoError(SauceNaoFailure.cancelled);
+      }
+      return image.preview;
+    } on SauceNaoError {
+      rethrow;
+    } on SourceNetworkException catch (error) {
+      throw _sourceFailure(error);
+    } on DioException catch (error) {
+      throw SauceNaoError(
+          CancelToken.isCancel(error)
+              ? SauceNaoFailure.cancelled
+              : SauceNaoFailure.network,
+          statusCode: error.response?.statusCode);
+    } on Exception {
+      throw const SauceNaoError(SauceNaoFailure.network);
+    }
+  }
+
+  SauceNaoError _sourceFailure(SourceNetworkException error) => SauceNaoError(
+      switch (error.kind) {
+        SourceNetworkErrorKind.cancelled => SauceNaoFailure.cancelled,
+        SourceNetworkErrorKind.responseTooLarge =>
+          SauceNaoFailure.invalidResponse,
+        _ => SauceNaoFailure.network,
+      },
+      statusCode: error.statusCode);
+
+  Future<Uint8List> _readBytes(
+      ResponseBody body, CancelToken token, int limit) async {
+    final done = Completer<Uint8List>();
     final bytes = BytesBuilder(copy: false);
     void fail(Object error, [StackTrace? stack]) {
       if (!done.isCompleted) done.completeError(error, stack);
@@ -300,7 +370,7 @@ class SauceNaoClient {
         body.stream.timeout(const Duration(seconds: 30)).listen(
             (chunk) {
               if (done.isCompleted) return;
-              if (bytes.length + chunk.length > maxHtmlBytes) {
+              if (bytes.length + chunk.length > limit) {
                 fail(const SauceNaoError(SauceNaoFailure.invalidResponse));
               } else {
                 bytes.add(chunk);
@@ -309,8 +379,7 @@ class SauceNaoClient {
             onError: fail,
             onDone: () {
               if (!done.isCompleted) {
-                done.complete(
-                    utf8.decode(bytes.takeBytes(), allowMalformed: true));
+                done.complete(bytes.takeBytes());
               }
             });
     token.whenCancel

@@ -95,10 +95,15 @@ class SauceNaoSearchController extends ChangeNotifier {
   SauceNaoError? error, settingsError;
   double? uploadProgress;
   bool settingsBusy = false;
+  final _thumbnails = <Uri, Future<Uint8List?>>{};
+  final _thumbnailTokens = <CancelToken>{};
+  final _thumbnailLanes = List.generate(2, (_) => Future<void>.value());
+  int _thumbnailLane = 0;
 
   SauceNaoConfig get config => _snapshot?.config ?? SauceNaoConfig();
   bool get settingsReady => _snapshot?.valid == true;
   bool get searching => phase == SauceNaoSearchPhase.searching;
+  int get resultGeneration => _generation;
 
   void _notify() {
     if (!_disposed) notifyListeners();
@@ -112,6 +117,11 @@ class SauceNaoSearchController extends ChangeNotifier {
     try {
       final value = await _settings.load();
       if (!_disposed) {
+        if (_snapshot != null &&
+            (_snapshot!.encoded != value.encoded ||
+                _snapshot!.valid != value.valid)) {
+          cancel();
+        }
         _snapshot = value.valid
             ? value
             : SauceNaoSettingsSnapshot(config, value.encoded, valid: false);
@@ -160,11 +170,55 @@ class SauceNaoSearchController extends ChangeNotifier {
     _generation++;
     _token?.cancel();
     _token = null;
+    for (final token in _thumbnailTokens) {
+      token.cancel();
+    }
+    _thumbnails.clear();
     results = const [];
     error = null;
     uploadProgress = null;
     phase = stopped ? SauceNaoSearchPhase.stopped : SauceNaoSearchPhase.idle;
     _notify();
+  }
+
+  Future<Uint8List?> thumbnail(Uri uri, {bool retry = false}) {
+    if (_disposed ||
+        phase != SauceNaoSearchPhase.results ||
+        !results.any((result) => result.thumbnail == uri)) {
+      return Future.value();
+    }
+    if (retry) _thumbnails.remove(uri);
+    return _thumbnails.putIfAbsent(uri, () => _loadThumbnail(uri));
+  }
+
+  Future<Uint8List?> _loadThumbnail(Uri uri) async {
+    final generation = _generation;
+    final token = CancelToken();
+    _thumbnailTokens.add(token);
+    final lane = _thumbnailLane++ % _thumbnailLanes.length;
+    final before = _thumbnailLanes[lane];
+    final done = Completer<void>();
+    _thumbnailLanes[lane] = done.future;
+    bool current() =>
+        !_disposed && generation == _generation && !token.isCancelled;
+    try {
+      await before;
+      if (!current()) return null;
+      final bytes = await _client.thumbnail(uri, token);
+      return current() ? bytes : null;
+    } catch (cause) {
+      if (current()) {
+        final error = cause is SauceNaoError
+            ? cause
+            : const SauceNaoError(SauceNaoFailure.network);
+        LogManager.addLog(
+            LogLevel.warning, 'SauceNAO thumbnail', error.toString());
+      }
+      return null;
+    } finally {
+      _thumbnailTokens.remove(token);
+      done.complete();
+    }
   }
 
   Future<void> search() async {

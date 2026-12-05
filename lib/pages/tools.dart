@@ -8,6 +8,7 @@ import 'package:pica_comic/tools/translations.dart';
 
 import 'ehentai/subscription.dart';
 import 'jm/jm_comic_page.dart';
+import 'saucenao_page.dart';
 import 'webview.dart';
 
 void openTool() {
@@ -60,32 +61,11 @@ void openTool() {
         ListTile(
           leading: const Icon(Icons.image_search),
           title: Text("图片搜索 [SauceNAO]".tl),
-          onTap: () async {
+          onTap: () {
             App.globalBack();
-            if (App.isMobile || App.isMacOS) {
-              App.mainNavigatorKey?.currentContext?.to(
-                () => AppWebview(
-                  initialUrl: "https://saucenao.com/",
-                  onNavigation: (uri) {
-                    return handleAppLinks(Uri.parse(uri),
-                        showMessageWhenError: false);
-                  },
-                ),
-              );
-            } else {
-              var webview = DesktopWebview(
-                initialUrl: "https://saucenao.com/",
-                onNavigation: (s, webview) {
-                  if (handleAppLinks(Uri.parse(s),
-                      showMessageWhenError: false)) {
-                    Future.microtask(() => webview.close());
-                  }
-                },
-              );
-              unawaited(webview.open());
-            }
+            App.mainNavigatorKey?.currentContext
+                ?.to(() => const SauceNaoPage());
           },
-          trailing: const Icon(Icons.open_in_new),
         ),
         ListTile(
           leading: const Icon(Icons.link),

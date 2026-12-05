@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -44,6 +45,15 @@ class _Client extends SauceNaoClient {
     CancelToken token,
     Completer<List<SauceNaoResult>> reply
   })>[];
+  final thumbnails =
+      <({Uri uri, CancelToken token, Completer<Uint8List> reply})>[];
+
+  @override
+  Future<Uint8List> thumbnail(Uri uri, CancelToken token) {
+    final reply = Completer<Uint8List>();
+    thumbnails.add((uri: uri, token: token, reply: reply));
+    return reply.future;
+  }
 
   @override
   Future<List<SauceNaoResult>> search(
@@ -295,5 +305,76 @@ void main() {
     expect(notifications, count);
     controller = SauceNaoSearchController(
         client: client, settings: SauceNaoSettingsStore(store));
+  });
+
+  test('thumbnail cache shares work and a failed image can be retried',
+      () async {
+    await controller.loadSettings();
+    controller.setInput(SauceNaoUrl.parse('https://example.com/a'));
+    final query = controller.search();
+    client.requests.single.reply.complete(results);
+    await query;
+    final uri = results.first.thumbnail!;
+    final first = controller.thumbnail(uri);
+    expect(identical(controller.thumbnail(uri), first), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    client.thumbnails.single.reply.completeError(StateError('private image'));
+    expect(await first, isNull);
+    expect(controller.results, hasLength(3));
+    final second = controller.thumbnail(uri, retry: true);
+    await Future<void>.delayed(Duration.zero);
+    client.thumbnails.last.reply.complete(Uint8List.fromList([1, 2]));
+    expect(await second, [1, 2]);
+    expect(client.thumbnails, hasLength(2));
+  });
+
+  test('thumbnail lanes are bounded and cancellation skips queued work',
+      () async {
+    final items = List.generate(
+        5,
+        (i) => SauceNaoResult(
+            title: '$i',
+            details: '',
+            thumbnail: Uri.parse('https://example.com/$i'),
+            links: []));
+    await controller.loadSettings();
+    controller.setInput(SauceNaoUrl.parse('https://example.com/a'));
+    final query = controller.search();
+    client.requests.single.reply.complete(items);
+    await query;
+    final pending = [
+      for (final item in items) controller.thumbnail(item.thumbnail!)
+    ];
+    await Future<void>.delayed(Duration.zero);
+    expect(client.thumbnails, hasLength(2));
+    controller.cancel(stopped: true);
+    for (final request in client.thumbnails) {
+      expect(request.token.isCancelled, isTrue);
+      request.reply.complete(Uint8List(1));
+    }
+    expect(await Future.wait(pending), everyElement(isNull));
+    expect(client.thumbnails, hasLength(2));
+    expect(controller.results, isEmpty);
+  });
+
+  test('thumbnails are only fetched for the current result set', () async {
+    expect(
+        await controller.thumbnail(Uri.parse('https://example.com/a')), isNull);
+    expect(client.thumbnails, isEmpty);
+  });
+
+  test('reload of changed secure settings cancels the old query', () async {
+    await controller.loadSettings();
+    controller.setInput(SauceNaoUrl.parse('https://example.com/a'));
+    final query = controller.search();
+    await store.write(
+        SauceNaoConfig.storageKey, SauceNaoConfig(databases: {5}).encode());
+    await controller.loadSettings();
+    expect(client.requests.single.token.isCancelled, isTrue);
+    client.requests.single.reply.complete(results);
+    await query;
+    expect(controller.phase, SauceNaoSearchPhase.idle);
+    expect(controller.results, isEmpty);
+    expect(controller.config.databases, {5});
   });
 }

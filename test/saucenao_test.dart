@@ -253,4 +253,92 @@ void main() {
     expect(utf8.encode(sauceNaoResultsHtml).length,
         lessThan(SauceNaoClient.maxHtmlBytes));
   });
+
+  test('thumbnail GET is isolated and returns a decoded preview', () async {
+    final bytes = await imageBytes();
+    final adapter = _Adapter((_) => ResponseBody.fromBytes(bytes, 200));
+    final client = SauceNaoClient(dio: Dio()..httpClientAdapter = adapter);
+    addTearDown(client.close);
+    final preview = await client.thumbnail(
+        Uri.parse('https://nhentai.net/thumb.png'), CancelToken());
+    final codec = await ui.instantiateImageCodec(preview);
+    final frame = await codec.getNextFrame();
+    expect(frame.image.width, 16);
+    expect(frame.image.height, 24);
+    frame.image.dispose();
+    codec.dispose();
+    final request = adapter.requests.single;
+    expect(request.method, 'GET');
+    expect(request.followRedirects, isFalse);
+    expect(request.uri.queryParameters, isEmpty);
+    expect(request.headers.keys.map((e) => e.toLowerCase()),
+        isNot(contains(anyOf('cookie', 'authorization'))));
+    expect(request.headers['user-agent'], isNotEmpty);
+    expect(adapter.bodies, isEmpty);
+  });
+
+  test('thumbnail rejects unsafe URLs and cancellation before transport',
+      () async {
+    final adapter = _Adapter((_) => ResponseBody.fromString('bad', 200));
+    final client = SauceNaoClient(dio: Dio()..httpClientAdapter = adapter);
+    addTearDown(client.close);
+    await expectLater(
+        client.thumbnail(Uri.parse('file:///private'), CancelToken()),
+        fails(SauceNaoFailure.invalidInput));
+    await expectLater(
+        client.thumbnail(
+            Uri.parse('https://example.com/a'), CancelToken()..cancel()),
+        fails(SauceNaoFailure.cancelled));
+    expect(adapter.requests, isEmpty);
+  });
+
+  test('bad thumbnail does not become an image', () async {
+    final adapter =
+        _Adapter((_) => ResponseBody.fromString('<html>bad</html>', 200));
+    final client = SauceNaoClient(dio: Dio()..httpClientAdapter = adapter);
+    addTearDown(client.close);
+    await expectLater(
+        client.thumbnail(Uri.parse('https://example.com/a'), CancelToken()),
+        fails(SauceNaoFailure.invalidImage));
+  });
+
+  test('thumbnail stream is bounded and a redirect is not followed', () async {
+    var redirect = false;
+    final adapter = _Adapter((_) => redirect
+        ? ResponseBody.fromString('', 302, headers: {
+            'location': ['https://other.example/image']
+          })
+        : ResponseBody(
+            Stream.value(Uint8List(SauceNaoClient.maxThumbnailBytes + 1)),
+            200));
+    final client = SauceNaoClient(dio: Dio()..httpClientAdapter = adapter);
+    addTearDown(client.close);
+    await expectLater(
+        client.thumbnail(Uri.parse('https://example.com/a'), CancelToken()),
+        fails(SauceNaoFailure.invalidResponse));
+    redirect = true;
+    await expectLater(
+        client.thumbnail(Uri.parse('https://example.com/a'), CancelToken()),
+        fails(SauceNaoFailure.invalidResponse));
+    expect(adapter.requests, hasLength(2));
+  });
+
+  test('cancel stalled thumbnail releases the response stream', () async {
+    final started = Completer<void>();
+    var cancelled = false;
+    final response = StreamController<Uint8List>(
+        onListen: () => started.complete(), onCancel: () => cancelled = true);
+    final adapter = _Adapter((_) => ResponseBody(response.stream, 200));
+    final client = SauceNaoClient(dio: Dio()..httpClientAdapter = adapter);
+    addTearDown(client.close);
+    final token = CancelToken();
+    final result = expectLater(
+        client.thumbnail(Uri.parse('https://example.com/a'), token),
+        fails(SauceNaoFailure.cancelled));
+    await started.future;
+    token.cancel();
+    await result;
+    expect(cancelled, isTrue);
+    await response.close();
+  });
 }
