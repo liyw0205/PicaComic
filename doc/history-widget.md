@@ -1,6 +1,6 @@
 # 最近阅读桌面小组件
 
-6a 按[整合方案](fork-integration.md#6a最近阅读桌面小组件)独立开发，仅支持 Android。采用固定 CCBKV `f656aa86dd4c90232e99172361e0f88d8a29c62c` 的最近六条、封面占位及冷/热启动桥接；不复制其拒绝内建源的续读 helper，也不引入 Compose/Glance。快照、原生展示/平台通道、运行刷新/缓存封面及点击事件协议已接入并通过本地检查；鉴权后的导航和全来源续读尚未接入，不能作为完整小组件交付，不升版本、不发 tag。
+6a 按[整合方案](fork-integration.md#6a最近阅读桌面小组件)独立开发，仅支持 Android。采用固定 CCBKV `f656aa86dd4c90232e99172361e0f88d8a29c62c` 的最近六条、封面占位及冷/热启动桥接；不复制其拒绝内建源的续读 helper，也不引入 Compose/Glance。已有快照、原生展示/平台通道、运行刷新/缓存封面和点击协议继续沿用；工作区已接入 MyApp 消费、原鉴权后导航与全来源原阅读器续读，正在完成相关回归及独立发行，不能把本地实现记为已发布。
 
 ## 完整交付条件
 
@@ -22,9 +22,9 @@
 
 已有入口依据：`lib/foundation/history.dart` 的 `getPage(browsing: false)`、`readingChanges`、`findSync`，`lib/pages/history_page.dart` 的原详情跳转，`lib/pages/reader/reading_data.dart` 的来源适配，`lib/pages/local_library_page.dart` 的稳定本地续读。历史目前以 target 为主键，点击必须同时核对类型和当前 source key，不为此重构整个历史库。
 
-## 点击续读方案（待实现）
+## 点击续读方案
 
-以下细化步骤 3，不增加一个发布批次。事件协议检查点已通过，导航与全来源续读仍待实现，状态见下方验收记录。开工基线 `e02ace3a` 的原生列表行没有点击、`HistoryWidgetBridge` 只有目录/刷新方法、`MainActivity` 没有 `onNewIntent` 接入，现已补齐这三处。原 `toComicPageWithHistory` 仍只进入详情，不能代替续读；`ComicReadingPage` 构造即注册单例逻辑，旧实例退出会释放图片并移除该单例，不能直接叠加两个阅读器。
+以下细化步骤 3，不增加一个发布批次。事件协议已推检查点，导航与全来源续读已在工作区接入，具体验证范围见下方验收记录。开工基线 `e02ace3a` 的原生列表行没有点击、`HistoryWidgetBridge` 只有目录/刷新方法、`MainActivity` 没有 `onNewIntent` 接入，现已补齐这三处。原 `toComicPageWithHistory` 仍只进入详情，不能代替续读；`ComicReadingPage` 构造即注册单例逻辑，旧实例退出会释放图片并移除该单例，不能直接叠加两个阅读器。
 
 | 环节 | 确定接入方式 | 失败与竞态边界 |
 | --- | --- | --- |
@@ -41,7 +41,7 @@
 - EH 使用当前 Gallery 并核对作品链接及有效页数；Hitomi 当前 `HitomiComic.target == id`，历史通常是 numeric ID，也兼容旧 URL，使用已有 `hitomiGalleryIdFromTarget()` 后再经 `HiNetwork.getComicInfo` 核对作品；NH 复用原 `NhentaiReadingData` 和图片加载，不改下载器或 API 登录。
 - 本地库使用 `LocalFolderReadingData.resume()` 的稳定章节/页 ID；`needsReattach`、缺书或缺页明确回退，不能覆盖原进度。自定义源被替换、移除或 hash 歧义时拒绝迟到结果。
 
-本轮只细化方案，以下均未实现：root 导航观察需与 MainPage 既有 `NaviObserver` 配合，沿用 `AuthPage.lock/initial`；旧阅读器退出确认需同时覆盖 route 实际移除、组件完整 dispose 和本次保存的成功/失败结果，不能仅检查单例已移除。会话校验仅内存比较，账号、token 或 Cookie 不写入小组件、事件及日志。
+实现采用 root 导航观察与 MainPage 既有 `NaviObserver` 配合，沿用 `AuthPage.lock/initial`；旧阅读器退出确认同时覆盖 route 实际移除、组件完整 dispose 和本次保存的成功/失败结果，不仅检查单例已移除。会话校验仅内存比较，账号、token 或 Cookie 不写入小组件、事件及日志。
 
 当前代码依据：`lib/main.dart`、`lib/pages/main_page.dart`、`lib/pages/auth_page.dart`、`lib/components/navigation_bar.dart`；保存及释放依据为 `lib/pages/reader/comic_reading_page.dart`、`lib/foundation/state_controller.dart` 和 `lib/foundation/data_maintenance.dart`；Hitomi 身份依据为 `lib/network/hitomi_network/hitomi_models.dart`。以上是接续约束，不将现有普通阅读或保存流程泛化为新修复批次。
 
@@ -67,11 +67,25 @@
 
 ## 验收记录
 
+### 全来源续读本地接入
+
+2026-12-06：MyApp 已实际安装消费控制器与 root observer，启动成功后首帧启动消费，前后台及原鉴权状态变化重新检查就绪，销毁关闭监听。原生保留最新未取点击，Dart 一活动/一最新等待；在正在退出旧阅读器但鉴权仍允许时继续接收新点击，导航前等待已开始的 take，防止过时目标抢先打开。
+
+ReadingData 准备复用原来源详情/章节接口与本地库稳定位置，不提前构造单例阅读器。异步返回及导航前重新核对事件、历史 owner/存在/type、唯一来源实例、内存账号/Cookie fingerprint 和 JM 会话。正常进度变化最后重读；删除后恢复、来源替换及账号变化会使旧准备结果失效。缺源/歧义只反馈，可靠身份但未知位置回原详情，不默认 1/1。
+
+同书保留当前阅读器；异书先准备并成功预保存原进度，再通过实际 route 的 `maybePop`、`completed`、下一帧及 reader `exited` 确认保存和完整释放，重读当前进度后才构造新实例。预保存失败保留原阅读器。保存使用不可变 History 快照并返回本次成功/失败，不把维护队列空闲当作成功证明。
+
+四文件续读专项共 38 项通过：消费控制器 9、来源/真实 SQLite/local 准备 20、实际导航 7、MyApp/StartupGate 生命周期 2。导航包括原 AuthPage 冷启动解锁挂载 MainPage、热鉴权取消/成功、root/inner 异书切换、同书保留、保存失败及退出动画期间更新点击。鉴权平台为测试替身，非设备验证。主机原生 22 项通过；本轮四模块 API 36 编译和 API 34 资源链接再次通过，完整 MainActivity/应用 Kotlin 编译沿用点击检查点，完整 Gradle/API 36 资源/APK 由 tag CI 核验。analyzer baseline 0 errors/0 warnings。
+
+最终 32 文件相关组合 406 项通过（包含专项，不累加），覆盖历史/浏览/进度、本地库/恢复、追更及阅读器相关流程。发布前源码核对并用 Red/Green 验证两处接入缺口：JM 空 series 是合法单章，沿用原阅读器 album ID 回退；待重新关联的本地目录可准备身份但位置不可用，回原详情而非拒绝准备或默认第一页。未修改原网络下载器。
+
+第一轮在图片增强真实 shader 测试处缺少 `--no-test-assets` 所需编译资产，保留日志并结束该会话；只为本地测试生成当前 shader 的真实 ImpellerC 资产，不改生产增强逻辑或测试跳过条件。最终组合日志为 `.ai-memory/20261206/history-widget-resume-delivery-related.log`，最终静态日志为 `history-widget-resume-delivery-analyzer.log`。版本同步为 `4.3.129+4432`，本地完整功能验收后独立中文提交/tag并核验同一 CI/Release，不以本记录代替已发布或真实桌面结果。
+
 ### 点击桥接检查点
 
 2026-12-06：列表模板和行 fill-in 已接显式 MainActivity；模板按 SDK 使用可变标志，标题仍不可变，多实例以组件 ID 区分。`onCreate` 在注册插件前捕获冷启动，`onNewIntent` 捕获热启动；仅识别私有 action，捕获时清除 action/data，finally 清理自己的 extra。已核对当前 AppLinks 插件会读取任何 action 的 data，因此私有组件 URI 必须在交给 Flutter 前清除，不能误触发普通链接处理或“Unknown Link”。普通链接与标题打开保持原行为。
 
-原生进程内队列仅保留最新一条、跨 Activity 重建保留未消费事件，`takeLaunch` 原子取出后清空；注册/关闭通道不重放已消费事件。消息只含事件 ID 和三项身份，UUID 会话加单调序号用于后续迟到/重复隔离。身份 JSON 上限 8 KiB，复用原快照身份校验，拒绝多余字段、旧页码、凭据、错误类型及超限；非法点击不丢弃上一合法待消费事件。Dart 平台已有 typed take 与无 payload 可用通知，监听替换/停止不保留旧回调；尚未在 MyApp 安装消费控制器，因此不能宣称已经自动续读。
+原生进程内队列仅保留最新一条、跨 Activity 重建保留未消费事件，`takeLaunch` 原子取出后清空；注册/关闭通道不重放已消费事件。消息只含事件 ID 和三项身份，UUID 会话加单调序号用于后续迟到/重复隔离。身份 JSON 上限 8 KiB，复用原快照身份校验，拒绝多余字段、旧页码、凭据、错误类型及超限；非法点击不丢弃上一合法待消费事件。Dart 平台已有 typed take 与无 payload 可用通知，监听替换/停止不保留旧回调；此历史检查点当时尚未安装 MyApp 消费，后续接入见上方当前验收记录。
 
 17 项协议/平台专项、七文件 86 项小组件组合及二十一文件 248 项相关回归通过，后者包含专项，不累加。主机原生原十三项加九项点击协议/队列测试共 22 项通过，覆盖一次取出、1000 次有界替换、无效输入保留及独立队列会话。真实 Kotlin 2.2.20/API 36/Flutter JAR 的四个小组件模块编译通过；补齐缓存中的 AndroidX、Lifecycle、Google Play 真实库后，MainActivity 与其余应用 Kotlin 源码编译通过，并解析实际 Java 源码声明，没有使用伪造 Activity/R/API stub。资源链接仍为 API 34；这不是 Java 插件全编译、完整 Gradle/API 36 资源、APK 或实际桌面验收。
 
@@ -93,7 +107,7 @@
 
 本原生检查点新增 Kotlin 快照读取/RemoteViews、原生平台通道、Dart 平台适配和资源/Manifest；沿用现有 MainActivity 注册/关闭方式，不改签名或权限。`HistoryWidgetSnapshot.directory(Context.filesDir)` 固定内部目录并拒绝组件目录符号链接；使用系统 `org.json` 并复核与 Dart 的整数、身份、数量、Unicode 和文件边界。坏快照保留已显示内容，平台刷新返回失败而不是伪成功。原生只读衍生文件，不读取历史库或请求网络。
 
-封面解码先检查 PNG、96 KiB 及 120×168 像素上限；最多六张的像素数据为 483,840 字节（约 472.5 KiB），缺图使用原应用图标占位。六条用可滚动原生列表，小尺寸不挤成不可读网格；标题两行、来源一行，行高随系统字级增长，日夜颜色分别定义。多个组件使用不同 adapter URI，不混用列表 factory。原展示检查点只有标题打开应用；行点击协议现已补齐，但自动续读尚未实现，不用打开应用代替续读验收。
+封面解码先检查 PNG、96 KiB 及 120×168 像素上限；最多六张的像素数据为 483,840 字节（约 472.5 KiB），缺图使用原应用图标占位。六条用可滚动原生列表，小尺寸不挤成不可读网格；标题两行、来源一行，行高随系统字级增长，日夜颜色分别定义。多个组件使用不同 adapter URI，不混用列表 factory。原展示检查点当时只有标题打开应用，不能作为自动续读；后续行点击和完整续读接入见上方当前记录。
 
 验收采用 Kotlin/真实 Android SDK 编译、aapt2 编译及资源链接、主机原生解析/文件回归和 Dart 跨端快照 fixture/资源检查。不新增运行依赖，不使用虚构 R stub 代替资源链接，不将主机编译等同于真实桌面测试。MainActivity 和 Manifest 原无未提交修改，`rg` 已核对注册/销毁入口及无现有组件；失败回到本原生检查点，不影响阅读历史。运行订阅和封面生成/清理现已由后续检查点接通，点击续读及完整验收后才发 tag。
 
@@ -107,4 +121,4 @@
 
 复现原生检查时设置 `JSON_JAR`（主机测试库）、`ANDROID_JAR`（编译 SDK）、`FLUTTER_JAR`，按需设置 `ANDROID_RESOURCE_JAR`，分别运行 `sh test/history_widget_native/run.sh` 和 `sh test/history_widget_native/compile.sh`。Kotlin 可用 `KOTLINC`，或 `KOTLIN_COMPILER_CLASSPATH` 配合 `KOTLIN_STDLIB`；目录由脚本动态定位。Dart fixture/资源测试随原 Flutter 回归运行，不新增发行依赖。analyzer baseline 0 errors/0 warnings、async-boundary、格式/脚本语法、文档链接及差异检查通过。
 
-基础检查点 `489f32a4`、原生检查点 `d371de63` 及刷新检查点 `e02ace3a` 已中文提交推送；步骤 2 的运行订阅与缓存封面生成/清理已接通并验证。步骤 3 的点击事件协议已通过本地检查，接续原鉴权后一次消费及全来源当前进度续读，最后步骤 4 完整交付。真实桌面、设备、完整 APK 或全来源续读未测试，不能以基础测试代替完整交付；以上检查点不属于 `v4.3.128`，不发半成品 tag。6b 前台服务仍在随后批次，不缩小整体目标。
+基础检查点 `489f32a4`、原生检查点 `d371de63`、刷新检查点 `e02ace3a` 与点击协议 `3e196f6f` 已中文提交推送；以上历史检查点不属于 `v4.3.128`，不发半成品 tag。步骤 3 原鉴权后消费及全来源当前进度续读现已接入工作区，相关回归见当前记录；步骤 4 仍需独立提交发行及对应 CI/Release 核验。真实桌面和设备未测，不能将平台替身等同设备结果；6b 前台服务随后按[实施方案](download-foreground-service.md)推进，不缩小整体目标。

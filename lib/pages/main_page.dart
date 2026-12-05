@@ -80,6 +80,8 @@ class MainPageState extends State<MainPage> {
 
   late final NaviObserver _observer;
 
+  NaviObserver get navigationObserver => _observer;
+
   void to(Widget Function() widget, {bool preventDuplicate = false}) {
     if (preventDuplicate) {
       var page = widget();

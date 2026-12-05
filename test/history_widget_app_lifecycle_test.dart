@@ -10,6 +10,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/history_widget_updater.dart';
+import 'package:pica_comic/foundation/history_widget_launch_controller.dart';
 import 'package:pica_comic/foundation/startup.dart';
 import 'package:pica_comic/main.dart';
 import 'package:pica_comic/pages/startup_recovery.dart';
@@ -23,6 +24,18 @@ class _Updater extends Fake implements HistoryWidgetUpdater {
   void requestRefresh() => calls.add('resume');
   @override
   Future<void> close() async => calls.add('close');
+}
+
+class _LaunchController extends Fake implements HistoryWidgetLaunchController {
+  int starts = 0;
+  int changes = 0;
+  int closes = 0;
+  @override
+  void start() => starts++;
+  @override
+  void readinessChanged() => changes++;
+  @override
+  Future<void> close() async => closes++;
 }
 
 void main() {
@@ -82,22 +95,30 @@ void main() {
     try {
       await tester.runAsync(() async {
         final updater = _Updater();
-        await tester.pumpWidget(MyApp(historyWidgetUpdater: updater));
+        final launches = _LaunchController();
+        await tester.pumpWidget(MyApp(
+            historyWidgetUpdater: updater,
+            historyWidgetLaunchController: launches));
         await tester.pump(const Duration(milliseconds: 50));
         expect(updater.calls, ['start']);
+        expect(launches.starts, 1);
         binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         await tester.pump();
         expect(updater.calls, ['start']);
         binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         await tester.pump(const Duration(milliseconds: 250));
         expect(updater.calls, ['start', 'resume']);
+        expect(launches.changes, greaterThanOrEqualTo(2));
         await tester.pumpWidget(const SizedBox());
         await tester.pump();
         expect(updater.calls, ['start', 'resume', 'close']);
+        expect(launches.closes, 1);
+        final changes = launches.changes;
         binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         await tester.pump();
         expect(updater.calls, ['start', 'resume', 'close']);
+        expect(launches.changes, changes);
         await DataMaintenance.waitForIdle();
         expect(tester.takeException(), isNull);
       });
@@ -112,15 +133,19 @@ void main() {
     try {
       await tester.runAsync(() async {
         final updater = _Updater();
+        final launches = _LaunchController();
         final ready = Completer<StartupResult>();
         await tester.pumpWidget(StartupGate(
           initialResult: StartupResult(
               failure: StartupFailure(
                   'history', StateError('unavailable'), StackTrace.current)),
           retry: () => ready.future,
-          applicationBuilder: () => MyApp(historyWidgetUpdater: updater),
+          applicationBuilder: () => MyApp(
+              historyWidgetUpdater: updater,
+              historyWidgetLaunchController: launches),
         ));
         expect(updater.calls, isEmpty);
+        expect(launches.starts, 0);
         await tester.tap(find.byKey(const ValueKey('startup-retry')));
         await tester.pump();
         expect(updater.calls, isEmpty);
@@ -128,9 +153,11 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
         expect(updater.calls, ['start']);
+        expect(launches.starts, 1);
         await tester.pumpWidget(const SizedBox());
         await tester.pump();
         expect(updater.calls, ['start', 'close']);
+        expect(launches.closes, 1);
         await DataMaintenance.waitForIdle();
         expect(tester.takeException(), isNull);
       });

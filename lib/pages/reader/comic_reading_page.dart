@@ -95,13 +95,29 @@ part 'local_reading_data.dart';
 
 part 'chapter_translation.dart';
 
+class _ReaderLifecycle {
+  History? history;
+  ModalRoute<dynamic>? route;
+}
+
 ///阅读器
 class ComicReadingPage extends StatelessWidget {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   final ReadingData readingData;
 
-  late final History? history = HistoryManager().findSync(readingData.id);
+  final _lifecycle = _ReaderLifecycle();
+  late final History? history =
+      _lifecycle.history ?? HistoryManager().findSync(readingData.id);
+
+  static ComicReadingPage? active;
+  ModalRoute<dynamic>? get route => _lifecycle.route;
+  final _exited = Completer<bool>();
+
+  Future<bool> get exited => _exited.future;
+
+  Future<bool> saveForSwitch() => _updateHistory(
+      StateController.findOrNull<ComicReadingPageLogic>(), false);
 
   final int initialPage;
 
@@ -110,7 +126,8 @@ class ComicReadingPage extends StatelessWidget {
   ReadingType get type => readingData.type;
 
   ComicReadingPage(this.readingData, this.initialPage, this.initialEp,
-      {super.key}) {
+      {super.key, History? history}) {
+    _lifecycle.history = history;
     StateController.put(ComicReadingPageLogic(
         initialEp,
         readingData,
@@ -202,22 +219,32 @@ class ComicReadingPage extends StatelessWidget {
             StateController.find<ComicReadingPageLogic>(), false)));
   }
 
-  _updateHistory(ComicReadingPageLogic? logic, bool updateMePage) {
-    if (readingData is LocalFolderReadingData) {
-      if (logic == null || logic.urls.isEmpty || logic.isLoading) return;
-      final (first, _) = logic.visibleImageRange;
-      final local = readingData as LocalFolderReadingData;
-      unawaited(local.index
-          .savePosition(local.book, logic.order, first + 1)
-          .catchError((Object error) {
-        Log.error('Local library', '阅读位置保存失败');
-      }));
+  Future<bool> _updateHistory(
+      ComicReadingPageLogic? logic, bool updateMePage) async {
+    try {
+      if (logic == null || history == null) return true;
+      Future<void>? localSave;
+      if (readingData is LocalFolderReadingData) {
+        if (logic.urls.isEmpty || logic.isLoading) return true;
+        final (first, _) = logic.visibleImageRange;
+        final local = readingData as LocalFolderReadingData;
+        localSave =
+            local.index.savePosition(local.book, logic.order, first + 1);
+      }
+      final position = logic.historyPosition;
+      history!.ep = position.ep;
+      history!.page = position.page;
+      history!.maxPage = logic.length;
+      final snapshot = History.fromMap(history!.toMap());
+      await Future.wait([
+        if (localSave != null) localSave,
+        HistoryManager().saveReadHistory(snapshot, updateMePage),
+      ]);
+      return true;
+    } catch (error) {
+      Log.error('Reader', '阅读位置保存失败：${error.runtimeType}');
+      return false;
     }
-    final position = logic!.historyPosition;
-    history?.ep = position.ep;
-    history?.page = position.page;
-    history!.maxPage = logic.length;
-    HistoryManager().saveReadHistory(history!, updateMePage);
   }
 
   String readerSetting(int index) => reader_settings.ReaderSettings.instance
@@ -227,7 +254,9 @@ class ComicReadingPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    _lifecycle.route = ModalRoute.of(context);
     return StateBuilder<ComicReadingPageLogic>(initState: (logic) {
+      active = this;
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersive);
       logic.deviceSettingsActive = true;
       if (logic.setting(14) == "1") {
@@ -272,9 +301,7 @@ class ComicReadingPage extends StatelessWidget {
             .onReadEnd(readingData.favoriteId, readingData.favoriteType));
       }
       // 保存历史记录
-      if (history != null) {
-        _updateHistory(logic, true);
-      }
+      final saved = _updateHistory(logic, true);
       // 退出全屏
       if (logic.isFullScreen) {
         logic.fullscreen();
@@ -292,6 +319,10 @@ class ComicReadingPage extends StatelessWidget {
         Future.microtask(() =>
             StateController.findOrNull<WindowFrameController>()?.resetTheme());
       }
+      if (identical(active, this)) active = null;
+      unawaited(saved.then((success) {
+        if (!_exited.isCompleted) _exited.complete(success);
+      }));
     }, builder: (logic) {
       return DefaultTextStyle.merge(
         style: TextStyle(

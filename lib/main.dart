@@ -16,6 +16,7 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/follow_updates/checker.dart';
 import 'package:pica_comic/foundation/interface_font_manager.dart';
 import 'package:pica_comic/foundation/history_widget_updater.dart';
+import 'package:pica_comic/foundation/history_widget_launch_controller.dart';
 import 'package:pica_comic/foundation/page_translation/ocr_worker.dart';
 import 'package:pica_comic/init.dart';
 import 'package:pica_comic/network/http_client.dart';
@@ -24,6 +25,7 @@ import 'package:pica_comic/pages/auth_page.dart';
 import 'package:pica_comic/pages/main_page.dart';
 import 'package:pica_comic/pages/startup_recovery.dart';
 import 'package:pica_comic/pages/welcome_page.dart';
+import 'package:pica_comic/pages/reader/history_widget_navigation.dart';
 import 'package:pica_comic/tools/block_screenshot.dart';
 import 'package:pica_comic/tools/mouse_listener.dart';
 import 'package:pica_comic/tools/tags_translation.dart';
@@ -107,9 +109,13 @@ void main(List<String> args) {
 }
 
 class MyApp extends StatefulWidget {
-  const MyApp({super.key, this.historyWidgetUpdater});
+  const MyApp(
+      {super.key,
+      this.historyWidgetUpdater,
+      this.historyWidgetLaunchController});
 
   final HistoryWidgetUpdater? historyWidgetUpdater;
+  final HistoryWidgetLaunchController? historyWidgetLaunchController;
 
   static void Function()? updater;
 
@@ -125,6 +131,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   Timer? _proxyRefreshTimer;
 
   late final HistoryWidgetUpdater _historyWidgetUpdater;
+  late final HistoryWidgetLaunchController _historyWidgetLaunchController;
+  late final HistoryWidgetNavigation _historyWidgetNavigation;
 
   StreamSubscription<dynamic>? _mouseButtonSubscription;
 
@@ -149,6 +157,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _historyWidgetNavigation.lifecycleChanged(state);
     // Give queued diagnostics a chance to reach disk before the process is
     // backgrounded or detached. The call is intentionally fire-and-forget so
     // lifecycle handling never blocks the UI thread.
@@ -207,6 +216,16 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void initState() {
     _historyWidgetUpdater =
         widget.historyWidgetUpdater ?? HistoryWidgetUpdater();
+    _historyWidgetNavigation = HistoryWidgetNavigation();
+    _historyWidgetLaunchController = widget.historyWidgetLaunchController ??
+        HistoryWidgetLaunchController(
+          isReady: () => _historyWidgetNavigation.isReady,
+          isAllowed: () => _historyWidgetNavigation.isAllowed,
+          open: _historyWidgetNavigation.open,
+        );
+    _historyWidgetNavigation.onReadinessChanged =
+        _historyWidgetLaunchController.readinessChanged;
+    _historyWidgetNavigation.start();
     MyApp.updater = () => setState(() => forceRebuild = true);
     InterfaceFontManager.instance.addListener(_refreshInterfaceFont);
     time = DateTime.now();
@@ -222,6 +241,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_historyWidgetUpdater.start());
+      _historyWidgetLaunchController.start();
       unawaited(FollowUpdateChecker.instance.checkAutomatically());
     });
     _proxyRefreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
@@ -239,6 +259,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _historyWidgetNavigation.close();
+    unawaited(_historyWidgetLaunchController.close());
     unawaited(_historyWidgetUpdater.close());
     unawaited(_mouseButtonSubscription?.cancel().catchError(
       (Object error, StackTrace stack) {
@@ -297,6 +319,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           title: 'Pica Comic',
           debugShowCheckedModeBanner: false,
           navigatorKey: App.navigatorKey,
+          navigatorObservers: [_historyWidgetNavigation.observer],
           theme: ThemeData(
             colorScheme: lightColor,
             useMaterial3: true,
