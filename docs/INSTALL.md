@@ -1,6 +1,6 @@
 # Obtainium
 
-[Project overview](README.md)
+[Project overview](../README.md)
 
 [Link to Obtainium page](https://github.com/ImranR98/Obtainium)
 
