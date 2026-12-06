@@ -1,62 +1,60 @@
 # Pica Comic
 
+简体中文 | [English](README.en.md)
+
 [![Flutter](https://img.shields.io/badge/flutter-3.44.0-blue)](https://flutter.dev/)
-[![License](https://img.shields.io/github/license/liyw0205/PicaComic)](https://github.com/liyw0205/PicaComic/blob/master/LICENSE)
-[![Latest release](https://img.shields.io/github/v/release/liyw0205/PicaComic)](https://github.com/liyw0205/PicaComic/releases)
-[![Build](https://github.com/liyw0205/PicaComic/actions/workflows/android.yml/badge.svg)](https://github.com/liyw0205/PicaComic/actions/workflows/android.yml)
+[![许可证](https://img.shields.io/github/license/liyw0205/PicaComic)](https://github.com/liyw0205/PicaComic/blob/master/LICENSE)
+[![最新版本](https://img.shields.io/github/v/release/liyw0205/PicaComic)](https://github.com/liyw0205/PicaComic/releases)
+[![构建状态](https://github.com/liyw0205/PicaComic/actions/workflows/android.yml/badge.svg)](https://github.com/liyw0205/PicaComic/actions/workflows/android.yml)
 
-Pica Comic is a Flutter comic reader and downloader with multiple source
-adapters. This repository is the maintained fork at
-`github.com/liyw0205/PicaComic`.
+Pica Comic 是一款基于 Flutter 的多源漫画阅读与下载应用。本仓库为持续维护的
+`github.com/liyw0205/PicaComic` 分支。
 
-## Downloads
+## 下载与安装
 
-See [Obtainium setup](docs/INSTALL.md), [hosts configuration](docs/hosts.md), and
-[custom source APIs](docs/comic_source.md) for usage and configuration.
+使用与配置说明：[Obtainium 安装](docs/INSTALL.md)、[hosts 配置](docs/hosts.md)、
+[自定义漫画源](docs/comic_source.md)。
 
-Download Android packages from the [GitHub releases](https://github.com/liyw0205/PicaComic/releases)
-page. The project can also be added to [Obtainium](https://github.com/ImranR98/Obtainium)
-with this repository URL:
+在 [GitHub Releases](https://github.com/liyw0205/PicaComic/releases) 下载 Android 安装包。
+也可以在 [Obtainium](https://github.com/ImranR98/Obtainium) 中添加以下仓库地址获取更新：
 
 ```text
 https://github.com/liyw0205/PicaComic
 ```
 
-An [AUR package](https://aur.archlinux.org/packages/pica-comic-bin) is maintained
-by Lilinzta.
+[AUR 软件包](https://aur.archlinux.org/packages/pica-comic-bin) 由 Lilinzta 维护。
 
-## Sources
+## 漫画源
 
-Built-in sources:
+内置漫画源：
 
-- Pica Comic (`picacg`)
+- 哔咔漫画 (`picacg`)
 - E-Hentai / ExHentai (`ehentai`)
 - JMComic (`jm`)
 - Hitomi (`hitomi`)
 - HTManga (`htmanga`)
 - nhentai (`nhentai`)
 
-Remote JavaScript sources are loaded from the companion
-[pica_configs repository](https://github.com/liyw0205/pica_configs):
+以下远程 JavaScript 漫画源由配套的
+[pica_configs 仓库](https://github.com/liyw0205/pica_configs) 提供：
 
-- CopyManga (`copy_manga`)
-- Baozi Manga (`baozi`)
+- 拷贝漫画 (`copy_manga`)
+- 包子漫画 (`baozi`)
 - Komiic (`Komiic`)
-- AiKanMan (`ikmmh`)
+- 爱看漫 (`ikmmh`)
 
-## Features
+## 功能
 
-- Browse and search comics across configured sources
-- Online reading with chapter history and boundary navigation
-- Background downloads with resume, retry, and integrity checks
-- Local and source-backed favorites
-- WebDAV data synchronization
-- Archive export and local library management
-- CBZ export with ComicInfo metadata, original pages, and chapter bookmarks
+- 多源漫画浏览与搜索
+- 在线阅读、章节历史与跨章节导航
+- 后台下载、断点续传、失败重试与完整性校验
+- 本地收藏与漫画源收藏
+- WebDAV 数据同步
+- 归档导出与本地漫画库管理
+- CBZ 导出，包含 ComicInfo 元数据、原始图片与章节书签
 
-## Credits
+## 致谢
 
-The project originated from [wgh136/PicaComic](https://github.com/wgh136/PicaComic).
-The JM image restructuring algorithm is adapted from
-[JMComic-qt](https://github.com/tonquer/JMComic-qt). Tag translations use the
-[EhTagTranslation database](https://github.com/EhTagTranslation/Database).
+项目源自 [wgh136/PicaComic](https://github.com/wgh136/PicaComic)。
+JM 图片重组算法参考 [JMComic-qt](https://github.com/tonquer/JMComic-qt)。
+标签翻译使用 [EhTagTranslation 数据库](https://github.com/EhTagTranslation/Database)。

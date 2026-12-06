@@ -1,12 +1,15 @@
-# Obtainium
+# 使用 Obtainium 获取更新
 
-[Project overview](../README.md)
+简体中文 | [English](INSTALL.en.md)
 
-[Link to Obtainium page](https://github.com/ImranR98/Obtainium)
+[项目说明](../README.md)
 
-## Getting updates from GitHub releases
+[Obtainium 项目](https://github.com/ImranR98/Obtainium)
 
-In the “Add App” screen:
-1. Add the following URL: https://github.com/liyw0205/PicaComic
-2. To receive updates for prereleases, enable “Include prereleases”
-4. Tap the “Add” button at the very top, and you’re done!
+## 从 GitHub Releases 获取更新
+
+在 Obtainium 的“添加应用”（Add App）页面：
+
+1. 输入仓库地址：`https://github.com/liyw0205/PicaComic`。
+2. 如需接收预发布版本，启用“包括预发布版本”（Include prereleases）。
+3. 点击页面顶部的“添加”（Add）按钮。

@@ -1,5 +1,7 @@
 # 自定义漫画源
 
+简体中文 | [English](comic_source.en.md)
+
 [项目说明](../README.md)
 
 ## 简介
@@ -52,98 +54,95 @@ App会自动处理网络请求中的Cookie, 使用`Network`对象提供的方法
 }
 ```
 
-`errorType` is an additive diagnostic field. Existing sources may continue to
-check `error`; new sources can use one of `cancelled`, `timeout`, `connection`,
-`tls`, `authentication`, `rateLimited`, `server`, `client`,
-`responseTooLarge`, `circuitOpen`, `parse`, or `unknown`. Requests from the
-same source/host share a bounded concurrency budget, minimum interval,
-idempotent GET/HEAD retry, response-size limit, and circuit breaker. A source
-must treat `circuitOpen` and `rateLimited` as retryable later rather than
-spinning in a tight loop; POST/PUT/PATCH/DELETE are never replayed by the
-transport.
+`errorType` 是新增的诊断字段。已有漫画源仍可继续检查 `error`；新漫画源可使用
+`cancelled`、`timeout`、`connection`、`tls`、`authentication`、`rateLimited`、
+`server`、`client`、`responseTooLarge`、`circuitOpen`、`parse` 或 `unknown`。
+同一漫画源与主机的请求共享有界并发预算、最小请求间隔、幂等 GET/HEAD 重试、
+响应大小限制和熔断器。遇到 `circuitOpen` 或 `rateLimited` 时应稍后重试，
+不要立即循环请求；传输层不会重放 POST/PUT/PATCH/DELETE 请求。
 
 ```js
 let Network = {
     /**
-     * Sends an HTTP request.
-     * @param {string} method - The HTTP method (e.g., GET, POST, PUT, PATCH, DELETE).
-     * @param {string} url - The URL to send the request to.
-     * @param {Object} headers - The headers to include in the request.
-     * @param data - The data to send with the request.
-     * @returns {Promise<ArrayBuffer>} The response from the request.
+     * 发起 HTTP 请求。
+     * @param {string} method - HTTP 方法，如 GET、POST、PUT、PATCH、DELETE。
+     * @param {string} url - 请求地址。
+     * @param {Object} headers - 请求头。
+     * @param data - 请求数据。
+     * @returns {Promise<ArrayBuffer>} 请求响应。
      */
     async fetchBytes(method, url, headers, data) {...},
     
     /**
-     * Sends an HTTP request.
-     * @param {string} method - The HTTP method (e.g., GET, POST, PUT, PATCH, DELETE).
-     * @param {string} url - The URL to send the request to.
-     * @param {Object} headers - The headers to include in the request.
-     * @param data - The data to send with the request.
-     * @returns {Promise<Object>} The response from the request.
+     * 发起 HTTP 请求。
+     * @param {string} method - HTTP 方法，如 GET、POST、PUT、PATCH、DELETE。
+     * @param {string} url - 请求地址。
+     * @param {Object} headers - 请求头。
+     * @param data - 请求数据。
+     * @returns {Promise<Object>} 请求响应。
      */
     async sendRequest(method, url, headers, data) {...},
 
     /**
-     * Sends an HTTP GET request.
-     * @param {string} url - The URL to send the request to.
-     * @param {Object} headers - The headers to include in the request.
-     * @returns {Promise<Object>} The response from the request.
+     * 发起 HTTP GET 请求。
+     * @param {string} url - 请求地址。
+     * @param {Object} headers - 请求头。
+     * @returns {Promise<Object>} 请求响应。
      */
     async get(url, headers) {...},
 
     /**
-     * Sends an HTTP POST request.
-     * @param {string} url - The URL to send the request to.
-     * @param {Object} headers - The headers to include in the request.
-     * @param data - The data to send with the request.
-     * @returns {Promise<Object>} The response from the request.
+     * 发起 HTTP POST 请求。
+     * @param {string} url - 请求地址。
+     * @param {Object} headers - 请求头。
+     * @param data - 请求数据。
+     * @returns {Promise<Object>} 请求响应。
      */
     async post(url, headers, data) {...},
 
     /**
-     * Sends an HTTP PUT request.
-     * @param {string} url - The URL to send the request to.
-     * @param {Object} headers - The headers to include in the request.
-     * @param data - The data to send with the request.
-     * @returns {Promise<Object>} The response from the request.
+     * 发起 HTTP PUT 请求。
+     * @param {string} url - 请求地址。
+     * @param {Object} headers - 请求头。
+     * @param data - 请求数据。
+     * @returns {Promise<Object>} 请求响应。
      */
     async put(url, headers, data) {...},
 
     /**
-     * Sends an HTTP PATCH request.
-     * @param {string} url - The URL to send the request to.
-     * @param {Object} headers - The headers to include in the request.
-     * @param data - The data to send with the request.
-     * @returns {Promise<Object>} The response from the request.
+     * 发起 HTTP PATCH 请求。
+     * @param {string} url - 请求地址。
+     * @param {Object} headers - 请求头。
+     * @param data - 请求数据。
+     * @returns {Promise<Object>} 请求响应。
      */
     async patch(url, headers, data) {...},
 
     /**
-     * Sends an HTTP DELETE request.
-     * @param {string} url - The URL to send the request to.
-     * @param {Object} headers - The headers to include in the request.
-     * @returns {Promise<Object>} The response from the request.
+     * 发起 HTTP DELETE 请求。
+     * @param {string} url - 请求地址。
+     * @param {Object} headers - 请求头。
+     * @returns {Promise<Object>} 请求响应。
      */
     async delete(url, headers) {...},
 
     /**
-     * Sets cookies for a specific URL.
-     * @param {string} url - The URL to set the cookies for.
-     * @param {Cookie[]} cookies - The cookies to set.
+     * 为指定地址设置 Cookie。
+     * @param {string} url - 设置 Cookie 的地址。
+     * @param {Cookie[]} cookies - 需要设置的 Cookie。
      */
     setCookies(url, cookies) {...},
 
     /**
-     * Retrieves cookies for a specific URL.
-     * @param {string} url - The URL to get the cookies from.
-     * @returns {Promise<Cookie[]>} The cookies for the given URL.
+     * 获取指定地址的 Cookie。
+     * @param {string} url - 获取 Cookie 的地址。
+     * @returns {Promise<Cookie[]>} 指定地址的 Cookie。
      */
     getCookies(url) {...},
 
     /**
-     * Deletes cookies for a specific URL.
-     * @param {string} url - The URL to delete the cookies from.
+     * 删除指定地址的 Cookie。
+     * @param {string} url - 删除 Cookie 的地址。
      */
     deleteCookies(url) {...},
 };
@@ -154,7 +153,7 @@ let Network = {
 此部分包含编码, 解码, 散列, 解密
 
 ```js
-/// encode, decode, hash, decrypt
+/// 编码、解码、散列与解密
 let Convert = {
     /**
      * @param {ArrayBuffer} value
@@ -238,7 +237,7 @@ let Convert = {
 
 ```js
 /**
- * HtmlDocument class for parsing HTML and querying elements.
+ * 用于解析 HTML 和查询元素的 HtmlDocument 类。
  */
 class HtmlDocument {
     static _key = 0;
@@ -246,69 +245,69 @@ class HtmlDocument {
     key = 0;
 
     /**
-     * Constructor for HtmlDocument.
-     * @param {string} html - The HTML string to parse.
+     * 创建 HtmlDocument。
+     * @param {string} html - 需要解析的 HTML 字符串。
      */
     constructor(html) {...}
 
     /**
-     * Query a single element from the HTML document.
-     * @param {string} query - The query string.
-     * @returns {HtmlDom} The first matching element.
+     * 在 HTML 文档中查询单个元素。
+     * @param {string} query - 查询字符串。
+     * @returns {HtmlDom} 第一个匹配的元素。
      */
     querySelector(query) {...}
 
     /**
-     * Query all matching elements from the HTML document.
-     * @param {string} query - The query string.
-     * @returns {HtmlDom[]} An array of matching elements.
+     * 在 HTML 文档中查询全部匹配元素。
+     * @param {string} query - 查询字符串。
+     * @returns {HtmlDom[]} 匹配元素的数组。
      */
     querySelectorAll(query) {...}
 }
 
 /**
- * HtmlDom class for interacting with HTML elements.
+ * 用于操作 HTML 元素的 HtmlDom 类。
  */
 class HtmlDom {
     key = 0;
 
     /**
-     * Constructor for HtmlDom.
-     * @param {number} k - The key of the element.
+     * 创建 HtmlDom。
+     * @param {number} k - 元素的键。
      */
     constructor(k) {
         this.key = k;
     }
 
     /**
-     * Get the text content of the element.
-     * @returns {string} The text content.
+     * 获取元素的文本内容。
+     * @returns {string} 文本内容。
      */
     get text() {...}
 
     /**
-     * Get the attributes of the element.
-     * @returns {Object} The attributes.
+     * 获取元素的属性。
+     * @returns {Object} 属性对象。
      */
     get attributes() {...}
 
     /**
-     * Query a single element from the current element.
-     * @param {string} query - The query string.
-     * @returns {HtmlDom} The first matching element.
+     * 在当前元素中查询单个元素。
+     * @param {string} query - 查询字符串。
+     * @returns {HtmlDom} 第一个匹配的元素。
      */
     querySelector(query) {...}
 
     /**
-     * Query all matching elements from the current element.
-     * @param {string} query - The query string.
-     * @returns {HtmlDom[]} An array of matching elements.
+     * 在当前元素中查询全部匹配元素。
+     * @param {string} query - 查询字符串。
+     * @returns {HtmlDom[]} 匹配元素的数组。
      */
     querySelectorAll(query) {...}
 
     /**
-     * Get the children of the current element.
-     * @returns {HtmlDom[]} An array of child elements.
+     * 获取当前元素的子元素。
+     * @returns {HtmlDom[]} 子元素数组。
      */
     get children() {...}
 }
