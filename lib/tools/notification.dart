@@ -1,13 +1,29 @@
+import 'dart:async';
+
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:pica_comic/foundation/download_foreground.dart';
+import 'package:pica_comic/foundation/download_foreground_coordinator.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/tools/download_foreground_platform.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/pages/downloading_page.dart';
 import '../foundation/app.dart';
 import '../network/network_logging.dart';
 
 class Notifications {
+  Notifications({DownloadForegroundPort? foregroundPort, bool? enabled})
+      : _foregroundPort = foregroundPort,
+        _enabled = enabled ?? (App.isAndroid || App.isIOS);
+
+  final DownloadForegroundPort? _foregroundPort;
+  final bool _enabled;
+  bool get enabled => _enabled;
   FlutterLocalNotificationsPlugin? flutterLocalNotificationsPlugin;
   final progressId = 72382;
+  Future<void>? _initialization;
+  bool _initialized = false;
+  DownloadForegroundCoordinator? _downloadForeground;
+  FutureOr<void> Function()? _downloadTimeout;
 
   Future<bool?> requestPermission() async {
     try {
@@ -32,8 +48,19 @@ class Notifications {
     }
   }
 
-  Future<void> init() async {
-    if (!(App.isAndroid || App.isIOS)) return;
+  Future<void> init() {
+    if (_initialized || !_enabled) return Future<void>.value();
+    final running = _initialization;
+    if (running != null) return running;
+    late final Future<void> operation;
+    operation = _init().whenComplete(() {
+      if (identical(_initialization, operation)) _initialization = null;
+    });
+    return _initialization = operation;
+  }
+
+  Future<void> _init() async {
+    if (!_enabled) return;
     flutterLocalNotificationsPlugin = FlutterLocalNotificationsPlugin();
     const AndroidInitializationSettings initializationSettingsAndroid =
         AndroidInitializationSettings('@drawable/notification');
@@ -45,8 +72,10 @@ class Notifications {
       iOS: initializationSettingsDarwin,
     );
     try {
-      await flutterLocalNotificationsPlugin!.initialize(initializationSettings,
+      final result = await flutterLocalNotificationsPlugin!.initialize(
+          initializationSettings,
           onDidReceiveNotificationResponse: onDidReceiveNotificationResponse);
+      _initialized = result != false;
     } catch (e, s) {
       _logFailure('Initialize', e, s);
     }
@@ -70,17 +99,41 @@ class Notifications {
     }
   }
 
-  Future<void> sendProgressNotification(
-      int progress, int total, String title, String content) async {
-    if (!(App.isAndroid || App.isIOS)) return;
+  Future<void> updateDownloadProgress(DownloadForegroundProgress? progress,
+      {FutureOr<void> Function()? onTimeout}) {
+    if (!_enabled || (progress == null && _downloadForeground == null)) {
+      return Future<void>.value();
+    }
+    _downloadTimeout = progress == null ? null : onTimeout;
+    final foreground = _downloadForeground ??= DownloadForegroundCoordinator(
+      port: _foregroundPort ?? DownloadForegroundPlatform(),
+      showFallback: _showDownloadFallback,
+      clearFallback: _clearDownloadFallback,
+      onTimeout: (_) => _downloadTimeout?.call(),
+      onError: (error, stack) =>
+          _logFailure('Download foreground', error, stack),
+    );
+    return foreground.request(progress);
+  }
+
+  Future<bool> closeDownloadProgress() async {
+    _downloadTimeout = null;
+    return await _downloadForeground?.close() ?? true;
+  }
+
+  Future<void> _showDownloadFallback(
+      DownloadForegroundProgress progress) async {
+    await init();
+    if (!_initialized) throw StateError('Notifications are not initialized');
     AndroidNotificationDetails androidNotificationDetails =
         AndroidNotificationDetails('download', '下载漫画'.tl,
             channelDescription: '显示下载进度'.tl,
             importance: Importance.low,
             priority: Priority.low,
             showProgress: true,
-            maxProgress: total,
-            progress: progress,
+            maxProgress: progress.total,
+            progress: progress.completed,
+            indeterminate: progress.total == 0,
             ongoing: true,
             onlyAlertOnce: true,
             autoCancel: false);
@@ -91,35 +144,32 @@ class Notifications {
         presentBanner: false);
     NotificationDetails notificationDetails =
         NotificationDetails(android: androidNotificationDetails, iOS: ios);
-    try {
-      await flutterLocalNotificationsPlugin!.show(
-          progressId, title, content, notificationDetails,
-          payload: 'item x');
-    } catch (e, s) {
-      _logFailure('Progress notification', e, s);
-    }
+    await flutterLocalNotificationsPlugin!.show(
+        progressId, progress.title, progress.content, notificationDetails,
+        payload: 'item x');
   }
 
-  Future<void> endProgress() async {
-    if (!(App.isAndroid || App.isIOS)) return;
-    try {
-      await flutterLocalNotificationsPlugin!.cancel(progressId);
-    } catch (e, s) {
-      _logFailure('End progress notification', e, s);
-    }
+  Future<void> _clearDownloadFallback() async {
+    await init();
+    if (!_initialized) throw StateError('Notifications are not initialized');
+    await flutterLocalNotificationsPlugin!.cancel(progressId);
   }
 
-  Future<void> cancelAll() async {
-    if (!(App.isAndroid || App.isIOS)) return;
-    try {
-      await flutterLocalNotificationsPlugin!.cancelAll();
-    } catch (e, s) {
-      _logFailure('Cancel notifications', e, s);
+  Future<void> cancelOrdinaryNotifications() async {
+    if (!_enabled) return;
+    await init();
+    // ID 72382 belongs to the active download service or its fallback.
+    for (final id in [1145140, 51515568]) {
+      try {
+        await flutterLocalNotificationsPlugin!.cancel(id);
+      } catch (e, s) {
+        _logFailure('Cancel notification', e, s);
+      }
     }
   }
 
   Future<void> sendNotification(String title, String content) async {
-    if (!(App.isAndroid || App.isIOS)) return;
+    if (!_enabled) return;
     AndroidNotificationDetails androidNotificationDetails =
         const AndroidNotificationDetails(
       'PicaComic',
@@ -141,7 +191,7 @@ class Notifications {
   }
 
   Future<void> sendUnimportantNotification(String title, String content) async {
-    if (!(App.isAndroid || App.isIOS)) return;
+    if (!_enabled) return;
     AndroidNotificationDetails androidNotificationDetails =
         const AndroidNotificationDetails(
       'punchIN',

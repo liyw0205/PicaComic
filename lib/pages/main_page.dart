@@ -181,7 +181,7 @@ class MainPageState extends State<MainPage> {
     App.mainNavigatorKey = _navigatorKey;
     _login();
     unawaited(notifications.requestPermission());
-    unawaited(notifications.cancelAll());
+    unawaited(notifications.cancelOrdinaryNotifications());
     unawaited(cleanupOldUpdates().catchError((Object error) {
       Log.warning('Update', 'APK cleanup failed: ${error.runtimeType}');
     }));

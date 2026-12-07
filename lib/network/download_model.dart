@@ -8,7 +8,6 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/file_type.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
-import 'package:pica_comic/tools/translations.dart';
 
 import '../base.dart';
 import 'app_dio.dart';
@@ -258,11 +257,13 @@ abstract class DownloadingItem with _TransferSpeedMixin {
         await updateInfo?.call();
       }
       if (_runtimeKey != currentKey) return;
-      await notifications.sendProgressNotification(downloadedPages, totalPages,
-          "下载中".tl, "${downloadManager.downloading.length} Tasks");
+      await downloadManager.refreshDownloadNotification(owner: this);
+      if (_runtimeKey != currentKey) return;
 
       // get image links and cover
       await _ensureDownloadLinks();
+      if (_runtimeKey != currentKey) return;
+      await downloadManager.refreshDownloadNotification(owner: this);
       if (_runtimeKey != currentKey) return;
       final coverCancelToken = CancelToken();
       _coverCancelToken = coverCancelToken;
@@ -284,11 +285,8 @@ abstract class DownloadingItem with _TransferSpeedMixin {
         int ep = links!.keys.elementAt(_downloadingEp);
         var urls = links![ep]!;
         while (index < urls.length && currentKey == _runtimeKey) {
-          await notifications.sendProgressNotification(
-              downloadedPages,
-              totalPages,
-              "下载中".tl,
-              "${downloadManager.downloading.length} Tasks");
+          await downloadManager.refreshDownloadNotification(owner: this);
+          if (currentKey != _runtimeKey) return;
           _scheduleTasks(ep, index, currentKey);
           if (currentKey != _runtimeKey) return;
           var task = _downloading["$ep$index"];
@@ -396,7 +394,6 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     _runtimeKey++;
     _cancelCoverRequest('Download paused');
     stopRecorder();
-    await notifications.endProgress();
     await _stopAllTasks();
   }
 
@@ -406,7 +403,6 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     _cancelCoverRequest('Download stopped');
     stopRecorder();
     await _stopAllTasks();
-    await notifications.endProgress();
     if (downloadManager.isExists(id)) {
       if (links != null) {
         var comicPath = "$path/";

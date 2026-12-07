@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/download_foreground.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/network_logging.dart';
@@ -131,6 +132,7 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   void notifyListeners() {
+    unawaited(refreshDownloadNotification());
     // A stale page listener must not abort the queue snapshot that triggered
     // this notification. Iterate over a copy so a listener may unregister
     // itself while handling the update without corrupting the traversal.
@@ -145,6 +147,36 @@ class DownloadManager with _DownloadDb implements Listenable {
         );
       }
     }
+  }
+
+  // The queue, not a model's delayed callback, owns notification lifetime.
+  Future<void> refreshDownloadNotification({DownloadingItem? owner}) {
+    if (!notifications.enabled) return Future<void>.value();
+    final item = downloading.firstOrNull;
+    if (owner != null && (!isDownloading || !identical(owner, item))) {
+      return Future<void>.value();
+    }
+    final generation = _downloadControlGeneration;
+    DownloadForegroundProgress? progress;
+    if (isDownloading && item != null) {
+      final total = item.totalPages.clamp(0, 0x7fffffffffffffff);
+      const max = 0x7fffffff;
+      // EH archives report bytes. Scale large totals rather than displaying
+      // a full progress bar as soon as the transfer reaches 2 GiB.
+      final divisor =
+          total > max ? total ~/ max + (total % max == 0 ? 0 : 1) : 1;
+      progress = DownloadForegroundProgress(
+        completed:
+            item.downloadedPages.clamp(0, total > 0 ? total : max) ~/ divisor,
+        total: total ~/ divisor,
+        title: '下载中'.tl,
+        content: '@length 项下载任务'.tlParams({'length': '${downloading.length}'}),
+      );
+    }
+    return notifications.updateDownloadProgress(progress, onTimeout: () async {
+      if (generation != _downloadControlGeneration || !isDownloading) return;
+      await pause();
+    });
   }
 
   ///获取下载目录
@@ -534,6 +566,8 @@ class DownloadManager with _DownloadDb implements Listenable {
       }
       _runInit = false;
       isDownloading = false;
+      _downloadControlGeneration++;
+      final notification = refreshDownloadNotification();
       for (final item in downloading.toList()) {
         try {
           await item.stop();
@@ -543,6 +577,7 @@ class DownloadManager with _DownloadDb implements Listenable {
         }
       }
       downloading.clear();
+      await notification;
       // [stop] removes in-progress task files, so an older non-empty snapshot
       // would resurrect tasks whose recorded progress no longer exists. Commit
       // the cleared queue before closing the database; imports that replace the
@@ -609,6 +644,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     _startRequestedDuringStop = false;
     _pauseRequestedDuringStop = false;
     _downloadControlGeneration++;
+    await refreshDownloadNotification();
     // Directory lookups are scoped to the currently opened download root.
     // A singleton manager may be reinitialized after a path switch, so a
     // cached directory from the previous database must never be reused.
@@ -809,7 +845,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     StateController.findOrNull<DownloadPageLogic>()?.refresh();
     if (downloading.isEmpty) {
       isDownloading = false;
-      await notifications.endProgress();
+      await refreshDownloadNotification();
     } else if (isDownloading &&
         controlGeneration == _downloadControlGeneration &&
         (nextTask == null || identical(downloading.firstOrNull, nextTask))) {
@@ -830,13 +866,18 @@ class DownloadManager with _DownloadDb implements Listenable {
   Future<void> _pauseInternal() async {
     _downloadControlGeneration++;
     isDownloading = false;
+    final notification = refreshDownloadNotification();
     final item = downloading.firstOrNull;
-    if (item != null && _stopping.contains(item)) {
-      _pauseRequestedDuringStop = true;
-      _startRequestedDuringStop = false;
-      return;
+    try {
+      if (item != null && _stopping.contains(item)) {
+        _pauseRequestedDuringStop = true;
+        _startRequestedDuringStop = false;
+        return;
+      }
+      if (item != null) await item.pause();
+    } finally {
+      await notification;
     }
-    if (item != null) await item.pause();
   }
 
   ///出现错误时调用此函数
@@ -875,6 +916,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     _downloadControlGeneration++;
     _error = false;
     isDownloading = true;
+    unawaited(refreshDownloadNotification());
     item.start();
   }
 
@@ -1013,6 +1055,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     if (wasFirst) {
       _error = false;
       isDownloading = false;
+      final notification = refreshDownloadNotification();
       _stopping.add(item);
       try {
         await item.stop();
@@ -1022,6 +1065,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       } finally {
         removed = _removeDownloadingIdentity(item);
         _stopping.remove(item);
+        await notification;
       }
     } else {
       removed = _removeDownloadingIdentity(item);
@@ -1070,7 +1114,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     notifyListeners();
     if (downloading.isEmpty) {
       isDownloading = false;
-      await notifications.endProgress();
+      await refreshDownloadNotification();
     } else if (shouldResume) {
       start();
     }
