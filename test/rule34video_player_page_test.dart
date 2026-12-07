@@ -1,0 +1,325 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart';
+import 'package:pica_comic/network/http_client.dart';
+import 'package:pica_comic/network/rule34video/stream_relay.dart';
+import 'package:pica_comic/pages/rule34video/playback.dart';
+import 'package:pica_comic/pages/rule34video/player_page.dart';
+import 'package:pica_comic/tools/translations.dart';
+
+import 'support/rule34video_player_fakes.dart';
+
+void main() {
+  late Directory temporary;
+  late FakeR34Platform platform;
+  late FakeR34Network network;
+  late R34Playback playback;
+  late String oldLocale;
+  late List<MethodCall> systemCalls;
+
+  setUpAll(() async {
+    final json =
+        jsonDecode(await File('assets/translation.json').readAsString()) as Map;
+    AppTranslation.translations = json.map((key, value) =>
+        MapEntry(key as String, Map<String, String>.from(value as Map)));
+    const fontDirectory = String.fromEnvironment('R34_CAPTURE_FONT_DIR');
+    if (fontDirectory.isNotEmpty) {
+      for (final (family, name) in [
+        ('Roboto', 'Roboto-Regular.ttf'),
+        ('MaterialIcons', 'MaterialIcons-Regular.otf')
+      ]) {
+        final loader = FontLoader(family)
+          ..addFont(File('$fontDirectory/$name')
+              .readAsBytes()
+              .then((bytes) => ByteData.sublistView(bytes)));
+        await loader.load();
+      }
+    }
+  });
+
+  setUp(() async {
+    platform = FakeR34Platform();
+    network = FakeR34Network();
+    temporary = await Directory.systemTemp.createTemp('r34-player-page-');
+    final file = File('${temporary.path}/video.mp4');
+    await file.writeAsBytes([1, 2, 3]);
+    playback = R34Playback(
+        id: '42/fixture',
+        localFile: file.path,
+        localQuality: '720p',
+        platform: platform,
+        network: network);
+    oldLocale = appdata.settings[50];
+    appdata.settings[50] = 'cn';
+    systemCalls = [];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      systemCalls.add(call);
+      return null;
+    });
+  });
+
+  tearDown(() async {
+    appdata.settings[50] = oldLocale;
+    debugDefaultTargetPlatformOverride = null;
+    await playback.close();
+    playback.dispose();
+    await temporary.delete(recursive: true);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null);
+  });
+
+  void playerTest(String name, Future<void> Function(WidgetTester) body) {
+    testWidgets(name, (tester) async {
+      await tester.runAsync(() async {
+        try {
+          await body(tester);
+        } finally {
+          await tester.pumpWidget(const SizedBox());
+          await playback.close();
+          await Future<void>.delayed(Duration.zero);
+          debugDefaultTargetPlatformOverride = null;
+        }
+      });
+    });
+  }
+
+  Future<void> open(WidgetTester tester,
+      {Future<bool> Function()? opener,
+      ValueChanged<R34Playback>? onProgress,
+      bool wait = true}) async {
+    await tester.pumpWidget(RepaintBoundary(
+        key: const Key('capture'),
+        child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData(splashFactory: NoSplash.splashFactory),
+            home: Builder(
+                builder: (context) => Scaffold(
+                    body: TextButton(
+                        key: const Key('open-player'),
+                        child: const Text('Detail'),
+                        onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                                builder: (_) => R34PlayerPage(
+                                    video: fixtureVideo(),
+                                    playback: playback,
+                                    externalOpener: opener,
+                                    onProgress: onProgress)))))))));
+    await tester.tap(find.byKey(const Key('open-player')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    if (wait) {
+      await waitFor(
+          () => playback.value.isInitialized || playback.value.hasError);
+      await waitFor(() => !playback.loading);
+    }
+    await tester.pump();
+    if (wait) await tester.pumpAndSettle();
+  }
+
+  playerTest('pause seek and speed controls reach the native platform',
+      (tester) async {
+    await open(tester);
+    expect(find.byKey(const ValueKey('native-player-1')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('r34-play-pause')));
+    await Future<void>.delayed(Duration.zero);
+    await tester.pump();
+    expect(playback.value.isPlaying, isFalse);
+    await tester.tap(find.byTooltip('快进10秒'));
+    await Future<void>.delayed(Duration.zero);
+    await tester.pump();
+    expect(playback.value.position.inSeconds, 10);
+    await tester.tap(find.byKey(const Key('r34-player-speed')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.ancestor(
+        of: find.text('1.5x'),
+        matching: find.byType(CheckedPopupMenuItem<double>)));
+    await Future<void>.delayed(Duration.zero);
+    await tester.pumpAndSettle();
+    expect(platform.speeds.last.$2, 1.5);
+    final slider = tester.widget<Slider>(find.byKey(const Key('r34-seek')));
+    slider.onChanged!(30000);
+    slider.onChangeEnd!(30000);
+    await Future<void>.delayed(Duration.zero);
+    await tester.pump();
+    expect(playback.value.position.inSeconds, 30);
+  });
+
+  playerTest('fullscreen back exits fullscreen first and restores system UI',
+      (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    await open(tester);
+    await tester.tap(find.byKey(const Key('r34-fullscreen')));
+    await tester.pump();
+    await Future<void>.delayed(Duration.zero);
+    expect(
+        systemCalls
+            .where((c) => c.method == 'SystemChrome.setPreferredOrientations')
+            .last
+            .arguments,
+        [
+          'DeviceOrientation.landscapeLeft',
+          'DeviceOrientation.landscapeRight'
+        ]);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await Future<void>.delayed(Duration.zero);
+    expect(find.byType(R34PlayerPage), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(R34PlayerPage), findsNothing);
+    expect(platform.disposed, [1]);
+    final orientations = systemCalls
+        .where((c) => c.method == 'SystemChrome.setPreferredOrientations');
+    expect(orientations.last.arguments,
+        DeviceOrientation.values.map((v) => v.toString()).toList());
+  });
+
+  playerTest('background pauses and only resumes previously playing media',
+      (tester) async {
+    await open(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await Future<void>.delayed(Duration.zero);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    expect(playback.value.isPlaying, isTrue);
+    await playback.setPlaying(false);
+    final played = platform.played.length;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    expect(platform.played.length, played);
+    expect(playback.value.isPlaying, isFalse);
+  });
+
+  playerTest('failed native creation exposes retry and can recover',
+      (tester) async {
+    platform.failCreate = true;
+    await open(tester);
+    expect(find.text('视频播放失败'), findsOneWidget);
+    platform.failCreate = false;
+    await tester.tap(find.byKey(const Key('r34-player-retry')));
+    await waitFor(() => playback.value.isInitialized && !playback.loading);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('native-player-1')), findsOneWidget);
+    expect(find.text('视频播放失败'), findsNothing);
+  });
+
+  playerTest('external opening is deduplicated and does not resume on return',
+      (tester) async {
+    final opened = Completer<bool>();
+    var calls = 0;
+    await open(tester, opener: () {
+      calls++;
+      return opened.future;
+    });
+    final action = tester
+        .widget<IconButton>(find.byKey(const Key('r34-external-open')))
+        .onPressed!;
+    action();
+    action();
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, 1);
+    expect(playback.value.isPlaying, isFalse);
+    opened.complete(false);
+    await Future<void>.delayed(Duration.zero);
+    await tester.pump();
+    expect(
+        find.descendant(
+            of: find.byType(R34PlayerPage), matching: find.text('链接打开失败')),
+        findsOneWidget);
+  });
+
+  playerTest('popping while native creation waits releases its late ID',
+      (tester) async {
+    final creation = Completer<int?>();
+    platform.createLoader = () => creation.future;
+    await open(tester, wait: false);
+    await waitFor(() => platform.sources.isNotEmpty);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    platform.prepare(7);
+    creation.complete(7);
+    await waitFor(() => platform.disposed.contains(7));
+    expect(platform.played, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  playerTest('quality control reparses and keeps the current position',
+      (tester) async {
+    await playback.close();
+    playback.dispose();
+    playback = R34Playback(
+        id: '42/fixture',
+        platform: platform,
+        network: network,
+        relayFactory: (uri) => R34StreamRelay.start(uri,
+            client: ProxyHttpOverrides(null).createHttpClient(null)));
+    await open(tester);
+    await playback.seekTo(const Duration(seconds: 30));
+    await tester.tap(find.byKey(const Key('r34-player-quality')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.ancestor(
+        of: find.text('720p'),
+        matching: find.byType(CheckedPopupMenuItem<String>)));
+    await waitFor(() => network.requests == 2 && !playback.loading);
+    await tester.pumpAndSettle();
+    expect(playback.quality, '720p');
+    expect(playback.value.position.inSeconds, 30);
+    expect(platform.disposed, [1]);
+  });
+
+  for (final size in [
+    const Size(320, 740),
+    const Size(844, 390),
+    const Size(1280, 800)
+  ]) {
+    playerTest('player geometry and pixels at $size', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      appdata.settings[50] = 'en';
+      await open(tester);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final frame =
+          tester.getRect(find.byKey(const ValueKey('native-player-1')));
+      final controls = tester.getRect(find.byKey(const Key('r34-seek')));
+      expect(frame.width / frame.height, closeTo(16 / 9, 0.01));
+      expect(frame.bottom, lessThanOrEqualTo(controls.top));
+      expect(frame.left, greaterThanOrEqualTo(0));
+      expect(frame.right, lessThanOrEqualTo(size.width));
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(const Key('capture')));
+      final image = await boundary.toImage(pixelRatio: 1);
+      try {
+        final pixels =
+            (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+        final offset =
+            (frame.center.dy.floor() * image.width + frame.center.dx.floor()) *
+                4;
+        expect(pixels.getUint8(offset + 1), greaterThan(100));
+        expect(pixels.getUint8(offset + 2), greaterThan(100));
+        if (const bool.fromEnvironment('R34_PLAYER_CAPTURE')) {
+          final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+          final file =
+              File('.ai-memory/20261208/r34-player-${size.width.toInt()}.png');
+          await file.parent.create(recursive: true);
+          await file.writeAsBytes(png.buffer.asUint8List());
+        }
+      } finally {
+        image.dispose();
+      }
+    });
+  }
+}
