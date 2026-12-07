@@ -119,6 +119,9 @@ class CategoryPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (data.overridePageBuilder != null) {
+      return data.overridePageBuilder!(context);
+    }
     var children = <Widget>[];
     if (data.enableRankingPage || data.buttons.isNotEmpty) {
       children.add(buildTitle(data.title));

@@ -41,6 +41,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
     if (!isR34VideoId(id) || timeout <= Duration.zero) {
       throw ArgumentError('Invalid playback identity or timeout');
     }
+    _network.availabilityChanges?.addListener(_sourceChanged);
   }
 
   static const speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
@@ -72,6 +73,18 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
   bool get wantsPlaying => _wantsPlaying;
 
   bool _current(int run) => !_closed && run == _generation;
+
+  void _sourceChanged() {
+    if (_closed || isLocal || _network.isAvailable) return;
+    ++_generation;
+    _requests?.cancel();
+    loading = false;
+    value = value.copyWith(
+        isPlaying: false,
+        isBuffering: false,
+        errorDescription: Rule34VideoNetwork.unavailableMessage);
+    unawaited(_handle?.close() ?? Future<void>.value());
+  }
 
   Future<void> _ensurePlatform() {
     return _initializedPlatforms[_platform] ??=
@@ -137,6 +150,8 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
           return opened;
         }).timeout(timeout);
         if (!_current(run)) return;
+        if (!_network.isAvailable)
+          throw StateError(Rule34VideoNetwork.unavailableMessage);
         dataSource = vp.DataSource(
             sourceType: vp.DataSourceType.network, uri: relay.uri.toString());
       }
@@ -303,6 +318,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
 
   Future<void> _close() async {
     _closed = true;
+    _network.availabilityChanges?.removeListener(_sourceChanged);
     ++_generation;
     _requests?.cancel();
     final handle = _handle;

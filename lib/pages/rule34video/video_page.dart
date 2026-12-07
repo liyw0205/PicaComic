@@ -70,9 +70,14 @@ Future<void> openR34VideoPlayer(BuildContext context, R34Video video,
   }
 }
 
-void openR34VideoDetail(BuildContext context, R34VideoBrief video) {
+void openR34VideoDetail(BuildContext context, R34VideoBrief video,
+    {Rule34VideoNetwork? network}) {
+  network ??= Rule34VideoNetwork();
+  if (!network.isAvailable) return;
+  final client = network;
   Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => R34VideoPage(id: video.id, cover: video.cover)));
+      builder: (_) =>
+          R34VideoPage(id: video.id, cover: video.cover, network: client)));
 }
 
 class R34VideoPage extends StatefulWidget {
@@ -100,7 +105,9 @@ class R34VideoPage extends StatefulWidget {
 }
 
 class _R34VideoPageState extends State<R34VideoPage> {
-  Rule34VideoNetwork get _network => widget.network ?? Rule34VideoNetwork();
+  late final Rule34VideoNetwork _network =
+      widget.network ?? Rule34VideoNetwork();
+  bool get _online => widget.allowNetwork && _network.isAvailable;
   R34WatchStore get _store => widget.store ?? R34WatchStore.instance;
   R34Video? _video;
   R34DownloadedVideo? _downloaded;
@@ -119,7 +126,19 @@ class _R34VideoPageState extends State<R34VideoPage> {
   @override
   void initState() {
     super.initState();
+    _network.availabilityChanges?.addListener(_sourceChanged);
     unawaited(_load());
+  }
+
+  void _sourceChanged() {
+    if (!widget.allowNetwork || _network.isAvailable || !mounted) return;
+    ++_generation;
+    _request?.cancel();
+    setState(() {
+      _loading = false;
+      _error = Rule34VideoNetwork.unavailableMessage;
+      if (_downloaded != null) _video = _downloaded!.video;
+    });
   }
 
   bool _current(int run) => mounted && run == _generation;
@@ -151,7 +170,7 @@ class _R34VideoPageState extends State<R34VideoPage> {
       final localCover = cover != null && await cover.exists() ? cover : null;
       if (!_current(run)) return;
       R34Video? video = local?.video;
-      if (widget.allowNetwork) {
+      if (_online) {
         final result = await _network.getVideo(widget.id, cancelToken: token);
         if (!_current(run)) return;
         if (!result.error) {
@@ -197,7 +216,7 @@ class _R34VideoPageState extends State<R34VideoPage> {
     try {
       await openR34VideoPlayer(context, video,
           downloaded: _downloaded,
-          allowNetwork: widget.allowNetwork,
+          allowNetwork: _online,
           network: _network,
           store: _store,
           playbackBuilder: widget.playbackBuilder);
@@ -248,7 +267,7 @@ class _R34VideoPageState extends State<R34VideoPage> {
 
   void _download() {
     final video = _video;
-    if (video == null || video.sources.isEmpty) return;
+    if (!_online || video == null || video.sources.isEmpty) return;
     final manager = DownloadManager();
     final id = r34DownloadId(video.number);
     if (manager.isExists(id)) {
@@ -282,7 +301,8 @@ class _R34VideoPageState extends State<R34VideoPage> {
             path: link.path,
             title: link.name,
             network: _network,
-            onOpenVideo: openR34VideoDetail)));
+            onOpenVideo: (context, video) =>
+                openR34VideoDetail(context, video, network: _network))));
   }
 
   Widget _links(String label, List<R34Link> links) => Padding(
@@ -296,7 +316,7 @@ class _R34VideoPageState extends State<R34VideoPage> {
                 label: Text(link.name),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8)),
-                onPressed: widget.allowNetwork ? () => _category(link) : null),
+                onPressed: _online ? () => _category(link) : null),
         ]),
       ]));
 
@@ -318,7 +338,7 @@ class _R34VideoPageState extends State<R34VideoPage> {
     final ImageProvider? image;
     if (_localCover != null) {
       image = FileImage(_localCover!);
-    } else if (cover != null && cover.isNotEmpty) {
+    } else if (_online && cover != null && cover.isNotEmpty) {
       image = CachedImageProvider(cover, headers: const {
         'User-Agent': webUA,
         'Referer': '${Rule34VideoNetwork.baseUrl}/',
@@ -336,7 +356,11 @@ class _R34VideoPageState extends State<R34VideoPage> {
                 constraints: const BoxConstraints(maxWidth: 640),
                 child: AspectRatio(
                     aspectRatio: 16 / 9,
-                    child: AnimatedImage(image: image, fit: BoxFit.contain)))),
+                    child: AnimatedImage(
+                        image: image,
+                        fit: BoxFit.contain,
+                        width: double.infinity,
+                        height: double.infinity)))),
       Center(
           child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 960),
@@ -357,7 +381,8 @@ class _R34VideoPageState extends State<R34VideoPage> {
                         Wrap(spacing: 8, runSpacing: 8, children: [
                           FilledButton.icon(
                               key: const Key('r34-detail-play'),
-                              onPressed: _openingPlayer
+                              onPressed: _openingPlayer ||
+                                      (!_online && _downloaded == null)
                                   ? null
                                   : () => unawaited(_play()),
                               icon: const Icon(Icons.play_arrow),
@@ -379,11 +404,10 @@ class _R34VideoPageState extends State<R34VideoPage> {
                               key: const Key('r34-detail-download'),
                               tooltip: '下载'.tl,
                               icon: const Icon(Icons.download_outlined),
-                              onPressed: widget.allowNetwork &&
-                                      video.sources.isNotEmpty
+                              onPressed: _online && video.sources.isNotEmpty
                                   ? _download
                                   : null),
-                          if (widget.allowNetwork)
+                          if (_online)
                             IconButton(
                                 tooltip: '刷新'.tl,
                                 icon: const Icon(Icons.refresh),
@@ -430,6 +454,7 @@ class _R34VideoPageState extends State<R34VideoPage> {
 
   @override
   void dispose() {
+    _network.availabilityChanges?.removeListener(_sourceChanged);
     ++_generation;
     _request?.cancel();
     super.dispose();

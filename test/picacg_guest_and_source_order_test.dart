@@ -58,6 +58,7 @@ void main() {
       'hitomi',
       'htmanga',
       'picacg',
+      'rule34video',
     ]);
     expect(ComicSource.builtIn.map((source) => source.key), builtInSources);
 

@@ -16,6 +16,7 @@ import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
+import 'package:pica_comic/network/rule34video/rule34video_network.dart';
 import 'package:pica_comic/pages/download_page.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/favorites/local_favorites.dart';
@@ -251,18 +252,54 @@ void main() {
     await mount(tester,
         page: R34VideoPage(
             id: local.video.id,
+            cover: 'https://rule34video.com/uncached-offline-cover.jpg',
             network: network,
             downloaded: local,
             allowNetwork: false,
             store: store));
     expect(find.text('Fixture video'), findsOneWidget);
     expect(network.requests, 0);
+    expect(find.byType(AnimatedImage), findsNothing);
     expect(
         tester
             .widget<IconButton>(find.byKey(const Key('r34-detail-download')))
             .onPressed,
         isNull);
     expect(history.count(), 0);
+  });
+
+  detailTest(
+      'off-on activation cannot revive a pending detail or browsing record',
+      (tester) async {
+    final source = ComicSource.builtIn
+        .firstWhere((source) => source.key == rule34videoKey);
+    appdata.appSettings.setComicSourceEnabled(rule34videoKey, true);
+    ComicSource.sources = [source];
+    final pending = Completer<Res<String>>();
+    var calls = 0;
+    final client = Rule34VideoNetwork.forSource(source, pageLoader: (_, __) {
+      calls++;
+      return pending.future;
+    });
+    await mount(tester,
+        wait: false,
+        page: R34VideoPage(id: '42/fixture', network: client, store: store));
+    await waitFor(() => calls == 1);
+    appdata.appSettings.setComicSourceEnabled(rule34videoKey, false);
+    appdata.appSettings.setComicSourceEnabled(rule34videoKey, true);
+    pending.complete(const Res('''<h1 class="title_video">Stale fixture</h1>
+<script>var flashvars = { video_url: 'https://media.test/video.mp4',
+video_url_text: '720p', preview_url: '' };</script>'''));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await tester.pumpAndSettle();
+    expect(find.text('Stale fixture'), findsNothing);
+    expect(history.count(browsing: true), 0);
+    expect(find.text(Rule34VideoNetwork.unavailableMessage), findsOneWidget);
+    await tester.tap(find.byKey(const Key('r34-detail-retry')));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await tester.pumpAndSettle();
+    expect(calls, 1);
+    expect(history.count(browsing: true), 0);
   });
 
   detailTest(

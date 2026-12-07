@@ -48,8 +48,11 @@ const builtInSources = [
   "jm",
   "hitomi",
   "htmanga",
-  "picacg"
+  "picacg",
+  "rule34video",
 ];
+
+const rule34videoEnabledSettingIndex = 104;
 
 // Keep settings[82] mapped to its historical source slots when display order changes.
 const builtInSourceSettingsOrder = [

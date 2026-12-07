@@ -5,10 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/def.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
+import 'package:pica_comic/base.dart';
+import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/rule34video/rule34video_network.dart';
 import 'package:pica_comic/tools/translations.dart';
+
+import 'video_page.dart';
 
 typedef R34VideoSelection = void Function(BuildContext, R34VideoBrief);
 
@@ -36,6 +40,7 @@ class R34VideoListPage extends StatefulWidget {
 
 class _R34VideoListPageState extends State<R34VideoListPage> {
   late R34Sort _sort = widget.initialSort;
+  late final _defaultNetwork = Rule34VideoNetwork();
 
   Future<void> _search() async {
     final keyword = await showDialog<String>(
@@ -45,7 +50,7 @@ class _R34VideoListPageState extends State<R34VideoListPage> {
         keyword == null) return;
     await Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) => R34VideoListPage(
-              network: widget.network,
+              network: widget.network ?? _defaultNetwork,
               keyword: keyword,
               onOpenVideo: widget.onOpenVideo,
             )));
@@ -59,7 +64,7 @@ class _R34VideoListPageState extends State<R34VideoListPage> {
     };
     Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) => R34VideoListPage(
-              network: widget.network,
+              network: widget.network ?? _defaultNetwork,
               path: path,
               title: title.tl,
               initialSort: sort,
@@ -77,7 +82,7 @@ class _R34VideoListPageState extends State<R34VideoListPage> {
 
   @override
   Widget build(BuildContext context) {
-    final network = widget.network ?? Rule34VideoNetwork();
+    final network = widget.network ?? _defaultNetwork;
     final sort = _sort;
     return Scaffold(
       appBar: AppBar(
@@ -93,7 +98,7 @@ class _R34VideoListPageState extends State<R34VideoListPage> {
             icon: const Icon(Icons.category_outlined),
             onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
                 builder: (_) => R34CategoryPage(
-                    network: widget.network, onOpenVideo: widget.onOpenVideo))),
+                    network: network, onOpenVideo: widget.onOpenVideo))),
           ),
           PopupMenuButton<String>(
             tooltip: '浏览'.tl,
@@ -111,53 +116,52 @@ class _R34VideoListPageState extends State<R34VideoListPage> {
           ),
         ],
       ),
-      body: Column(children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(children: [
-            const Icon(Icons.sort),
-            const SizedBox(width: 12),
-            Expanded(
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<R34Sort>(
-                  key: const Key('r34-sort'),
-                  value: sort,
-                  isExpanded: true,
-                  items: [
-                    for (final option in R34Sort.values)
-                      DropdownMenuItem(
-                          value: option, child: Text(option.label.tl)),
-                  ],
-                  onChanged: (value) {
-                    if (value != null && value != _sort) {
-                      setState(() => _sort = value);
-                    }
-                  },
+      body: R34NetworkScope(
+          network: network,
+          child: Column(children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(children: [
+                const Icon(Icons.sort),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<R34Sort>(
+                      key: const Key('r34-sort'),
+                      value: sort,
+                      isExpanded: true,
+                      items: [
+                        for (final option in R34Sort.values)
+                          DropdownMenuItem(
+                              value: option, child: Text(option.label.tl)),
+                      ],
+                      onChanged: (value) {
+                        if (value != null && value != _sort) {
+                          setState(() => _sort = value);
+                        }
+                      },
+                    ),
+                  ),
                 ),
+              ]),
+            ),
+            Expanded(
+              child: _R34PagedGrid<R34VideoBrief>(
+                key: ValueKey((network, widget.path, widget.keyword, sort)),
+                load: (page, token) => widget.keyword == null
+                    ? network.getList(widget.path, page,
+                        sort: sort, cancelToken: token)
+                    : network.search(widget.keyword!, page,
+                        sort: sort, cancelToken: token),
+                identity: (video) => video.id.split('/').first,
+                visible: _visibleVideo,
+                tile: (context, video) => R34VideoTile(
+                    video: video,
+                    network: network,
+                    onOpen: () => widget.onOpenVideo(context, video)),
               ),
             ),
-          ]),
-        ),
-        Expanded(
-          child: _R34PagedGrid<R34VideoBrief>(
-            key: ValueKey((network, widget.path, widget.keyword, sort)),
-            load: (page, token) => widget.keyword == null
-                ? network.getList(widget.path, page,
-                    sort: sort, cancelToken: token)
-                : network.search(widget.keyword!, page,
-                    sort: sort, cancelToken: token),
-            identity: (video) => video.id.split('/').first,
-            tile: (context, video) => _MediaTile(
-              title: video.title,
-              image: video.cover,
-              subtitle: [video.duration, video.info]
-                  .where((text) => text.isNotEmpty)
-                  .join(' | '),
-              onTap: () => widget.onOpenVideo(context, video),
-            ),
-          ),
-        ),
-      ]),
+          ])),
     );
   }
 }
@@ -210,34 +214,167 @@ class _SearchDialogState extends State<_SearchDialog> {
       );
 }
 
-class R34CategoryPage extends StatelessWidget {
+class R34CategoryPage extends StatefulWidget {
   const R34CategoryPage({required this.onOpenVideo, this.network, super.key});
 
   final R34VideoSelection onOpenVideo;
   final Rule34VideoNetwork? network;
 
   @override
+  State<R34CategoryPage> createState() => _R34CategoryPageState();
+}
+
+class _R34CategoryPageState extends State<R34CategoryPage> {
+  late final _defaultNetwork = Rule34VideoNetwork();
+
+  @override
   Widget build(BuildContext context) {
-    final client = network ?? Rule34VideoNetwork();
+    final client = widget.network ?? _defaultNetwork;
     return Scaffold(
       appBar: AppBar(title: Text('分类'.tl)),
-      body: _R34PagedGrid<R34Category>(
-        key: ValueKey(client),
-        load: (page, token) => client.getCategories(page, cancelToken: token),
-        identity: (category) => category.path,
-        tile: (context, category) => _MediaTile(
-          title: category.name,
-          image: category.image,
-          subtitle: category.count,
-          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => R34VideoListPage(
-                    network: client,
-                    path: category.path,
-                    title: category.name,
-                    onOpenVideo: onOpenVideo,
-                  ))),
-        ),
+      body: R34NetworkScope(
+          network: client,
+          child: _R34PagedGrid<R34Category>(
+            key: ValueKey(client),
+            load: (page, token) =>
+                client.getCategories(page, cancelToken: token),
+            identity: (category) => category.path,
+            tile: (context, category) => _MediaTile(
+              title: category.name,
+              image: category.image,
+              subtitle: category.count,
+              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => R34VideoListPage(
+                        network: client,
+                        path: category.path,
+                        title: category.name,
+                        onOpenVideo: widget.onOpenVideo,
+                      ))),
+            ),
+          )),
+    );
+  }
+}
+
+class R34NetworkScope extends StatelessWidget {
+  const R34NetworkScope(
+      {required this.network, required this.child, super.key});
+
+  final Rule34VideoNetwork network;
+  final Widget child;
+
+  Widget _body() => network.isAvailable
+      ? child
+      : Center(child: Text(Rule34VideoNetwork.unavailableMessage.tl));
+
+  @override
+  Widget build(BuildContext context) {
+    final changes = network.availabilityChanges;
+    return changes == null
+        ? _body()
+        : ListenableBuilder(listenable: changes, builder: (_, __) => _body());
+  }
+}
+
+bool _visibleVideo(R34VideoBrief video) =>
+    !appdata.appSettings.fullyHideBlockedWorks || isBlocked(video) == null;
+
+class R34SearchResults extends StatefulWidget {
+  const R34SearchResults(
+      {required this.keyword,
+      required this.sort,
+      required this.header,
+      this.network,
+      super.key});
+
+  final String keyword;
+  final R34Sort sort;
+  final Widget header;
+  final Rule34VideoNetwork? network;
+
+  @override
+  State<R34SearchResults> createState() => _R34SearchResultsState();
+}
+
+class _R34SearchResultsState extends State<R34SearchResults> {
+  late final _defaultNetwork = Rule34VideoNetwork();
+
+  @override
+  Widget build(BuildContext context) {
+    final network = widget.network ?? _defaultNetwork;
+    return R34NetworkScope(
+      network: network,
+      child: _R34PagedGrid<R34VideoBrief>(
+        key: ValueKey((widget.keyword, widget.sort, network)),
+        header: widget.header,
+        load: (page, token) => network.search(widget.keyword, page,
+            sort: widget.sort, cancelToken: token),
+        identity: (video) => video.id.split('/').first,
+        visible: _visibleVideo,
+        tile: (context, video) => R34VideoTile(video: video, network: network),
       ),
+    );
+  }
+}
+
+class R34VideoTile extends StatelessWidget {
+  const R34VideoTile(
+      {required this.video,
+      required this.network,
+      this.onOpen,
+      this.addonMenuOptions,
+      super.key});
+
+  final BaseComic video;
+  final Rule34VideoNetwork network;
+  final VoidCallback? onOpen;
+  final List<ComicTileMenuOption>? addonMenuOptions;
+
+  @override
+  Widget build(BuildContext context) {
+    final brief = video is R34VideoBrief ? video as R34VideoBrief : null;
+    final blocked = isBlocked(video);
+    if (blocked != null) {
+      return Center(child: Text('${'屏蔽'.tl}: $blocked'));
+    }
+    return _MediaTile(
+      title: video.title,
+      image: video.cover,
+      subtitle: [
+        if (brief != null) brief.duration,
+        if (brief?.hd == true) 'HD',
+        video.description,
+      ].where((text) => text.isNotEmpty).join(' | '),
+      onTap: () {
+        if (!network.isAvailable) return;
+        if (onOpen != null) {
+          onOpen!();
+        } else {
+          Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => R34VideoPage(
+                  id: video.id, cover: video.cover, network: network)));
+        }
+      },
+      onLongPress: addonMenuOptions?.isNotEmpty == true
+          ? () => showDialog<void>(
+                context: context,
+                builder: (dialogContext) => SimpleDialog(
+                  title: Text(video.title,
+                      maxLines: 2, overflow: TextOverflow.ellipsis),
+                  children: [
+                    for (final option in addonMenuOptions!)
+                      ListTile(
+                        leading: Icon(option.icon),
+                        title: Text(option.title),
+                        onTap: () {
+                          Navigator.of(dialogContext).pop();
+                          if (network.isAvailable) option.onTap(video.id);
+                        },
+                      )
+                  ],
+                ),
+              )
+          : null,
     );
   }
 }
@@ -247,16 +384,19 @@ class _MediaTile extends StatelessWidget {
       {required this.title,
       required this.image,
       required this.subtitle,
-      required this.onTap});
+      required this.onTap,
+      this.onLongPress});
 
   final String title;
   final String image;
   final String subtitle;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) => InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(4),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           AspectRatio(
@@ -269,6 +409,8 @@ class _MediaTile extends StatelessWidget {
                       child: const Icon(Icons.video_library_outlined),
                     )
                   : AnimatedImage(
+                      width: double.infinity,
+                      height: double.infinity,
                       image: CachedImageProvider(image, headers: const {
                         'User-Agent': webUA,
                         'Referer': '${Rule34VideoNetwork.baseUrl}/',
@@ -295,11 +437,15 @@ class _R34PagedGrid<T> extends StatefulWidget {
       {required this.load,
       required this.identity,
       required this.tile,
+      this.visible,
+      this.header,
       super.key});
 
   final Future<Res<List<T>>> Function(int, CancelToken) load;
   final String Function(T) identity;
   final Widget Function(BuildContext, T) tile;
+  final bool Function(T)? visible;
+  final Widget? header;
 
   @override
   State<_R34PagedGrid<T>> createState() => _R34PagedGridState<T>();
@@ -438,11 +584,14 @@ class _R34PagedGridState<T> extends State<_R34PagedGrid<T>> {
 
   @override
   Widget build(BuildContext context) {
-    if (_items == null) {
+    if (_items == null && widget.header == null) {
       return Center(
           child: _loading ? const CircularProgressIndicator() : _footer());
     }
     return LayoutBuilder(builder: (context, constraints) {
+      final items = (_items ?? [])
+          .where((item) => widget.visible?.call(item) ?? true)
+          .toList();
       final columns = (constraints.maxWidth / 260).floor().clamp(1, 5);
       final tileWidth =
           (constraints.maxWidth - 32 - (columns - 1) * 16) / columns;
@@ -454,6 +603,7 @@ class _R34PagedGridState<T> extends State<_R34PagedGrid<T>> {
           controller: _scroll,
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
+            if (widget.header != null) widget.header!,
             SliverToBoxAdapter(
               child: Align(
                 alignment: Alignment.centerRight,
@@ -474,9 +624,9 @@ class _R34PagedGridState<T> extends State<_R34PagedGrid<T>> {
                   crossAxisSpacing: 16,
                   mainAxisSpacing: 12,
                 ),
-                itemCount: _items!.length,
+                itemCount: items.length,
                 itemBuilder: (context, index) =>
-                    widget.tile(context, _items![index]),
+                    widget.tile(context, items[index]),
               ),
             ),
             SliverToBoxAdapter(child: _footer()),

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:pica_comic/comic_source/comic_source.dart';
 import 'foundation/page_translation/page_translation.dart';
 import 'foundation/page_translation/translation_provider.dart';
 import 'pages/reader/comic_reading_page.dart' show ReaderTranslationTasks;
@@ -155,6 +156,7 @@ class Appdata {
     "0", //101 自动保存已加载的评论
     "", //102 界面字体文件 ID，仅引用本机已导入字体
     "1", //103 内置源显示顺序迁移版本
+    "0", //104 Rule34Video 启用状态，默认关闭
   ];
 
   /// 隐式数据, 用于存储一些不需要用户设置的数据, 此数据通常为某些组件的状态, 此设置不应当被同步
@@ -637,6 +639,9 @@ class _Settings {
 
   /// build-in comic sources
   bool isComicSourceEnabled(String key) {
+    if (key == 'rule34video') {
+      return appdata.settings[rule34videoEnabledSettingIndex] == '1';
+    }
     var index = builtInSourceSettingsOrder.indexOf(key);
     if (index == -1) {
       throw "Not Found";
@@ -645,6 +650,14 @@ class _Settings {
   }
 
   void setComicSourceEnabled(String key, bool enabled) {
+    if (isComicSourceEnabled(key) == enabled) return;
+    ComicSource.builtIn
+        .firstWhere((source) => source.key == key)
+        .invalidateRequests();
+    if (key == 'rule34video') {
+      appdata.settings[rule34videoEnabledSettingIndex] = enabled ? '1' : '0';
+      return;
+    }
     var index = builtInSourceSettingsOrder.indexOf(key);
     if (index == -1) {
       throw "Not Found";

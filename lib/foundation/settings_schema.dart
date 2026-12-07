@@ -3,6 +3,7 @@ import 'reader_settings_data.dart';
 import 'image_enhancement_settings.dart';
 import 'read_progress_filter_settings.dart';
 import 'interface_font_settings.dart';
+import 'def.dart';
 
 class SettingsSchema {
   static const version = 1;
@@ -73,6 +74,7 @@ class SettingsSchema {
       92,
       101,
       103,
+      rule34videoEnabledSettingIndex,
       ReaderSettingsData.statusIndex,
     ]) {
       range(i, 0, 1);

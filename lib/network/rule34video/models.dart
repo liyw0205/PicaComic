@@ -22,7 +22,7 @@ class R34VideoBrief extends CustomComic {
     required this.duration,
     required this.info,
     this.hd = false,
-  }) : super(title, duration, cover, id, const [], info, rule34videoKey);
+  }) : super(title, '', cover, id, const [], info, rule34videoKey);
 
   final String duration;
   final String info;

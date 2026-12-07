@@ -26,6 +26,7 @@ import 'built_in/ht_manga.dart';
 import 'built_in/jm.dart';
 import 'built_in/nhentai.dart';
 import 'built_in/picacg.dart';
+import 'built_in/rule34video.dart';
 
 part 'category.dart';
 
@@ -61,7 +62,15 @@ typedef GetThumbnailLoadingConfigFunc = Map<String, dynamic> Function(
     String imageKey)?;
 
 class ComicSource {
-  static final builtIn = [nhentai, ehentai, jm, hitomi, htManga, picacg];
+  static final builtIn = [
+    nhentai,
+    ehentai,
+    jm,
+    hitomi,
+    htManga,
+    picacg,
+    rule34video
+  ];
 
   static List<ComicSource> sources = [];
 
@@ -76,6 +85,9 @@ class ComicSource {
       sources.firstWhereOrNull((element) => element.key.hashCode == key);
 
   static Future<void> init() async {
+    for (final source in {...sources, ...builtIn}) {
+      source.invalidateRequests();
+    }
     sources.clear();
     initFailures.clear();
     for (var source in builtInSources) {
@@ -123,7 +135,6 @@ class ComicSource {
   }
 
   static Future reload() async {
-    sources.clear();
     JsEngine().runCode("ComicSource.sources = {};");
     await init();
   }
@@ -173,6 +184,12 @@ class ComicSource {
   final String? matchBriefIdReg;
 
   var data = <String, dynamic>{};
+
+  // Built-in objects are reused after disable/reload; object identity alone
+  // cannot distinguish requests from the previous activation.
+  final requestEpoch = ValueNotifier<int>(0);
+
+  void invalidateRequests() => requestEpoch.value++;
 
   bool get isLogin => data["account"] != null;
 

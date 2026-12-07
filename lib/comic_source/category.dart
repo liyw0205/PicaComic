@@ -13,6 +13,8 @@ class CategoryData {
 
   final List<CategoryButtonData> buttons;
 
+  final WidgetBuilder? overridePageBuilder;
+
   /// Data class for building category page.
   const CategoryData({
     required this.title,
@@ -20,6 +22,7 @@ class CategoryData {
     required this.enableRankingPage,
     required this.key,
     this.buttons = const [],
+    this.overridePageBuilder,
   });
 }
 
