@@ -18,6 +18,7 @@ import 'package:pica_comic/network/htmanga_network/ht_download_model.dart';
 import 'package:pica_comic/network/nhentai_network/download.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
+import 'package:pica_comic/pages/rule34video/video_page.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart';
 import 'package:pica_comic/network/jm_network/jm_network.dart';
 import 'package:pica_comic/pages/comic_page.dart';
@@ -50,7 +51,10 @@ import 'saved_comments_page.dart';
 extension ReadComic on DownloadedItem {
   Future<void> read({int? ep}) async {
     final comic = this;
-    if (comic.type == DownloadType.picacg) {
+    if (comic is R34DownloadedVideo) {
+      await openR34VideoPlayer(App.globalContext!, comic.video,
+          downloaded: comic, allowNetwork: false);
+    } else if (comic.type == DownloadType.picacg) {
       var history =
           await History.findOrCreate((comic as DownloadedComic).comicItem);
       App.globalTo(
@@ -1402,7 +1406,10 @@ class DownloadedComicTile extends ComicTile {
 
 void _toComicInfoPage(DownloadedItem comic) {
   var context = App.mainNavigatorKey!.currentContext!;
-  if (comic is DownloadedComic) {
+  if (comic is R34DownloadedVideo) {
+    context.to(() => R34VideoPage(
+        id: comic.video.id, downloaded: comic, allowNetwork: false));
+  } else if (comic is DownloadedComic) {
     context.to(() => PicacgComicPage((comic).comicItem.id, null));
   } else if (comic is DownloadedGallery) {
     context.to(() => EhGalleryPage((comic).gallery.toBrief()));

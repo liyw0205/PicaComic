@@ -1,0 +1,477 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/data_maintenance.dart';
+import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/rule34video_state.dart';
+import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/rule34video/download.dart';
+import 'package:pica_comic/network/rule34video/models.dart';
+import 'package:pica_comic/pages/download_page.dart';
+import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/pages/favorites/local_favorites.dart';
+import 'package:pica_comic/pages/history_page.dart';
+import 'package:pica_comic/pages/rule34video/playback.dart';
+import 'package:pica_comic/pages/rule34video/player_page.dart';
+import 'package:pica_comic/pages/rule34video/video_page.dart';
+import 'package:pica_comic/tools/translations.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:video_player_platform_interface/video_player_platform_interface.dart';
+
+import 'support/rule34video_player_fakes.dart';
+
+class _Favorites extends LocalFavoritesManager {
+  _Favorites() : super.create();
+  @override
+  Future<void> addComic(String folder, FavoriteItem comic,
+          [int? order, bool downloadCover = true]) =>
+      super.addComic(folder, comic, order, false);
+}
+
+void main() {
+  late Directory dataRoot;
+  late Directory root;
+  late DownloadManager manager;
+  late HistoryManager history;
+  late _Favorites favorites;
+  late R34WatchStore store;
+  late FakeR34Network network;
+  late FakeR34Platform platform;
+  late List<String> oldSettings;
+  late List<ComicSource> oldSources;
+  late String? oldDownloadPath;
+  late VideoPlayerPlatform oldPlatform;
+  late GlobalKey<NavigatorState>? oldNavigator;
+  late LocalFavoritesManager? oldFavorites;
+  late HistoryManager? oldHistory;
+  final players = <R34Playback>[];
+
+  setUpAll(() async {
+    dataRoot = await Directory.systemTemp.createTemp('r34-detail-data-');
+    App.dataPath = dataRoot.path;
+    final translations =
+        jsonDecode(await File('assets/translation.json').readAsString()) as Map;
+    AppTranslation.translations = translations.map((key, value) =>
+        MapEntry(key as String, Map<String, String>.from(value as Map)));
+  });
+  tearDownAll(() => dataRoot.delete(recursive: true));
+
+  setUp(() async {
+    root = await dataRoot.createTemp('case-');
+    oldSettings = List.of(appdata.settings);
+    appdata.settings[45] = '';
+    appdata.settings[50] = 'cn';
+    oldSources = ComicSource.sources;
+    ComicSource.sources = [];
+    oldNavigator = App.mainNavigatorKey;
+    oldFavorites = LocalFavoritesManager.cache;
+    favorites = _Favorites();
+    LocalFavoritesManager.cache = favorites;
+    await favorites.init(
+        databasePath: '${root.path}/favorites.db', importLegacy: false);
+    favorites.createFolder('视频');
+    oldHistory = HistoryManager.cache;
+    history = HistoryManager.create();
+    HistoryManager.cache = history;
+    await history.init(
+        databasePath: '${root.path}/history.db', importLegacy: false);
+    manager = DownloadManager();
+    oldDownloadPath = manager.path;
+    await manager.dispose();
+    manager.path = root.path;
+    appdata.settings[22] = root.path;
+    await manager.init();
+    // Keep fixture queue additions paused behind an already active head.
+    manager.isDownloading = true;
+    network = FakeR34Network();
+    platform = FakeR34Platform();
+    oldPlatform = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    store = R34WatchStore('${root.path}/playback.json');
+    await File('${root.path}/video.mp4').writeAsBytes([1, 2, 3]);
+  });
+
+  tearDown(() async {
+    for (final player in players) {
+      await player.close();
+      player.dispose();
+    }
+    players.clear();
+    await DataMaintenance.waitForIdle();
+    await manager.dispose();
+    manager.path = oldDownloadPath;
+    history.close();
+    favorites.close();
+    HistoryManager.cache = oldHistory;
+    LocalFavoritesManager.cache = oldFavorites;
+    appdata.settings = oldSettings;
+    ComicSource.sources = oldSources;
+    App.mainNavigatorKey = oldNavigator;
+    VideoPlayerPlatform.instance = oldPlatform;
+    hideAllMessages();
+    await root.delete(recursive: true);
+  });
+
+  R34Playback buildPlayer(R34WatchState? saved) {
+    final player = R34Playback(
+        id: '42/fixture',
+        localFile: '${root.path}/video.mp4',
+        localQuality: '720p',
+        initialPosition: saved?.position ?? Duration.zero,
+        initialQuality: saved?.quality ?? '',
+        initialSpeed: saved?.speed ?? 1,
+        allowNetwork: false,
+        platform: platform);
+    players.add(player);
+    return player;
+  }
+
+  void detailTest(String name, Future<void> Function(WidgetTester) body) {
+    testWidgets(name, (tester) async {
+      await tester.runAsync(() async {
+        try {
+          await body(tester);
+        } finally {
+          await tester.pumpWidget(const SizedBox());
+          await Future<void>.delayed(Duration.zero);
+        }
+      });
+    });
+  }
+
+  Future<void> mount(WidgetTester tester,
+      {R34VideoPage? page, bool wait = true}) async {
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        builder: (_, child) => OverlayWidget(child!),
+        home: page ??
+            R34VideoPage(
+                id: '42/fixture',
+                network: network,
+                store: store,
+                playbackBuilder: buildPlayer)));
+    App.mainNavigatorKey = App.navigatorKey;
+    if (wait) {
+      await waitFor(() =>
+          history.count(browsing: true) > 0 ||
+          find.byKey(const Key('r34-detail-retry')).evaluate().isNotEmpty);
+      await tester.pump();
+      await tester.pumpAndSettle();
+    }
+  }
+
+  Future<R34DownloadedVideo> seedDownload() async {
+    final local = R34DownloadedVideo(fixtureVideo(), '720p', 1);
+    final directory = Directory('${root.path}/downloaded');
+    await directory.create();
+    await File('${directory.path}/video.mp4').writeAsBytes([1, 2, 3]);
+    final db = sqlite3.open('${root.path}/download.db');
+    db.execute('insert into download values (?, ?, ?, ?, ?, ?, ?)', [
+      local.id,
+      local.name,
+      local.subTitle,
+      1,
+      'downloaded',
+      1.0,
+      jsonEncode(local.toJson()),
+    ]);
+    db.dispose();
+    return (await manager.getComicOrNull(local.id))! as R34DownloadedVideo;
+  }
+
+  detailTest('successful detail is browsing only and selects default 1080p',
+      (tester) async {
+    await mount(tester);
+    expect(find.text('Fixture video'), findsOneWidget);
+    expect(history.count(), 0);
+    expect(history.getPage(browsing: true).single.target,
+        'rule34video:42/fixture');
+    final quality = tester.widget<DropdownButton<String>>(
+        find.byKey(const Key('r34-download-quality')));
+    expect(quality.value, '1080p');
+  });
+
+  detailTest('failed details retry without creating premature browsing history',
+      (tester) async {
+    network.loader = () async => const Res.error('offline');
+    await mount(tester, wait: false);
+    await waitFor(() => network.requests == 1);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await tester.pumpAndSettle();
+    expect(find.text('视频加载失败'), findsOneWidget);
+    expect(history.count(browsing: true), 0);
+    network.loader = null;
+    await tester.tap(find.byKey(const Key('r34-detail-retry')));
+    await waitFor(() => history.count(browsing: true) == 1);
+    await tester.pumpAndSettle();
+    expect(find.text('Fixture video'), findsOneWidget);
+  });
+
+  detailTest('disposed detail cancels its request and ignores late metadata',
+      (tester) async {
+    final gate = Completer<Res<R34Video>>();
+    network.loader = () => gate.future;
+    await mount(tester, wait: false);
+    await waitFor(() => network.requests == 1);
+    await tester.pumpWidget(const SizedBox());
+    expect(network.tokens.single.isCancelled, isTrue);
+    gate.complete(Res(fixtureVideo()));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(history.count(browsing: true), 0);
+  });
+
+  detailTest('refresh failure preserves the current detail and browsing record',
+      (tester) async {
+    await mount(tester);
+    network.loader = () async => const Res.error('offline');
+    await tester.tap(find.byTooltip('刷新'));
+    await waitFor(() => network.requests == 2);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await tester.pumpAndSettle();
+    expect(find.text('Fixture video'), findsOneWidget);
+    expect(find.text('视频加载失败'), findsOneWidget);
+    expect(history.count(), 0);
+    expect(history.count(browsing: true), 1);
+  });
+
+  detailTest(
+      'local detail works with the source disabled and never requests the site',
+      (tester) async {
+    final local = await seedDownload();
+    await mount(tester,
+        page: R34VideoPage(
+            id: local.video.id,
+            network: network,
+            downloaded: local,
+            allowNetwork: false,
+            store: store));
+    expect(find.text('Fixture video'), findsOneWidget);
+    expect(network.requests, 0);
+    expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('r34-detail-download')))
+            .onPressed,
+        isNull);
+    expect(history.count(), 0);
+  });
+
+  detailTest(
+      'favorite dialog uses the original local folder and persists metadata',
+      (tester) async {
+    network.loader = () async => Res(R34Video(
+        id: '42/fixture',
+        title: 'Fixture video',
+        poster: '',
+        sources: fixtureVideo().sources,
+        duration: '02:00',
+        artists: const [R34Link('Artist', '/artist/fixture/')],
+        tags: const [R34Link('Tag', '/tags/fixture/')]));
+    await mount(tester);
+    await tester.tap(find.byKey(const Key('r34-detail-favorite')));
+    await tester.pumpAndSettle();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await tester.pumpAndSettle();
+    expect(find.byType(FavoriteComicWidget), findsOneWidget);
+    await tester.tap(find.text('视频'));
+    await tester.pumpAndSettle();
+    final button = tester.widget<Button>(find.byType(Button).last);
+    button.onPressed();
+    await waitFor(() => favorites.getAllComics('视频').isNotEmpty);
+    await DataMaintenance.waitForIdle();
+    final rows = favorites.getAllComics('视频');
+    expect(rows.single.type.key, rule34videoKey.hashCode);
+    expect(rows.single.target, '42/fixture');
+    expect(rows.single.author, 'Artist');
+    expect(rows.single.tags, ['Artist', 'Tag']);
+    expect(rows.single.toDownloadId(), 'rule34video-42');
+    expect(history.count(), 0);
+  });
+
+  detailTest(
+      'download controls enqueue one original video task with selected quality',
+      (tester) async {
+    await mount(tester);
+    final quality = tester.widget<DropdownButton<String>>(
+        find.byKey(const Key('r34-download-quality')));
+    quality.onChanged!('720p');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('r34-detail-download')));
+    await tester.tap(find.byKey(const Key('r34-detail-download')));
+    await manager.persistQueueForTesting();
+    expect(manager.downloading, hasLength(1));
+    final task = manager.downloading.single as R34VideoDownloadingItem;
+    expect(task.id, 'rule34video-42');
+    expect(task.quality, '720p');
+    expect(jsonEncode(task.toMap()), isNot(contains('token=secret')));
+  });
+
+  detailTest('resume opens only one player and persists progress when popped',
+      (tester) async {
+    final saved = const R34WatchState(
+        id: '42/fixture',
+        position: Duration(seconds: 20),
+        duration: Duration(seconds: 120),
+        quality: '720p',
+        speed: 1.5);
+    await store.save(saved, store.claim(saved.id));
+    await mount(tester);
+    expect(find.text('继续播放 00:20'), findsOneWidget);
+    final play = tester
+        .widget<FilledButton>(find.byKey(const Key('r34-detail-play')))
+        .onPressed!;
+    play();
+    play();
+    await waitFor(() => players.isNotEmpty);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await waitFor(
+        () => players.single.value.isInitialized && !players.single.loading);
+    await tester.pumpAndSettle();
+    expect(platform.seeks.first.$2.inSeconds, 20);
+    expect(platform.speeds.last.$2, 1.5);
+    platform.positions[1] = const Duration(seconds: 25);
+    await Future<void>.delayed(const Duration(milliseconds: 550));
+    await waitFor(() => players.single.hasPlayed);
+    await tester.pump();
+    App.navigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
+    await waitFor(() => history.count() == 1);
+    await waitFor(() => platform.disposed.contains(1));
+    expect((await store.read('42/fixture'))!.position.inSeconds, 25);
+    for (var attempt = 0; attempt < 100; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+      await tester.pump();
+      if (tester
+              .widget<FilledButton>(find.byKey(const Key('r34-detail-play')))
+              .onPressed !=
+          null) break;
+    }
+    expect(
+        tester
+            .widget<FilledButton>(find.byKey(const Key('r34-detail-play')))
+            .onPressed,
+        isNotNull);
+    await tester.pumpAndSettle();
+    expect(find.text('继续播放 00:25'), findsOneWidget);
+    expect(find.byType(R34PlayerPage), findsNothing);
+  });
+
+  detailTest(
+      'download completed item opens native local playback instead of comic reader',
+      (tester) async {
+    final local = await seedDownload();
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        home: const Scaffold(body: SizedBox())));
+    App.mainNavigatorKey = App.navigatorKey;
+    final opening = local.read();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await waitFor(() => platform.played.isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(platform.sources.single.sourceType, DataSourceType.file);
+    expect(platform.sources.single.uri,
+        Uri.file(local.filePath(root.path)).toString());
+    expect(history.count(), 0);
+    App.navigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
+    await opening;
+  });
+
+  detailTest(
+      'history reopens downloaded video while its source remains disabled',
+      (tester) async {
+    final local = await seedDownload();
+    final visit = History.fromModel(model: local.video, ep: 0, page: 0);
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        home: const Scaffold(body: SizedBox())));
+    App.mainNavigatorKey = App.navigatorKey;
+    final opening = toComicPageWithHistory(App.globalContext!, visit);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await waitFor(() => history.count(browsing: true) == 1);
+    await tester.pumpAndSettle();
+    final page = tester.widget<R34VideoPage>(find.byType(R34VideoPage));
+    expect(page.allowNetwork, isFalse);
+    expect(page.downloaded!.id, local.id);
+    App.navigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
+    await opening;
+  });
+
+  detailTest('favorite opens the downloaded video while its source is disabled',
+      (tester) async {
+    final local = await seedDownload();
+    final favorite = FavoriteItem.custom(local.video.toBrief());
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        home: const Scaffold(body: SizedBox())));
+    App.mainNavigatorKey = App.navigatorKey;
+    expect(favorite.available, isFalse);
+    final opening = LocalFavoriteTile(favorite, '视频', () {}, true).readComic();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await waitFor(() => platform.played.isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(platform.sources.single.sourceType, DataSourceType.file);
+    expect(find.byType(R34PlayerPage), findsOneWidget);
+    App.navigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
+    await opening;
+  });
+
+  test(
+      'favorite downloads use the stable video ID without needing source registration',
+      () async {
+    final favorite = FavoriteItem.custom(fixtureVideo().toBrief());
+    expect(favorite.available, isFalse);
+    expect(favorite.type.name, 'Rule34Video');
+    favorite.addDownload();
+    await manager.persistQueueForTesting();
+    final task = manager.downloading.single as R34VideoDownloadingItem;
+    expect(task.id, favorite.toDownloadId());
+    expect(task.quality, '1080p');
+  });
+
+  for (final size in [
+    const Size(320, 740),
+    const Size(844, 390),
+    const Size(1280, 800)
+  ]) {
+    detailTest('detail controls fit large text at $size', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await mount(tester,
+          page: R34VideoPage(id: '42/fixture', network: network, store: store));
+      await tester.pumpWidget(MaterialApp(
+          builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(2)),
+              child: child!),
+          home:
+              R34VideoPage(id: '42/fixture', network: network, store: store)));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final play = tester.getRect(find.byKey(const Key('r34-detail-play')));
+      expect(play.left, greaterThanOrEqualTo(0));
+      expect(play.right, lessThanOrEqualTo(size.width));
+    });
+  }
+}

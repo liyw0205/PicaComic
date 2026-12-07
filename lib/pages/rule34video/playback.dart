@@ -21,6 +21,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
     required this.id,
     this.localFile,
     this.localQuality = '',
+    this.allowNetwork = true,
     String initialQuality = '',
     Duration initialPosition = Duration.zero,
     double initialSpeed = 1,
@@ -47,6 +48,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
   final String id;
   final String? localFile;
   final String localQuality;
+  final bool allowNetwork;
   final Duration timeout;
   final Rule34VideoNetwork _network;
   final vp.VideoPlayerPlatform _platform;
@@ -117,6 +119,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
             uri: Uri.file(file.absolute.path).toString());
       } else {
         isLocal = false;
+        if (!allowNetwork) throw StateError('Local video unavailable');
         final fresh =
             await _network.getVideo(id, cancelToken: requests).timeout(timeout);
         if (!_current(run)) return;

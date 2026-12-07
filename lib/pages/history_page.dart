@@ -6,6 +6,9 @@ import 'package:pica_comic/network/jm_network/jm_image.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/network/picacg_network/models.dart';
 import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/network/rule34video/models.dart';
+import 'package:pica_comic/pages/rule34video/video_page.dart';
 import 'package:pica_comic/tools/time.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/log.dart';
@@ -218,6 +221,10 @@ class _HistoryPageState extends State<HistoryPage> {
           subTitle_: comic.author,
           badgeName: history.type.name,
           headers: {
+            if (history.type.value == rule34videoKey.hashCode) ...{
+              'User-Agent': webUA,
+              'Referer': 'https://rule34video.com/',
+            },
             if (history.type == HistoryType.ehentai)
               "cookie": EhNetwork().cookiesStr,
             if (history.type == HistoryType.ehentai ||
@@ -332,6 +339,23 @@ Future<void> toComicPageWithHistory(
     BuildContext context, History history) async {
   if (history.type == HistoryType.localFolder) {
     await context.to<void>(() => LocalBookPage(history.target));
+    return;
+  }
+  if (history.type.value == rule34videoKey.hashCode) {
+    final id = r34HistoryVideoId(history.target);
+    if (id == null) return;
+    final local = await findR34DownloadedVideo(id);
+    if (!context.mounted) return;
+    final enabled = ComicSource.find(rule34videoKey) != null;
+    if (!enabled && local == null) {
+      showToast(message: 'Comic Source Not Found');
+      return;
+    }
+    await context.to<void>(() => R34VideoPage(
+        id: id,
+        downloaded: local,
+        allowNetwork: enabled,
+        cover: history.cover));
     return;
   }
   var source = history.type.comicSource;

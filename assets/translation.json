@@ -1,5 +1,8 @@
 {
   "zh_TW": {
+    "视频加载失败": "影片載入失敗",
+    "播放记录保存失败": "播放記錄儲存失敗",
+    "继续播放": "繼續播放",
     "视频播放失败": "影片播放失敗",
     "播放": "播放",
     "倍速": "倍速",
@@ -780,6 +783,9 @@
     "请勿反馈相关问题": "請勿回饋相關問題"
   },
   "en_US": {
+    "视频加载失败": "Video could not be loaded",
+    "播放记录保存失败": "Could not save playback progress",
+    "继续播放": "Resume",
     "视频播放失败": "Video playback failed",
     "播放": "Play",
     "倍速": "Playback speed",

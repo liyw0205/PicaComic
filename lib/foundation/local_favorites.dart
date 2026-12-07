@@ -23,6 +23,8 @@ import 'package:pica_comic/network/jm_network/jm_image.dart';
 import 'package:pica_comic/network/jm_network/jm_models.dart';
 import 'package:pica_comic/network/nhentai_network/models.dart';
 import 'package:pica_comic/network/picacg_network/models.dart';
+import 'package:pica_comic/network/rule34video/download.dart';
+import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/pages/favorites/main_favorites_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -121,6 +123,7 @@ final class FavoriteType {
           comicSourceOrNull?.key;
 
   String get name {
+    if (key == rule34videoKey.hashCode) return 'Rule34Video';
     if (comicType != ComicType.other) {
       return comicType.name;
     } else {
@@ -162,6 +165,9 @@ class FavoriteItem {
 
   String toDownloadId() {
     try {
+      if (type.key == rule34videoKey.hashCode && isR34VideoId(target)) {
+        return r34DownloadId(target.split('/').first);
+      }
       return switch (type.comicType) {
         ComicType.picacg => target,
         ComicType.ehentai => getGalleryId(target),

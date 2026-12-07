@@ -107,6 +107,7 @@ class R34VideoDownloadingItem extends DownloadingItem {
   final R34Video video;
   final String quality;
   String? _actualQuality;
+  R34Video? _freshVideo;
   int _currentBytes = 0;
   int _totalBytes = 0;
   int _speed = 0;
@@ -220,6 +221,7 @@ class R34VideoDownloadingItem extends DownloadingItem {
     if (fresh.data.number != video.number) {
       throw const FormatException('Video identity changed');
     }
+    _freshVideo = fresh.data;
     final source = pickR34Source(fresh.data.sources, quality);
     if (source == null) throw const FormatException('Missing video stream');
     final proxy = await loadProxy();
@@ -310,7 +312,7 @@ class R34VideoDownloadingItem extends DownloadingItem {
   @override
   Map<String, dynamic> toMap() => {
         ...toBaseMap(),
-        'video': video.toJson(),
+        'video': (_freshVideo ?? video).toJson(),
         'quality': quality,
         'actualQuality': _actualQuality,
         'currentBytes': _currentBytes,
@@ -349,7 +351,7 @@ class R34VideoDownloadingItem extends DownloadingItem {
   Future<DownloadedItem> toDownloadedItem() async {
     final file = File('$path/$r34VideoFileName');
     await _verifyMp4(file, _totalBytes);
-    return R34DownloadedVideo(
-        video, _actualQuality ?? quality, await getFolderSize(Directory(path)));
+    return R34DownloadedVideo(_freshVideo ?? video, _actualQuality ?? quality,
+        await getFolderSize(Directory(path)));
   }
 }

@@ -308,6 +308,31 @@ void main() {
     expect(manager.downloading, isEmpty);
   });
 
+  test('favorite placeholder downloads commit freshly loaded detail metadata',
+      () async {
+    final task = await prepareTask(R34Video(
+        id: '42/fixture',
+        title: 'Old favorite title',
+        poster: '',
+        sources: const []));
+    task.loader = (_) async => Res(R34Video(
+        id: '42/fixture',
+        title: 'Updated title',
+        poster: '',
+        duration: '02:00',
+        views: '123',
+        artists: const [R34Link('Artist', '/artist/fixture/')],
+        sources: [R34VideoSource('720p', url('renewed'))]));
+    enqueue(task);
+    await until(() => manager.downloading.isEmpty && !manager.isDownloading);
+    final completed =
+        await manager.getComicOrNull(task.id) as R34DownloadedVideo;
+    expect(completed.video.title, 'Updated title');
+    expect(completed.video.duration, '02:00');
+    expect(completed.video.artists.single.name, 'Artist');
+    expect(jsonEncode(completed.toJson()), isNot(contains('token=')));
+  });
+
   test('directory is persisted before the first external operation', () async {
     String? persistedDirectory;
     // Use real queue persistence, including the chosen directory.

@@ -1391,6 +1391,16 @@ extension AddDownloadExt on DownloadManager {
   }
 
   void addFavoriteDownload(FavoriteItem comic) {
+    if (comic.type.key == rule34videoKey.hashCode) {
+      addRule34VideoDownload(
+          R34Video(
+              id: comic.target,
+              title: comic.name,
+              poster: comic.coverPath,
+              sources: const []),
+          '1080p');
+      return;
+    }
     var id = switch (comic.type.comicType) {
       ComicType.picacg => comic.target,
       ComicType.ehentai => getGalleryId(comic.target),

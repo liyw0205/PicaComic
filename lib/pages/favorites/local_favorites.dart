@@ -12,6 +12,9 @@ import 'package:pica_comic/tools/translations.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/tools/tags_translation.dart';
 import 'package:pica_comic/pages/download_page.dart';
+import 'package:pica_comic/network/rule34video/models.dart';
+import 'package:pica_comic/network/rule34video/rule34video_network.dart';
+import 'package:pica_comic/pages/rule34video/video_page.dart';
 import 'main_favorites_page.dart';
 import 'reading_mark_editor.dart';
 import 'network_to_local.dart';
@@ -42,7 +45,17 @@ extension LocalFavoritesExt on FavoriteItem {
   }
 
   Future<bool> updateInfo(String folder) async {
-    if (type.comicType == ComicType.picacg) {
+    if (type.key == rule34videoKey.hashCode) {
+      if (!available) return false;
+      final res = await Rule34VideoNetwork().getVideo(target);
+      if (res.error) return false;
+      name = res.data.title;
+      author = res.data.subTitle ?? '';
+      tags = [...res.data.artists, ...res.data.categories, ...res.data.tags]
+          .map((link) => link.name)
+          .toList();
+      coverPath = res.data.cover;
+    } else if (type.comicType == ComicType.picacg) {
       var res = await PicacgNetwork().getComicInfo(target);
       if (res.error) return false;
       name = res.data.title;
@@ -737,6 +750,18 @@ class LocalFavoriteTile extends ComicTile {
     bool cancel = false;
     LoadingDialogController? controller;
     try {
+      if (comic.type.key == rule34videoKey.hashCode) {
+        final local = await findR34DownloadedVideo(comic.target);
+        if (local != null) {
+          await local.read();
+        } else if (comic.available) {
+          await App.globalContext!
+              .to<void>(() => R34VideoPage(id: comic.target));
+        } else {
+          showToast(message: '无效的漫画'.tl);
+        }
+        return;
+      }
       if (DownloadManager().isExists(comic.toDownloadId())) {
         var download =
             await DownloadManager().getComicOrNull(comic.toDownloadId());

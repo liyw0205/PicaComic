@@ -7,6 +7,13 @@ const rule34videoKey = 'rule34video';
 bool isR34VideoId(String id) =>
     RegExp(r'^[1-9][0-9]*/[A-Za-z0-9_-]+$').hasMatch(id);
 
+String? r34HistoryVideoId(String target) {
+  final prefix = '$rule34videoKey:';
+  if (!target.startsWith(prefix)) return null;
+  final id = target.substring(prefix.length);
+  return isR34VideoId(id) ? id : null;
+}
+
 class R34VideoBrief extends CustomComic {
   const R34VideoBrief({
     required String title,
@@ -100,7 +107,7 @@ class R34Video with HistoryMixin {
   String get cover => poster;
 
   @override
-  String get target => id;
+  String get target => '$rule34videoKey:$id';
 
   @override
   HistoryType get historyType => HistoryType(rule34videoKey.hashCode);
