@@ -34,11 +34,13 @@ class MainActivity: FlutterFragmentActivity() {
     private val historyWidget by lazy { HistoryWidgetBridge(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        DownloadForegroundBridge.capture(intent)
         historyWidget.capture(intent)
         super.onCreate(savedInstanceState)
     }
 
     override fun onNewIntent(intent: Intent) {
+        DownloadForegroundBridge.capture(intent)
         historyWidget.capture(intent)
         super.onNewIntent(intent)
         setIntent(intent)
@@ -47,6 +49,9 @@ class MainActivity: FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         GeneratedPluginRegistrant.registerWith(flutterEngine)
+        if (!flutterEngine.plugins.has(DownloadForegroundBridge::class.java)) {
+            flutterEngine.plugins.add(DownloadForegroundBridge())
+        }
         updates.register(flutterEngine.dartExecutor.binaryMessenger)
         localDocuments.register(flutterEngine.dartExecutor.binaryMessenger)
         historyWidget.register(flutterEngine.dartExecutor.binaryMessenger)

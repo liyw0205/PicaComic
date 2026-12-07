@@ -36,8 +36,11 @@ compile "$@" -Werror -classpath "$classpath" -jvm-target 17 -d "$build/classes" 
     android/app/src/main/kotlin/com/github/pacalini/pica_comic/HistoryWidgetSnapshot.kt \
     android/app/src/main/kotlin/com/github/pacalini/pica_comic/HistoryWidgetLaunch.kt \
     android/app/src/main/kotlin/com/github/pacalini/pica_comic/HistoryWidget.kt \
-    android/app/src/main/kotlin/com/github/pacalini/pica_comic/HistoryWidgetBridge.kt
-printf 'History widget Kotlin modules compiled: %s\nResources linked: %s\n' "$ANDROID_JAR" "$resource_jar"
+    android/app/src/main/kotlin/com/github/pacalini/pica_comic/HistoryWidgetBridge.kt \
+    android/app/src/main/kotlin/com/github/pacalini/pica_comic/DownloadForegroundProtocol.kt \
+    android/app/src/main/kotlin/com/github/pacalini/pica_comic/DownloadForegroundService.kt \
+    android/app/src/main/kotlin/com/github/pacalini/pica_comic/DownloadForegroundBridge.kt
+printf 'History widget and download foreground Kotlin modules compiled: %s\nResources linked: %s\n' "$ANDROID_JAR" "$resource_jar"
 
 if [ -n "${ANDROID_APP_CLASSPATH:-}" ]; then
     compile "$@" -classpath "$classpath:$ANDROID_APP_CLASSPATH" -jvm-target 17 -d "$build/activity" \
