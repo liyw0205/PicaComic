@@ -11,10 +11,12 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/history_widget_updater.dart';
 import 'package:pica_comic/foundation/history_widget_launch_controller.dart';
+import 'package:pica_comic/foundation/download_foreground_launch_controller.dart';
 import 'package:pica_comic/foundation/startup.dart';
 import 'package:pica_comic/main.dart';
 import 'package:pica_comic/pages/startup_recovery.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'package:pica_comic/tools/notification.dart';
 
 class _Updater extends Fake implements HistoryWidgetUpdater {
   final calls = <String>[];
@@ -38,11 +40,38 @@ class _LaunchController extends Fake implements HistoryWidgetLaunchController {
   Future<void> close() async => closes++;
 }
 
+class _DownloadLaunchController extends Fake
+    implements DownloadForegroundLaunchController {
+  int starts = 0, changes = 0, closes = 0;
+  @override
+  void start() => starts++;
+  @override
+  void readinessChanged() => changes++;
+  @override
+  void request() {}
+  @override
+  Future<void> close() async => closes++;
+}
+
+class _Notifications extends Notifications {
+  _Notifications() : super(enabled: false);
+  int initializes = 0, closes = 0;
+  @override
+  Future<void> initializeDownloadProgress(int owner) async => initializes++;
+  @override
+  Future<bool> closeDownloadProgress({int? owner}) async {
+    closes++;
+    return true;
+  }
+}
+
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
   late Directory root;
   late List<String> previousSettings;
   late bool previousFirstUse;
+  late Notifications previousNotifications;
+  late _Notifications downloadNotifications;
   final png = image.encodePng(image.Image(width: 1, height: 1));
 
   setUpAll(() async {
@@ -75,6 +104,9 @@ void main() {
     await root.delete(recursive: true);
   });
   setUp(() {
+    previousNotifications = notifications;
+    downloadNotifications = _Notifications();
+    notifications = downloadNotifications;
     previousSettings = List.of(appdata.settings);
     previousFirstUse = notFirstUse;
     notFirstUse = false;
@@ -85,6 +117,7 @@ void main() {
     appdata.settings[50] = 'en';
   });
   tearDown(() {
+    notifications = previousNotifications;
     appdata.settings = previousSettings;
     notFirstUse = previousFirstUse;
   });
@@ -96,12 +129,16 @@ void main() {
       await tester.runAsync(() async {
         final updater = _Updater();
         final launches = _LaunchController();
+        final downloads = _DownloadLaunchController();
         await tester.pumpWidget(MyApp(
             historyWidgetUpdater: updater,
-            historyWidgetLaunchController: launches));
+            historyWidgetLaunchController: launches,
+            downloadForegroundLaunchController: downloads));
         await tester.pump(const Duration(milliseconds: 50));
         expect(updater.calls, ['start']);
         expect(launches.starts, 1);
+        expect(downloads.starts, 1);
+        expect(downloadNotifications.initializes, 1);
         binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         await tester.pump();
         expect(updater.calls, ['start']);
@@ -109,10 +146,14 @@ void main() {
         await tester.pump(const Duration(milliseconds: 250));
         expect(updater.calls, ['start', 'resume']);
         expect(launches.changes, greaterThanOrEqualTo(2));
+        expect(downloads.changes, greaterThanOrEqualTo(2));
+        expect(downloadNotifications.closes, 0);
         await tester.pumpWidget(const SizedBox());
         await tester.pump();
         expect(updater.calls, ['start', 'resume', 'close']);
         expect(launches.closes, 1);
+        expect(downloads.closes, 1);
+        expect(downloadNotifications.closes, 1);
         final changes = launches.changes;
         binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -134,6 +175,7 @@ void main() {
       await tester.runAsync(() async {
         final updater = _Updater();
         final launches = _LaunchController();
+        final downloads = _DownloadLaunchController();
         final ready = Completer<StartupResult>();
         await tester.pumpWidget(StartupGate(
           initialResult: StartupResult(
@@ -142,10 +184,13 @@ void main() {
           retry: () => ready.future,
           applicationBuilder: () => MyApp(
               historyWidgetUpdater: updater,
-              historyWidgetLaunchController: launches),
+              historyWidgetLaunchController: launches,
+              downloadForegroundLaunchController: downloads),
         ));
         expect(updater.calls, isEmpty);
         expect(launches.starts, 0);
+        expect(downloads.starts, 0);
+        expect(downloadNotifications.initializes, 0);
         await tester.tap(find.byKey(const ValueKey('startup-retry')));
         await tester.pump();
         expect(updater.calls, isEmpty);
@@ -154,10 +199,14 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         expect(updater.calls, ['start']);
         expect(launches.starts, 1);
+        expect(downloads.starts, 1);
+        expect(downloadNotifications.initializes, 1);
         await tester.pumpWidget(const SizedBox());
         await tester.pump();
         expect(updater.calls, ['start', 'close']);
         expect(launches.closes, 1);
+        expect(downloads.closes, 1);
+        expect(downloadNotifications.closes, 1);
         await DataMaintenance.waitForIdle();
         expect(tester.takeException(), isNull);
       });

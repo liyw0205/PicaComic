@@ -85,3 +85,48 @@ class DownloadForegroundPlatform implements DownloadForegroundPort {
     _channel.setMethodCallHandler(null);
   }
 }
+
+class DownloadForegroundLaunchPlatform {
+  DownloadForegroundLaunchPlatform({
+    MethodChannel channel =
+        const MethodChannel('pica_comic/download_foreground_launch'),
+    bool? supported,
+    this.timeout = const Duration(seconds: 5),
+  })  : _channel = channel,
+        supported = supported ?? Platform.isAndroid {
+    if (timeout <= Duration.zero) throw ArgumentError.value(timeout, 'timeout');
+  }
+
+  final MethodChannel _channel;
+  final bool supported;
+  final Duration timeout;
+  bool _listening = false;
+
+  Future<bool> take() async {
+    if (!supported) return false;
+    final value = await _channel.invokeMethod<dynamic>('take').timeout(timeout);
+    if (value is! bool) {
+      throw const FormatException('Invalid download notification click');
+    }
+    return value;
+  }
+
+  void listen(void Function() onAvailable) {
+    if (!supported) return;
+    _listening = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method != 'available') throw MissingPluginException();
+      if (call.arguments != null) {
+        throw const FormatException('Invalid download notification signal');
+      }
+      onAvailable();
+      return null;
+    });
+  }
+
+  void stopListening() {
+    if (!_listening) return;
+    _listening = false;
+    _channel.setMethodCallHandler(null);
+  }
+}

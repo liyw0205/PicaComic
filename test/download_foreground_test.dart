@@ -306,20 +306,39 @@ void main() {
       expect(port.calls.last.progress, _progress(9));
     });
 
-    test('open failure falls back once per run and explicit resume can retry',
+    test('open failure remains isolated per run and explicit resume can retry',
         () async {
       port.onOpen = () async => throw StateError('unavailable');
       await coordinator.request(_progress());
       await coordinator.request(_progress(1));
       expect(port.opens, 1);
-      expect(fallback, [_progress(), _progress(1)]);
+      expect(fallback, isEmpty);
       await coordinator.request(null);
       port.onOpen = null;
       await coordinator.request(_progress(2));
       expect(port.opens, 2);
       expect(methods(), ['start']);
       expect(port.calls.single.stamp.run, 2);
-      expect(fallback.last, isNull);
+      expect(fallback, isEmpty);
+    });
+
+    test(
+        'unconfirmed session replacement cannot overwrite a previous native owner',
+        () async {
+      port.onOpen = () async => null;
+      await coordinator.request(_progress());
+      expect(fallback, isEmpty);
+      expect(await coordinator.close(), isFalse);
+    });
+
+    test(
+        'lost session replacement acknowledgement cannot clear a previous notification',
+        () async {
+      port.onOpen = () async => throw TimeoutException('open reply lost');
+      await coordinator.request(_progress());
+      await coordinator.request(null);
+      expect(fallback, isEmpty);
+      expect(coordinator.nativeMayOwnNotification, isTrue);
     });
 
     test('native denial confirms stop before any fallback owns the shared ID',
@@ -375,13 +394,13 @@ void main() {
 
     test('fallback cleanup completes before a later native promotion',
         () async {
-      port.onOpen = () async => null;
+      port.supported = false;
       await coordinator.request(_progress());
       final gate = Completer<void>();
       onClear = () => gate.future;
       final stopped = coordinator.request(null);
       await flush();
-      port.onOpen = null;
+      port.supported = true;
       coordinator.request(_progress(2));
       expect(port.calls, isEmpty);
       gate.complete();
@@ -392,11 +411,11 @@ void main() {
     });
 
     test('failed fallback cancellation prevents native promotion', () async {
-      port.onOpen = () async => null;
+      port.supported = false;
       await coordinator.request(_progress());
       onClear = () async => throw StateError('plugin cleanup failed');
       await coordinator.request(null);
-      port.onOpen = null;
+      port.supported = true;
       await coordinator.request(_progress(1));
       expect(port.calls, isEmpty);
       expect(await coordinator.close(), isFalse);
@@ -509,7 +528,10 @@ void main() {
 
     test('throwing diagnostics cannot interrupt fallback and cleanup',
         () async {
-      port.onOpen = () async => throw StateError('native open failed');
+      port.onControl = (call) async {
+        if (call.method == 'start') throw StateError('native start failed');
+        return true;
+      };
       onError = (_, __) => throw StateError('diagnostic callback failed');
       await coordinator.request(_progress());
       expect(failures, hasLength(1));

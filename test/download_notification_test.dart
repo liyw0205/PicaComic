@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:pica_comic/foundation/download_foreground.dart';
 import 'package:pica_comic/tools/notification.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -20,12 +21,13 @@ class _Port implements DownloadForegroundPort {
   bool supported = true;
   final calls = <DownloadForegroundStamp>[];
   Future<bool> Function(String)? control;
+  Future<String?> Function()? opening;
   void Function(DownloadForegroundEvent)? listener;
 
   @override
   Future<String?> open() async {
     order.add('native.open');
-    return _session;
+    return opening == null ? _session : await opening!();
   }
 
   Future<bool> _call(String method, DownloadForegroundStamp stamp) async {
@@ -90,6 +92,134 @@ void main() {
   });
 
   test(
+      'idle bootstrap confirms session replacement before clearing stale progress',
+      () async {
+    final owner = notifications.acquireDownloadProgress();
+    await notifications.initializeDownloadProgress(owner);
+    expect(order,
+        ['native.open', 'native.stop', 'plugin.initialize', 'plugin.cancel']);
+    expect(pluginCalls.last.arguments['id'], 72382);
+    expect(order.contains('native.start'), isFalse);
+    await notifications.initializeDownloadProgress(owner);
+    expect(order.where((call) => call == 'native.open').length, 1);
+  });
+
+  test(
+      'unconfirmed bootstrap cannot cancel or overwrite the previous notification',
+      () async {
+    port.opening = () async => null;
+    final owner = notifications.acquireDownloadProgress();
+    await notifications.initializeDownloadProgress(owner);
+    await notifications.updateDownloadProgress(_progress());
+    expect(pluginCalls, isEmpty);
+    expect(await notifications.closeDownloadProgress(owner: owner), isFalse);
+  });
+
+  test(
+      'new progress during bootstrap cancels stale local ID before its only promotion',
+      () async {
+    final gate = Completer<String?>();
+    port.opening = () => gate.future;
+    final owner = notifications.acquireDownloadProgress();
+    final startup = notifications.initializeDownloadProgress(owner);
+    final progress = notifications.updateDownloadProgress(_progress());
+    gate.complete(_session);
+    await startup;
+    await progress;
+    expect(order,
+        ['native.open', 'plugin.initialize', 'plugin.cancel', 'native.start']);
+  });
+
+  test('obsolete app owner cannot close a replacement app notification',
+      () async {
+    final oldOwner = notifications.acquireDownloadProgress();
+    await notifications.initializeDownloadProgress(oldOwner);
+    await notifications.closeDownloadProgress(owner: oldOwner);
+    final newOwner = notifications.acquireDownloadProgress();
+    await notifications.initializeDownloadProgress(newOwner);
+    await notifications.updateDownloadProgress(_progress());
+    final count = order.length;
+    expect(await notifications.closeDownloadProgress(owner: oldOwner), isTrue);
+    expect(order.length, count);
+  });
+
+  test(
+      'rebind waits for old promotion and close before opening another session',
+      () async {
+    final oldOwner = notifications.acquireDownloadProgress();
+    final gate = Completer<bool>();
+    port.control =
+        (method) => method == 'start' ? gate.future : Future.value(true);
+    final progress = notifications.updateDownloadProgress(_progress());
+    await Future<void>.delayed(Duration.zero);
+    final closing = notifications.closeDownloadProgress(owner: oldOwner);
+    final newOwner = notifications.acquireDownloadProgress();
+    final startup = notifications.initializeDownloadProgress(newOwner);
+    await Future<void>.delayed(Duration.zero);
+    expect(order.where((call) => call == 'native.open').length, 1);
+    gate.complete(true);
+    await progress;
+    await closing;
+    await startup;
+    expect(order.where((call) => call == 'native.open').length, 2);
+    expect(order.indexOf('native.stop'),
+        lessThan(order.lastIndexOf('native.open')));
+  });
+
+  test(
+      'cold local notification launch is read once and remains queued before navigation binds',
+      () async {
+    pluginReply =
+        (call) async => call.method == 'getNotificationAppLaunchDetails'
+            ? {
+                'notificationLaunchedApp': true,
+                'notificationResponse': {
+                  'notificationId': 72382,
+                  'notificationResponseType': 0,
+                  'payload': 'item x'
+                }
+              }
+            : true;
+    await notifications.captureDownloadLaunch();
+    var signals = 0;
+    notifications.listenForDownloadLaunches(() => signals++);
+    expect(signals, 1);
+    expect(notifications.takeDownloadLaunch(), isTrue);
+    expect(notifications.takeDownloadLaunch(), isFalse);
+    await notifications.captureDownloadLaunch();
+    expect(
+        pluginCalls
+            .where((call) => call.method == 'getNotificationAppLaunchDetails')
+            .length,
+        1);
+  });
+
+  test(
+      'hot callbacks accept only known download notifications and consume once',
+      () {
+    var signals = 0;
+    void current() => signals++;
+    void obsolete() => fail('Obsolete launch listener');
+    notifications.listenForDownloadLaunches(obsolete);
+    notifications.listenForDownloadLaunches(current);
+    notifications.stopListeningForDownloadLaunches(obsolete);
+    for (final id in [51515568, 123, null]) {
+      notifications.onDidReceiveNotificationResponse(NotificationResponse(
+          id: id,
+          payload: 'item x',
+          notificationResponseType:
+              NotificationResponseType.selectedNotification));
+    }
+    notifications.onDidReceiveLocalNotification(72382, '', '', 'untrusted');
+    expect(signals, 0);
+    notifications.onDidReceiveLocalNotification(1145140, '', '', 'item x');
+    expect(signals, 1);
+    expect(notifications.takeDownloadLaunch(), isTrue);
+    expect(notifications.takeDownloadLaunch(), isFalse);
+    notifications.stopListeningForDownloadLaunches(current);
+  });
+
+  test(
       'concurrent initialization waits for one plugin call and retains success',
       () async {
     final gate = Completer<bool>();
@@ -115,7 +245,7 @@ void main() {
   });
 
   test(
-      'successful foreground start and update never show or cancel the shared local ID',
+      'startup clears stale local ID before promotion and never cancels it while active',
       () async {
     await notifications.init();
     await notifications.updateDownloadProgress(_progress());
@@ -124,11 +254,13 @@ void main() {
     expect(order, [
       'plugin.initialize',
       'native.open',
+      'plugin.cancel',
       'native.start',
       'native.update',
       'native.stop'
     ]);
-    expect(pluginCalls.where((call) => call.method != 'initialize'), isEmpty);
+    expect(pluginCalls.map((call) => call.method), ['initialize', 'cancel']);
+    expect(pluginCalls.last.arguments['id'], 72382);
   });
 
   test(
@@ -163,9 +295,10 @@ void main() {
     await notifications.updateDownloadProgress(_progress());
     expect(order, [
       'native.open',
+      'plugin.initialize',
+      'plugin.cancel',
       'native.start',
       'native.stop',
-      'plugin.initialize',
       'plugin.show'
     ]);
     await notifications.updateDownloadProgress(_progress(1));
@@ -178,22 +311,32 @@ void main() {
       () async {
     port.control = (_) async => false;
     await notifications.updateDownloadProgress(_progress());
-    expect(order, ['native.open', 'native.start', 'native.stop']);
-    expect(pluginCalls, isEmpty);
+    expect(order, [
+      'native.open',
+      'plugin.initialize',
+      'plugin.cancel',
+      'native.start',
+      'native.stop'
+    ]);
+    expect(pluginCalls.where((call) => call.method == 'show'), isEmpty);
     expect(await notifications.closeDownloadProgress(), isFalse);
   });
 
-  test('notification permission rejection does not gate foreground commands',
+  test(
+      'native start does not request or depend on local notification permission',
       () async {
-    pluginReply = (_) async => false;
+    pluginReply =
+        (call) async => call.method != 'requestNotificationsPermission';
     await notifications.init();
     await notifications.updateDownloadProgress(_progress());
-    expect(order, ['plugin.initialize', 'native.open', 'native.start']);
+    expect(order,
+        ['plugin.initialize', 'native.open', 'plugin.cancel', 'native.start']);
   });
 
   test('ordinary cleanup never invokes cancelAll or cancels ID 72382',
       () async {
     await notifications.updateDownloadProgress(_progress());
+    pluginCalls.clear();
     await notifications.cancelOrdinaryNotifications();
     final cancelled = pluginCalls.where((call) => call.method == 'cancel');
     expect(cancelled.map((call) => call.arguments['id']), [1145140, 51515568]);
@@ -260,7 +403,13 @@ void main() {
     gate.complete(true);
     await update;
     expect(await closing, isTrue);
-    expect(order, ['native.open', 'native.start', 'native.stop']);
+    expect(order, [
+      'native.open',
+      'plugin.initialize',
+      'plugin.cancel',
+      'native.start',
+      'native.stop'
+    ]);
     expect(port.listener, isNull);
   });
 }

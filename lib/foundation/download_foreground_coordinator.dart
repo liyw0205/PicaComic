@@ -10,11 +10,13 @@ class DownloadForegroundCoordinator {
     required Future<void> Function() clearFallback,
     FutureOr<void> Function(int run)? onTimeout,
     void Function(Object, StackTrace)? onError,
+    bool clearStaleNotification = false,
   })  : _port = port,
         _showFallback = showFallback,
         _clearFallback = clearFallback,
         _onTimeout = onTimeout,
-        _onError = onError ?? _logError {
+        _onError = onError ?? _logError,
+        _staleNotification = clearStaleNotification {
     _port.listenForEvents(_handleEvent);
   }
 
@@ -36,6 +38,7 @@ class DownloadForegroundCoordinator {
   bool _nativeMayOwn = false;
   bool _fallbackVisible = false;
   bool _closed = false;
+  bool _staleNotification;
 
   bool get nativeMayOwnNotification => _nativeMayOwn;
   Future<void> get idle => _draining ?? Future<void>.value();
@@ -58,6 +61,29 @@ class DownloadForegroundCoordinator {
     if (progress != null && _requested == null) _run++;
     _requested = progress;
     return _queue(progress);
+  }
+
+  Future<void> initialize() {
+    if (_closed || !_staleNotification || _requested != null) return idle;
+    return _queue(null);
+  }
+
+  Future<void> _open(_DesiredForeground desired) async {
+    // open replaces a previous engine's session. A missing reply does not
+    // prove that its notification was removed.
+    _nativeMayOwn = true;
+    try {
+      _session = await _port.open();
+      if (_session == null) {
+        _failedRun = desired.run;
+      } else {
+        _nativeMayOwn = false;
+        _nativeRun = null;
+      }
+    } catch (error, stack) {
+      _failedRun = desired.run;
+      _report(error, stack);
+    }
   }
 
   Future<void> _queue(DownloadForegroundProgress? progress) {
@@ -89,9 +115,17 @@ class DownloadForegroundCoordinator {
 
   Future<void> _apply(_DesiredForeground desired) async {
     final progress = desired.progress;
+    if (_staleNotification && _session == null && _port.supported) {
+      if (_failedRun == desired.run) return;
+      await _open(desired);
+      if (!_current(desired) || _session == null) return;
+    }
     if (progress == null) {
       await _stopNative(force: true);
-      if (_current(desired) && !_nativeMayOwn) await _cancelFallback();
+      if (_current(desired) && !_nativeMayOwn) {
+        if (_staleNotification) _fallbackVisible = true;
+        if (await _cancelFallback()) _staleNotification = false;
+      }
       return;
     }
     if (!_port.supported || _failedRun == desired.run) {
@@ -99,13 +133,7 @@ class DownloadForegroundCoordinator {
       return;
     }
     if (_session == null) {
-      try {
-        _session = await _port.open();
-        if (_session == null) _failedRun = desired.run;
-      } catch (error, stack) {
-        _failedRun = desired.run;
-        _report(error, stack);
-      }
+      await _open(desired);
       if (!_current(desired)) return;
       if (_session == null) {
         await _fallback(desired);
@@ -118,7 +146,9 @@ class DownloadForegroundCoordinator {
     }
     // Cancel a fallback before promotion. Cancelling the shared ID after
     // startForeground would remove the system-required foreground notification.
+    if (_staleNotification) _fallbackVisible = true;
     if (!await _cancelFallback() || !_current(desired)) return;
+    _staleNotification = false;
     final update = _nativeMayOwn && _nativeRun == desired.run;
     _nativeMayOwn = true;
     _nativeRun = desired.run;
@@ -139,7 +169,8 @@ class DownloadForegroundCoordinator {
   }
 
   Future<bool> _stopNative({bool force = false}) async {
-    if (_session == null || (!_nativeMayOwn && !force)) return true;
+    if (_session == null) return !_nativeMayOwn;
+    if (!_nativeMayOwn && !force) return true;
     try {
       if (await _port.stop(_stamp(_nativeRun ?? _run))) {
         _nativeMayOwn = false;

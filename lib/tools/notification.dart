@@ -6,7 +6,6 @@ import 'package:pica_comic/foundation/download_foreground_coordinator.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/tools/download_foreground_platform.dart';
 import 'package:pica_comic/tools/translations.dart';
-import 'package:pica_comic/pages/downloading_page.dart';
 import '../foundation/app.dart';
 import '../network/network_logging.dart';
 
@@ -24,6 +23,81 @@ class Notifications {
   bool _initialized = false;
   DownloadForegroundCoordinator? _downloadForeground;
   FutureOr<void> Function()? _downloadTimeout;
+  int _downloadOwner = 0;
+  bool _downloadClosed = false;
+  Future<bool>? _downloadClosing;
+  bool _pendingLaunch = false;
+  void Function()? _launchListener;
+  Future<void>? _launchDetails;
+  bool _launchCaptured = false;
+
+  int acquireDownloadProgress() => ++_downloadOwner;
+
+  Future<void> initializeDownloadProgress(int owner) async {
+    if (!_enabled || owner != _downloadOwner) return;
+    final closing = _downloadClosing;
+    if (closing != null) {
+      await closing;
+      if (owner != _downloadOwner) return;
+      _downloadForeground = null;
+      _downloadClosing = null;
+    }
+    _downloadClosed = false;
+    await _foreground.initialize();
+  }
+
+  void listenForDownloadLaunches(void Function() listener) {
+    _launchListener = listener;
+    if (_pendingLaunch) listener();
+  }
+
+  void stopListeningForDownloadLaunches(void Function() listener) {
+    if (identical(_launchListener, listener)) _launchListener = null;
+  }
+
+  bool takeDownloadLaunch() {
+    final pending = _pendingLaunch;
+    _pendingLaunch = false;
+    return pending;
+  }
+
+  Future<void> captureDownloadLaunch() {
+    if (_launchCaptured) return Future.value();
+    final running = _launchDetails;
+    if (running != null) return running;
+    late final Future<void> operation;
+    operation = _captureDownloadLaunch().whenComplete(() {
+      if (identical(_launchDetails, operation)) _launchDetails = null;
+    });
+    return _launchDetails = operation;
+  }
+
+  Future<void> _captureDownloadLaunch() async {
+    if (!_enabled) return;
+    await init();
+    if (!_initialized) return;
+    try {
+      final details = await flutterLocalNotificationsPlugin!
+          .getNotificationAppLaunchDetails();
+      _launchCaptured = true;
+      final response = details?.notificationResponse;
+      if (details?.didNotificationLaunchApp == true && response != null) {
+        _offerLaunch(response.id, response.payload);
+      }
+    } catch (error, stack) {
+      _logFailure('Read notification launch', error, stack);
+    }
+  }
+
+  void _offerLaunch(int? id, String? payload) {
+    if (!_enabled ||
+        (id != progressId && id != 1145140) ||
+        (payload != null && payload != 'item x')) {
+      return;
+    }
+    _pendingLaunch = true;
+    _launchListener?.call();
+  }
 
   Future<bool?> requestPermission() async {
     try {
@@ -85,40 +159,42 @@ class Notifications {
   // synchronous; all work here is synchronous as well.
   void onDidReceiveNotificationResponse(
       NotificationResponse notificationResponse) {
-    if (!(App.isAndroid || App.isIOS)) return;
-    final String? payload = notificationResponse.payload;
-    if (payload != "item y") {
-      App.globalTo(() => const DownloadingPage());
-    }
+    _offerLaunch(notificationResponse.id, notificationResponse.payload);
   }
 
   void onDidReceiveLocalNotification(
       int id, String? title, String? body, String? payload) {
-    if (payload != "item y") {
-      App.globalTo(() => const DownloadingPage());
-    }
+    _offerLaunch(id, payload);
   }
 
   Future<void> updateDownloadProgress(DownloadForegroundProgress? progress,
       {FutureOr<void> Function()? onTimeout}) {
-    if (!_enabled || (progress == null && _downloadForeground == null)) {
+    if (!_enabled ||
+        _downloadClosed ||
+        (progress == null && _downloadForeground == null)) {
       return Future<void>.value();
     }
     _downloadTimeout = progress == null ? null : onTimeout;
-    final foreground = _downloadForeground ??= DownloadForegroundCoordinator(
-      port: _foregroundPort ?? DownloadForegroundPlatform(),
-      showFallback: _showDownloadFallback,
-      clearFallback: _clearDownloadFallback,
-      onTimeout: (_) => _downloadTimeout?.call(),
-      onError: (error, stack) =>
-          _logFailure('Download foreground', error, stack),
-    );
-    return foreground.request(progress);
+    return _foreground.request(progress);
   }
 
-  Future<bool> closeDownloadProgress() async {
+  DownloadForegroundCoordinator get _foreground =>
+      _downloadForeground ??= DownloadForegroundCoordinator(
+        port: _foregroundPort ?? DownloadForegroundPlatform(),
+        showFallback: _showDownloadFallback,
+        clearFallback: _clearDownloadFallback,
+        onTimeout: (_) => _downloadTimeout?.call(),
+        onError: (error, stack) =>
+            _logFailure('Download foreground', error, stack),
+        clearStaleNotification: true,
+      );
+
+  Future<bool> closeDownloadProgress({int? owner}) {
+    if (owner != null && owner != _downloadOwner) return Future.value(true);
+    _downloadClosed = true;
     _downloadTimeout = null;
-    return await _downloadForeground?.close() ?? true;
+    return _downloadClosing ??=
+        _downloadForeground?.close() ?? Future.value(true);
   }
 
   Future<void> _showDownloadFallback(

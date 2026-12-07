@@ -14,6 +14,7 @@ import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/history_widget.dart';
 import 'package:pica_comic/foundation/history_widget_launch.dart';
 import 'package:pica_comic/foundation/history_widget_launch_controller.dart';
+import 'package:pica_comic/foundation/download_foreground_launch_controller.dart';
 import 'package:pica_comic/foundation/local_library/file_access.dart';
 import 'package:pica_comic/foundation/local_library/images.dart';
 import 'package:pica_comic/foundation/local_library/index.dart';
@@ -25,6 +26,9 @@ import 'package:pica_comic/pages/reader/history_widget_navigation.dart';
 import 'package:pica_comic/pages/reader/history_widget_reader.dart';
 import 'package:pica_comic/pages/auth_page.dart';
 import 'package:pica_comic/pages/main_page.dart';
+import 'package:pica_comic/pages/download_foreground_navigation.dart';
+import 'package:pica_comic/pages/downloading_page.dart';
+import 'package:pica_comic/tools/download_foreground_platform.dart';
 import 'package:pica_comic/tools/history_widget_platform.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -75,6 +79,27 @@ class _Auth extends LocalAuthPlatform {
       AuthenticationOptions options = const AuthenticationOptions()}) async {
     calls++;
     return result;
+  }
+}
+
+class _DownloadsPlatform extends DownloadForegroundLaunchPlatform {
+  _DownloadsPlatform() : super(supported: true);
+  bool pending = false;
+  void Function()? available;
+  @override
+  Future<bool> take() async {
+    final value = pending;
+    pending = false;
+    return value;
+  }
+
+  @override
+  void listen(void Function() callback) => available = callback;
+  @override
+  void stopListening() => available = null;
+  void click() {
+    pending = true;
+    available?.call();
   }
 }
 
@@ -198,6 +223,162 @@ void main() {
     }
     expect(done(), isTrue, reason: 'widget navigation did not finish');
   }
+
+  _DownloadsPlatform bindDownloads() {
+    final platform = _DownloadsPlatform();
+    final downloads = DownloadForegroundNavigation(navigation);
+    final launches = DownloadForegroundLaunchController(
+        platform: platform,
+        isReady: () => downloads.isReady,
+        open: downloads.open);
+    navigation.onReadinessChanged = () {
+      controller.readinessChanged();
+      launches.readinessChanged();
+    };
+    launches.start();
+    addTearDown(launches.close);
+    return platform;
+  }
+
+  testWidgets(
+      'download notification opens the existing popup without disposing the reader and reuses it',
+      (tester) async {
+    await tester.runAsync(() async {
+      await mount(tester);
+      final reader = ComicReadingPage(first, 2, 1);
+      unawaited(App.globalTo(() => reader));
+      await drive(tester,
+          () => ComicReadingPage.active == reader && navigation.isReady);
+      final logic = StateController.find<ComicReadingPageLogic>();
+      final downloads = bindDownloads();
+      downloads.click();
+      await drive(
+          tester,
+          () =>
+              DownloadForegroundNavigation(navigation).isReady &&
+              find.byType(DownloadingPage).evaluate().length == 1);
+      expect(ComicReadingPage.active, same(reader));
+      expect(StateController.find<ComicReadingPageLogic>(), same(logic));
+      downloads.click();
+      await drive(tester, () => !downloads.pending);
+      expect(find.byType(DownloadingPage), findsOneWidget);
+      expect(navigation.observer.routes.whereType<PopUpWidget>().length, 1);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      expect(await reader.exited, isTrue);
+    });
+  });
+
+  testWidgets(
+      'download click waits through original AuthPage rejection then opens only after unlock',
+      (tester) async {
+    final previous = LocalAuthPlatform.instance;
+    final auth = _Auth();
+    LocalAuthPlatform.instance = auth;
+    addTearDown(() => LocalAuthPlatform.instance = previous);
+    await tester.runAsync(() async {
+      await mount(tester);
+      final downloads = bindDownloads();
+      appdata.settings[13] = '1';
+      AuthPage.initial = false;
+      WidgetsBinding.instance
+          .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      unawaited(App.globalTo(() => const AuthPage()));
+      await drive(tester, () => auth.calls == 1 && AuthPage.lock);
+      downloads.click();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(downloads.pending, isTrue);
+      expect(find.byType(DownloadingPage), findsNothing);
+      auth.result = true;
+      await tester.tap(find.byType(AuthPage));
+      await drive(
+          tester, () => find.byType(DownloadingPage).evaluate().length == 1);
+      expect(AuthPage.lock, isFalse);
+      expect(find.byType(AuthPage), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    });
+  });
+
+  testWidgets(
+      'cold download click mounts original MainPage after authentication before opening',
+      (tester) async {
+    final previous = LocalAuthPlatform.instance;
+    final auth = _Auth();
+    LocalAuthPlatform.instance = auth;
+    addTearDown(() => LocalAuthPlatform.instance = previous);
+    await tester.runAsync(() async {
+      SharedPreferences.setMockInitialValues({});
+      for (final index in [2, 23, 61]) {
+        appdata.settings[index] = '0';
+      }
+      appdata.settings[13] = '1';
+      AuthPage.initial = true;
+      WidgetsBinding.instance
+          .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final downloads = bindDownloads();
+      downloads.click();
+      await tester.pumpWidget(MaterialApp(
+          navigatorKey: App.navigatorKey,
+          navigatorObservers: [navigation.observer],
+          builder: (_, child) => OverlayWidget(child!),
+          onGenerateRoute: (_) =>
+              AppPageRoute(builder: (_) => const AuthPage())));
+      await drive(tester, () => auth.calls == 1 && AuthPage.lock);
+      expect(downloads.pending, isTrue);
+      expect(find.byType(DownloadingPage), findsNothing);
+      auth.result = true;
+      await tester.tap(find.byType(AuthPage));
+      await drive(
+          tester, () => find.byType(DownloadingPage).evaluate().length == 1);
+      expect(find.byType(MainPage), findsOneWidget);
+      expect(AuthPage.lock, isFalse);
+      expect(downloads.pending, isFalse);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    });
+  });
+
+  testWidgets(
+      'background download click waits for foreground without stopping the queue',
+      (tester) async {
+    await tester.runAsync(() async {
+      await mount(tester);
+      final downloads = bindDownloads();
+      navigation.lifecycleChanged(AppLifecycleState.paused);
+      downloads.click();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(downloads.pending, isTrue);
+      expect(find.byType(DownloadingPage), findsNothing);
+      navigation.lifecycleChanged(AppLifecycleState.resumed);
+      await drive(
+          tester, () => find.byType(DownloadingPage).evaluate().length == 1);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    });
+  });
+
+  testWidgets('download click does not dismiss or bypass an active dialog',
+      (tester) async {
+    await tester.runAsync(() async {
+      await mount(tester);
+      final downloads = bindDownloads();
+      unawaited(showDialog<void>(
+          context: App.globalContext!,
+          builder: (_) => const AlertDialog(title: Text('Confirm'))));
+      await tester.pump(const Duration(milliseconds: 400));
+      downloads.click();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(downloads.pending, isTrue);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.byType(DownloadingPage), findsNothing);
+      App.globalBack();
+      await drive(
+          tester, () => find.byType(DownloadingPage).evaluate().length == 1);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    });
+  });
 
   testWidgets(
       'cold local click opens saved page; same-book click keeps the live reader',

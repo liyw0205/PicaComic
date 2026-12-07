@@ -17,17 +17,20 @@ import 'package:pica_comic/foundation/follow_updates/checker.dart';
 import 'package:pica_comic/foundation/interface_font_manager.dart';
 import 'package:pica_comic/foundation/history_widget_updater.dart';
 import 'package:pica_comic/foundation/history_widget_launch_controller.dart';
+import 'package:pica_comic/foundation/download_foreground_launch_controller.dart';
 import 'package:pica_comic/foundation/page_translation/ocr_worker.dart';
 import 'package:pica_comic/init.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/pages/auth_page.dart';
 import 'package:pica_comic/pages/main_page.dart';
+import 'package:pica_comic/pages/download_foreground_navigation.dart';
 import 'package:pica_comic/pages/startup_recovery.dart';
 import 'package:pica_comic/pages/welcome_page.dart';
 import 'package:pica_comic/pages/reader/history_widget_navigation.dart';
 import 'package:pica_comic/tools/block_screenshot.dart';
 import 'package:pica_comic/tools/mouse_listener.dart';
+import 'package:pica_comic/tools/notification.dart';
 import 'package:pica_comic/tools/tags_translation.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -112,10 +115,12 @@ class MyApp extends StatefulWidget {
   const MyApp(
       {super.key,
       this.historyWidgetUpdater,
-      this.historyWidgetLaunchController});
+      this.historyWidgetLaunchController,
+      this.downloadForegroundLaunchController});
 
   final HistoryWidgetUpdater? historyWidgetUpdater;
   final HistoryWidgetLaunchController? historyWidgetLaunchController;
+  final DownloadForegroundLaunchController? downloadForegroundLaunchController;
 
   static void Function()? updater;
 
@@ -133,6 +138,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   late final HistoryWidgetUpdater _historyWidgetUpdater;
   late final HistoryWidgetLaunchController _historyWidgetLaunchController;
   late final HistoryWidgetNavigation _historyWidgetNavigation;
+  late final DownloadForegroundLaunchController _downloadLaunchController;
+  late final int _downloadOwner;
+  late final void Function() _downloadLaunchAvailable;
+  late final Notifications _notifications;
 
   StreamSubscription<dynamic>? _mouseButtonSubscription;
 
@@ -223,8 +232,22 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           isAllowed: () => _historyWidgetNavigation.isAllowed,
           open: _historyWidgetNavigation.open,
         );
-    _historyWidgetNavigation.onReadinessChanged =
-        _historyWidgetLaunchController.readinessChanged;
+    final downloadNavigation =
+        DownloadForegroundNavigation(_historyWidgetNavigation);
+    _notifications = notifications;
+    _downloadLaunchController = widget.downloadForegroundLaunchController ??
+        DownloadForegroundLaunchController(
+          isReady: () => mounted && downloadNavigation.isReady,
+          open: downloadNavigation.open,
+          takeLocal: _notifications.takeDownloadLaunch,
+        );
+    _downloadOwner = _notifications.acquireDownloadProgress();
+    _downloadLaunchAvailable = _downloadLaunchController.request;
+    _notifications.listenForDownloadLaunches(_downloadLaunchAvailable);
+    _historyWidgetNavigation.onReadinessChanged = () {
+      _historyWidgetLaunchController.readinessChanged();
+      _downloadLaunchController.readinessChanged();
+    };
     _historyWidgetNavigation.start();
     MyApp.updater = () => setState(() => forceRebuild = true);
     InterfaceFontManager.instance.addListener(_refreshInterfaceFont);
@@ -242,6 +265,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       if (!mounted) return;
       unawaited(_historyWidgetUpdater.start());
       _historyWidgetLaunchController.start();
+      _downloadLaunchController.start();
+      unawaited(_notifications.captureDownloadLaunch());
+      unawaited(_initializeDownloadProgress());
       unawaited(FollowUpdateChecker.instance.checkAutomatically());
     });
     _proxyRefreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
@@ -249,7 +275,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         unawaited(setNetworkProxy());
       }
     });
-    unawaited(notifications.init());
+    unawaited(_notifications.init());
     if (appdata.settings[12] == "1") {
       blockScreenshot();
     }
@@ -257,11 +283,19 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     super.initState();
   }
 
+  Future<void> _initializeDownloadProgress() async {
+    await _notifications.initializeDownloadProgress(_downloadOwner);
+    if (mounted) await downloadManager.refreshDownloadNotification();
+  }
+
   @override
   void dispose() {
     _historyWidgetNavigation.close();
     unawaited(_historyWidgetLaunchController.close());
     unawaited(_historyWidgetUpdater.close());
+    _notifications.stopListeningForDownloadLaunches(_downloadLaunchAvailable);
+    unawaited(_downloadLaunchController.close());
+    unawaited(_notifications.closeDownloadProgress(owner: _downloadOwner));
     unawaited(_mouseButtonSubscription?.cancel().catchError(
       (Object error, StackTrace stack) {
         LogManager.addLog(LogLevel.warning, 'Mouse listener',
