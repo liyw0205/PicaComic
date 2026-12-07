@@ -61,7 +61,7 @@ typedef GetThumbnailLoadingConfigFunc = Map<String, dynamic> Function(
     String imageKey)?;
 
 class ComicSource {
-  static final builtIn = [picacg, ehentai, jm, hitomi, htManga, nhentai];
+  static final builtIn = [nhentai, ehentai, jm, hitomi, htManga, picacg];
 
   static List<ComicSource> sources = [];
 

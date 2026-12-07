@@ -299,7 +299,8 @@ static struct curl_slist *headers_from_java_map(JNIEnv *env, jobject headers) {
 }
 
 static jobject fetch_native(JNIEnv *env, jclass clazz, jstring method_value,
-                            jstring url_value, jstring proxy_value, jobject headers_value,
+                            jstring url_value, jstring proxy_value, jstring ca_info_value,
+                            jobject headers_value,
                             jbyteArray body_value, jint timeout_ms, jint attempts,
                             jint max_response_bytes,
                             jobject cancelled) {
@@ -308,11 +309,13 @@ static jobject fetch_native(JNIEnv *env, jclass clazz, jstring method_value,
     char *method = jstring_to_c(env, method_value);
     char *url = jstring_to_c(env, url_value);
     char *proxy = jstring_to_c(env, proxy_value);
-    if (method == NULL || url == NULL) {
+    char *ca_info = jstring_to_c(env, ca_info_value);
+    if (method == NULL || url == NULL || ca_info == NULL || ca_info[0] == '\0') {
         put_string(env, result, "error", "invalid arguments");
         free(method);
         free(url);
         free(proxy);
+        free(ca_info);
         return result;
     }
 
@@ -379,10 +382,11 @@ static jobject fetch_native(JNIEnv *env, jclass clazz, jstring method_value,
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress_callback);
         curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cancellation);
         curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
-        curl_easy_setopt(curl, CURLOPT_CAPATH,
-                         access("/apex/com.android.conscrypt/cacerts", R_OK) == 0
-                             ? "/apex/com.android.conscrypt/cacerts"
-                             : "/system/etc/security/cacerts");
+        // libcurl was built in Termux; never use its compiled-in CA paths.
+        curl_easy_setopt(curl, CURLOPT_CAINFO, ca_info);
+        curl_easy_setopt(curl, CURLOPT_CAPATH, NULL);
+        curl_easy_setopt(curl, CURLOPT_PROXY_CAINFO, ca_info);
+        curl_easy_setopt(curl, CURLOPT_PROXY_CAPATH, NULL);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
         if (proxy != NULL && proxy[0] != '\0') {
@@ -448,6 +452,7 @@ static jobject fetch_native(JNIEnv *env, jclass clazz, jstring method_value,
     free(method);
     free(url);
     free(proxy);
+    free(ca_info);
     return result;
 }
 
@@ -468,7 +473,8 @@ static jobject new_hash_map(JNIEnv *env) {
 }
 
 static jobject fetch_native(JNIEnv *env, jclass clazz, jstring method_value,
-                            jstring url_value, jstring proxy_value, jobject headers_value,
+                            jstring url_value, jstring proxy_value, jstring ca_info_value,
+                            jobject headers_value,
                             jbyteArray body_value, jint timeout_ms, jint attempts,
                             jint max_response_bytes,
                             jobject cancelled) {
@@ -476,6 +482,7 @@ static jobject fetch_native(JNIEnv *env, jclass clazz, jstring method_value,
     (void)method_value;
     (void)url_value;
     (void)proxy_value;
+    (void)ca_info_value;
     (void)headers_value;
     (void)body_value;
     (void)timeout_ms;
@@ -516,7 +523,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
         },
         {
             "fetchNative",
-            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;[BIIILjava/util/concurrent/atomic/AtomicBoolean;)Ljava/util/Map;",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;[BIIILjava/util/concurrent/atomic/AtomicBoolean;)Ljava/util/Map;",
             (void *)fetch_native,
         },
     };

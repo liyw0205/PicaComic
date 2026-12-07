@@ -124,7 +124,7 @@ class MainActivity: FlutterFragmentActivity() {
                     try {
                         nativeCurlExecutor.submit(id, (arguments["priority"] as? Int ?: 0).coerceIn(0, 2), {
                             try {
-                                complete(NativeCurl.fetch(arguments))
+                                complete(NativeCurl.fetch(arguments, applicationContext))
                             } catch (e: Throwable) {
                                 runOnUiThread {
                                     if (completed.compareAndSet(false, true)) {

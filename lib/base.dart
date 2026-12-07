@@ -118,8 +118,8 @@ class Appdata {
     "0", //64 启用侧边翻页
     "0", //65 本地收藏显示数量
     "0", //66 缩略图布局: 覆盖, 容纳
-    "picacg,ehentai,jm,htmanga,nhentai", //67 分类页面
-    "picacg,ehentai,jm,htmanga,nhentai", //68 收藏页面
+    "nhentai,ehentai,jm,htmanga,picacg", //67 分类页面
+    "nhentai,ehentai,jm,htmanga,picacg", //68 收藏页面
     "0", //69 自动添加语言筛选
     "0", //70 反转点按识别
     "1", // 71 关联网络收藏夹后每次刷新拉取几页
@@ -128,7 +128,7 @@ class Appdata {
     "1.0", //74 图片收藏大小
     "", //75 eh profile
     "0", //76 阅读器内固定屏幕方向: 0-禁用, 1-横屏, 2-竖屏
-    "picacg,Eh主页,Eh热门,禁漫主页,禁漫最新,hitomi,绅士漫画,nhentai", //77 探索页面
+    "nhentai,Eh主页,Eh热门,禁漫主页,禁漫最新,hitomi,绅士漫画,picacg", //77 探索页面
     "0", //78 已下载的eh漫画优先显示副标题
     "6", //79 下载并行
     "1", //80 启动时检查自定义漫画源的更新
@@ -154,6 +154,7 @@ class Appdata {
     "", //100 按阅读进度隐藏
     "0", //101 自动保存已加载的评论
     "", //102 界面字体文件 ID，仅引用本机已导入字体
+    "1", //103 内置源显示顺序迁移版本
   ];
 
   /// 隐式数据, 用于存储一些不需要用户设置的数据, 此数据通常为某些组件的状态, 此设置不应当被同步
@@ -227,7 +228,11 @@ class Appdata {
     if (settings[26].length < 2) {
       settings[26] += "0";
     }
-    if (_migrateExpiredDomains()) {
+    var settingsChanged = _migrateExpiredDomains();
+    if (_migrateSourceOrder(settings, st)) {
+      settingsChanged = true;
+    }
+    if (settingsChanged) {
       await updateSettings(false);
     }
     ReaderSettings.instance.restored();
@@ -322,10 +327,40 @@ class Appdata {
 
   List<String>? _validSettingsList(Object? value) {
     try {
-      return SettingsSchema.decode(value, _defaultSettings, strict: true);
+      SettingsSchema.decode(value, _defaultSettings, strict: true);
+      // Retain the saved length so migrations do not change newly added defaults.
+      return List<String>.from(value as List);
     } on FormatException {
       return null;
     }
+  }
+
+  bool _migrateSourceOrder(List<String> target, List<String> storedSettings) {
+    const migrationVersionIndex = 103;
+    if (storedSettings.isEmpty ||
+        (storedSettings.length > migrationVersionIndex &&
+            storedSettings[migrationVersionIndex] == "1")) {
+      return false;
+    }
+    for (final index in [67, 68, 77]) {
+      if (storedSettings.length > index) {
+        target[index] = _swapSourcePositions(target[index]);
+      }
+    }
+    target[migrationVersionIndex] = "1";
+    return true;
+  }
+
+  String _swapSourcePositions(String setting) {
+    final values = setting.split(',');
+    final picacgIndex = values.indexOf('picacg');
+    final nhentaiIndex = values.indexOf('nhentai');
+    if (picacgIndex >= 0 && nhentaiIndex >= 0) {
+      final picacgValue = values[picacgIndex];
+      values[picacgIndex] = values[nhentaiIndex];
+      values[nhentaiIndex] = picacgValue;
+    }
+    return values.join(',');
   }
 
   Future<void> _writeSettingsAtomically(List<String> snapshot) async {
@@ -469,6 +504,8 @@ class Appdata {
         }
         var newSettings =
             SettingsSchema.decode(json["settings"], _defaultSettings);
+        _migrateSourceOrder(
+            newSettings, List<String>.from(rawSettings as List));
         var newFirstUse = List<String>.from(json["firstUse"] ?? firstUse);
         final keywords =
             List<String>.from(json['blockingKeywords'] ?? const []);
@@ -600,7 +637,7 @@ class _Settings {
 
   /// build-in comic sources
   bool isComicSourceEnabled(String key) {
-    var index = builtInSources.indexOf(key);
+    var index = builtInSourceSettingsOrder.indexOf(key);
     if (index == -1) {
       throw "Not Found";
     }
@@ -608,7 +645,7 @@ class _Settings {
   }
 
   void setComicSourceEnabled(String key, bool enabled) {
-    var index = builtInSources.indexOf(key);
+    var index = builtInSourceSettingsOrder.indexOf(key);
     if (index == -1) {
       throw "Not Found";
     }

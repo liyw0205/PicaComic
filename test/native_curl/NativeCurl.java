@@ -18,7 +18,8 @@ import javax.net.ssl.SSLContext;
 public final class NativeCurl {
     private static native boolean availableNative();
     private static native Map<String, Object> fetchNative(
-        String method, String url, String proxy, Map<String, String> headers,
+        String method, String url, String proxy, String caInfo,
+        Map<String, String> headers,
         byte[] body, int timeout, int attempts, int maxResponseBytes,
         AtomicBoolean cancelled);
 
@@ -105,13 +106,13 @@ public final class NativeCurl {
         https.start();
         String base = "http://127.0.0.1:" + http.getAddress().getPort();
         try {
-            var head = fetchNative("HEAD", base + "/head", null, Map.of(),
+            var head = fetchNative("HEAD", base + "/head", null, args[2], Map.of(),
                 null, 3000, 3, 64 * 1024 * 1024, new AtomicBoolean());
             check((int) head.get("curlCode") == 0, "HEAD failed: " + head);
             check(((byte[]) head.get("body")).length == 0, "HEAD read a body");
             check(headCalls.get() == 1, "HEAD was retried unnecessarily");
 
-            var post = fetchNative("POST", base + "/post", null, Map.of(),
+            var post = fetchNative("POST", base + "/post", null, args[2], Map.of(),
                 "payload".getBytes(StandardCharsets.UTF_8), 3000, 3,
                 64 * 1024 * 1024, new AtomicBoolean());
             check(postCalls.get() == 1 && (int) post.get("attempts") == 1
@@ -121,20 +122,35 @@ public final class NativeCurl {
                         .equals("ok"),
                 "POST body or response was invalid, or request was replayed: " + post);
 
-            var retry = fetchNative("GET", base + "/retry", null, Map.of(),
+            var retry = fetchNative("GET", base + "/retry", null, args[2], Map.of(),
                 null, 3000, 3, 64 * 1024 * 1024, new AtomicBoolean());
             check(retryCalls.get() == 2 && (int) retry.get("statusCode") == 200,
                 "Transient GET did not recover: " + retry);
 
-            var rejected = fetchNative("GET", "https://127.0.0.1:"
-                + https.getAddress().getPort(), null, Map.of(), null,
+            var trusted = fetchNative("GET", "https://localhost:"
+                + https.getAddress().getPort() + "/", null, args[2], Map.of(),
+                null, 3000, 1, 64 * 1024 * 1024, new AtomicBoolean());
+            check((int) trusted.get("curlCode") == 0
+                    && (int) trusted.get("statusCode") == 200
+                    && tlsCalls.get() == 1,
+                "Explicit CA bundle did not trust its certificate: " + trusted);
+
+            var wrongHost = fetchNative("GET", "https://127.0.0.1:"
+                + https.getAddress().getPort() + "/", null, args[2], Map.of(),
+                null, 3000, 3, 64 * 1024 * 1024, new AtomicBoolean());
+            check((int) wrongHost.get("curlCode") == 60 && tlsCalls.get() == 1
+                    && (int) wrongHost.get("attempts") == 1,
+                "Hostname verification was bypassed: " + wrongHost);
+
+            var rejected = fetchNative("GET", "https://localhost:"
+                + https.getAddress().getPort(), null, args[3], Map.of(), null,
                 3000, 3, 64 * 1024 * 1024, new AtomicBoolean());
-            check((int) rejected.get("curlCode") != 0 && tlsCalls.get() == 0,
+            check((int) rejected.get("curlCode") == 60 && tlsCalls.get() == 1,
                 "Untrusted certificate was accepted: " + rejected);
             check((int) rejected.get("attempts") == 1,
                 "Certificate error was retried: " + rejected);
 
-            var preCancelled = fetchNative("GET", base + "/head", null, Map.of(),
+            var preCancelled = fetchNative("GET", base + "/head", null, args[2], Map.of(),
                 null, 3000, 3, 64 * 1024 * 1024, new AtomicBoolean(true));
             check((int) preCancelled.get("curlCode") == 42 && headCalls.get() == 1,
                 "Pre-cancelled request reached the server");
@@ -145,19 +161,19 @@ public final class NativeCurl {
                 cancel.set(true);
             });
             cancelling.start();
-            var stopped = fetchNative("GET", base + "/stream", null, Map.of(),
+            var stopped = fetchNative("GET", base + "/stream", null, args[2], Map.of(),
                 null, 3000, 3, 64 * 1024 * 1024, cancel);
             cancelling.join();
             check((int) stopped.get("curlCode") == 42
                 && (int) stopped.get("attempts") == 1,
                 "Transfer continued or retried after cancellation: " + stopped);
-            var limited = fetchNative("GET", base + "/large", null, Map.of(),
+            var limited = fetchNative("GET", base + "/large", null, args[2], Map.of(),
                 null, 3000, 1, 1024, new AtomicBoolean());
             check(limited.get("responseTooLarge") instanceof Number
                 && ((Number) limited.get("responseTooLarge")).intValue() == 1
                 && (int) limited.get("curlCode") != 0,
                 "Native response limit was not enforced while streaming: " + limited);
-            System.out.println("Native curl: 7 regression checks passed");
+            System.out.println("Native curl: 9 regression checks passed");
         } finally {
             http.stop(0);
             https.stop(0);
