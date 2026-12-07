@@ -5,7 +5,6 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/download.dart';
-import 'package:pica_comic/network/eh_network/eh_download_model.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/components/components.dart';
@@ -308,7 +307,10 @@ class _DownloadingTileState extends State<_DownloadingTile> {
   String getProgressText() {
     if (pagesCount == null) {
       if (comic == DownloadManager().downloading.first) {
-        return "获取图片信息...".tl;
+        return (comic.type == DownloadType.rule34video
+                ? "获取视频信息..."
+                : "获取图片信息...")
+            .tl;
       } else {
         return "";
       }
@@ -321,10 +323,9 @@ class _DownloadingTileState extends State<_DownloadingTile> {
 
     String status = "${"已下载".tl}$downloadPages/$pagesCount";
 
-    if (comic is EhDownloadingItem &&
-        (comic as EhDownloadingItem).downloadType != 0) {
-      status = "${_bytesToSize(downloadPages).split(' ').first}"
-          "/${_bytesToSize(pagesCount!)}";
+    if (comic.countsBytes) {
+      status = "${"已下载".tl} ${_bytesToSize(downloadPages)}/"
+          "${_bytesToSize(pagesCount!)}";
     }
 
     return "$status  $speedInfo";

@@ -57,7 +57,8 @@ enum DownloadType {
   htmanga,
   nhentai,
   other,
-  favorite;
+  favorite,
+  rule34video;
 
   ComicType toComicType() => switch (this) {
         picacg => ComicType.picacg,
@@ -68,6 +69,7 @@ enum DownloadType {
         nhentai => ComicType.nhentai,
         other => ComicType.other,
         favorite => ComicType.other,
+        rule34video => ComicType.other,
       };
 }
 
@@ -492,6 +494,8 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
   ///总共的图片数量
   int get totalPages => links?.totalLength ?? 0;
+
+  bool get countsBytes => false;
 
   ///已下载的图片数量
   int get downloadedPages => _downloadedNum;

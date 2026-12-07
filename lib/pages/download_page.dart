@@ -17,6 +17,7 @@ import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/network/htmanga_network/ht_download_model.dart';
 import 'package:pica_comic/network/nhentai_network/download.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
+import 'package:pica_comic/network/rule34video/download.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart';
 import 'package:pica_comic/network/jm_network/jm_network.dart';
 import 'package:pica_comic/pages/comic_page.dart';
@@ -155,6 +156,9 @@ extension ReadComic on DownloadedItem {
     }
   }
 }
+
+List<DownloadedItem> comicExportItems(Iterable<DownloadedItem> comics) =>
+    comics.where((comic) => comic.type != DownloadType.rule34video).toList();
 
 class DownloadPageLogic extends StateController {
   ///是否正在加载
@@ -326,14 +330,21 @@ class DownloadPage extends StatelessWidget {
   }
 
   Future<void> export(DownloadPageLogic logic) async {
-    var comics = <DownloadedItem>[];
+    final selectedComics = <DownloadedItem>[];
     for (int i = 0; i < logic.selected.length; i++) {
       if (logic.selected[i]) {
-        comics.add(logic.comics[i]);
+        selectedComics.add(logic.comics[i]);
       }
     }
+    final comics = comicExportItems(selectedComics);
     if (comics.isEmpty) {
+      if (selectedComics.isNotEmpty) {
+        showToast(message: "视频不能导出为漫画格式".tl);
+      }
       return;
+    }
+    if (comics.length != selectedComics.length) {
+      showToast(message: "已跳过视频文件".tl);
     }
     ComicExportResult res;
     if (comics.length > 1) {
@@ -387,13 +398,19 @@ class DownloadPage extends StatelessWidget {
       DownloadedItem? comic, DownloadPageLogic logic) async {
     if (comic == null) {
       for (int i = 0; i < logic.selected.length; i++) {
-        if (logic.selected[i]) {
+        if (logic.selected[i] &&
+            logic.comics[i].type != DownloadType.rule34video) {
           comic = logic.comics[i];
         }
       }
     }
     if (comic == null) {
-      showToast(message: "请选择一个漫画".tl);
+      showToast(
+          message: logic.selectedNum == 0 ? "请选择一个漫画".tl : "视频不能导出为漫画格式".tl);
+      return;
+    }
+    if (comic.type == DownloadType.rule34video) {
+      showToast(message: "视频不能导出为漫画格式".tl);
       return;
     }
     var file = File("${App.dataPath}/font.ttf");
@@ -434,15 +451,20 @@ class DownloadPage extends StatelessWidget {
 
   Future<void> exportAsCbz(
       DownloadedItem? comic, DownloadPageLogic logic) async {
-    final comics = comic != null
+    final selectedComics = comic != null
         ? [comic]
         : [
             for (var index = 0; index < logic.selected.length; index++)
               if (logic.selected[index]) logic.comics[index],
           ];
+    final comics = comicExportItems(selectedComics);
     if (comics.isEmpty) {
-      showToast(message: "请选择一个漫画".tl);
+      showToast(
+          message: selectedComics.isEmpty ? "请选择一个漫画".tl : "视频不能导出为漫画格式".tl);
       return;
+    }
+    if (comics.length != selectedComics.length) {
+      showToast(message: "已跳过视频文件".tl);
     }
     final cancellation = CbzExportCancellation();
     final controller = showLoadingDialog(
@@ -533,65 +555,68 @@ class DownloadPage extends StatelessWidget {
                   });
                 },
               ),
-              DesktopMenuEntry(
-                text: "导出".tl,
-                onClick: () =>
-                    Future.delayed(const Duration(milliseconds: 200), () {
-                  Future<void>.delayed(
-                    const Duration(milliseconds: 200),
-                    () => showDialog(
-                      context: App.globalContext!,
-                      barrierDismissible: false,
-                      barrierColor: Colors.black26,
-                      builder: (context) => SimpleDialog(
-                        children: [
-                          SizedBox(
-                            width: 200,
-                            height: 200,
-                            child: Center(
-                              child: SizedBox(
-                                width: 50,
-                                height: 80,
-                                child: Column(
-                                  children: [
-                                    const SizedBox(
-                                      height: 10,
-                                    ),
-                                    const CircularProgressIndicator(),
-                                    const SizedBox(
-                                      height: 9,
-                                    ),
-                                    Text("打包中".tl)
-                                  ],
+              if (logic.comics[index].type != DownloadType.rule34video)
+                DesktopMenuEntry(
+                  text: "导出".tl,
+                  onClick: () =>
+                      Future.delayed(const Duration(milliseconds: 200), () {
+                    Future<void>.delayed(
+                      const Duration(milliseconds: 200),
+                      () => showDialog(
+                        context: App.globalContext!,
+                        barrierDismissible: false,
+                        barrierColor: Colors.black26,
+                        builder: (context) => SimpleDialog(
+                          children: [
+                            SizedBox(
+                              width: 200,
+                              height: 200,
+                              child: Center(
+                                child: SizedBox(
+                                  width: 50,
+                                  height: 80,
+                                  child: Column(
+                                    children: [
+                                      const SizedBox(
+                                        height: 10,
+                                      ),
+                                      const CircularProgressIndicator(),
+                                      const SizedBox(
+                                        height: 9,
+                                      ),
+                                      Text("打包中".tl)
+                                    ],
+                                  ),
                                 ),
                               ),
-                            ),
-                          )
-                        ],
+                            )
+                          ],
+                        ),
                       ),
-                    ),
-                  );
-                  Future<void>.delayed(const Duration(milliseconds: 500),
-                      () async {
-                    var res = await exportComic(logic.comics[index].id,
-                        logic.comics[index].name, logic.comics[index].eps);
-                    App.globalBack();
-                    if (res == ComicExportResult.failed) {
-                      showToast(message: "导出失败".tl);
-                    }
-                  });
-                }),
-              ),
-              DesktopMenuEntry(
-                text: "导出为pdf".tl,
-                onClick: () =>
-                    unawaited(exportAsPdf(logic.comics[index], logic)),
-              ),
-              DesktopMenuEntry(
-                text: "导出为CBZ".tl,
-                onClick: () =>
-                    unawaited(exportAsCbz(logic.comics[index], logic)),
-              ),
+                    );
+                    Future<void>.delayed(const Duration(milliseconds: 500),
+                        () async {
+                      var res = await exportComic(logic.comics[index].id,
+                          logic.comics[index].name, logic.comics[index].eps);
+                      App.globalBack();
+                      if (res == ComicExportResult.failed) {
+                        showToast(message: "导出失败".tl);
+                      }
+                    });
+                  }),
+                ),
+              if (logic.comics[index].type != DownloadType.rule34video)
+                DesktopMenuEntry(
+                  text: "导出为pdf".tl,
+                  onClick: () =>
+                      unawaited(exportAsPdf(logic.comics[index], logic)),
+                ),
+              if (logic.comics[index].type != DownloadType.rule34video)
+                DesktopMenuEntry(
+                  text: "导出为CBZ".tl,
+                  onClick: () =>
+                      unawaited(exportAsCbz(logic.comics[index], logic)),
+                ),
               DesktopMenuEntry(
                 text: "查看漫画详情".tl,
                 onClick: () {
@@ -881,9 +906,21 @@ class DownloadPage extends StatelessWidget {
   }
 
   void exportSelectedComic(BuildContext context, DownloadPageLogic logic) {
+    final selectedComics = [
+      for (var i = 0; i < logic.selected.length; i++)
+        if (logic.selected[i]) logic.comics[i],
+    ];
+    final comics = comicExportItems(selectedComics);
+    if (comics.isEmpty && selectedComics.isNotEmpty) {
+      showToast(message: "视频不能导出为漫画格式".tl);
+      return;
+    }
     if (logic.selectedNum == 0) {
       showToast(message: "请选择漫画".tl);
     } else {
+      if (comics.length != selectedComics.length) {
+        showToast(message: "已跳过视频文件".tl);
+      }
       Future<void>.delayed(
         const Duration(milliseconds: 200),
         () => showDialog(
@@ -1007,6 +1044,11 @@ class DownloadPage extends StatelessWidget {
                                         }(),
                                       DownloadType.favorite =>
                                         throw UnimplementedError(),
+                                      DownloadType.rule34video =>
+                                        FavoriteItem.custom(
+                                            (comic as R34DownloadedVideo)
+                                                .video
+                                                .toBrief()),
                                     });
                               }
                             }

@@ -13,11 +13,16 @@ class FileDownloader {
   final String savePath;
   final String? proxy;
   final int maxConcurrent;
+  final String? resumeKey;
 
   FileDownloader(this.url, this.savePath, this.proxy,
-      {this.maxConcurrent = 4}) {
+      {this.maxConcurrent = 4,
+      this.resumeKey,
+      Map<String, String> headers = const {}}) {
     if (maxConcurrent < 1)
       throw ArgumentError.value(maxConcurrent, 'maxConcurrent');
+    _dio.options.headers.addAll(headers);
+    _dio.options.headers['Accept-Encoding'] = 'identity';
   }
 
   final _dio = Dio(BaseOptions(
@@ -246,7 +251,9 @@ class FileDownloader {
         final state = jsonDecode(await _statusFile.readAsString());
         if (state is Map &&
             state['version'] == 1 &&
-            state['url'] == url &&
+            (resumeKey == null
+                ? state['url'] == url
+                : state['resumeKey'] == resumeKey) &&
             state['size'] == _fileSize &&
             state['validator'] == _validator &&
             state['blocks'] is List &&
@@ -287,7 +294,7 @@ class FileDownloader {
   Future<void> _writeStatus() async {
     final state = {
       'version': 1,
-      'url': url,
+      if (resumeKey == null) 'url': url else 'resumeKey': resumeKey,
       'size': _fileSize,
       'validator': _validator,
       'blocks': _blocks
