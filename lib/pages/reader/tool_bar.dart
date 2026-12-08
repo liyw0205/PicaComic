@@ -404,7 +404,7 @@ extension ToolBar on ComicReadingPage {
                                           )));
                             },
                           ),
-                        if (Abi.current() == Abi.androidArm64)
+                        if (ReaderTranslationTasks.available)
                           _translationMenu(context, logic),
                         Padding(
                           padding: const EdgeInsets.fromLTRB(10, 0, 10, 0),

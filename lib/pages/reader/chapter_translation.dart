@@ -97,7 +97,7 @@ class ReaderTranslationTasks {
     }
   }
 
-  static bool get available => Abi.current() == Abi.androidArm64;
+  static bool get available => OrtRuntime.supportsTranslation(Abi.current());
   static void restore() {
     if (available && File(path).existsSync()) {
       queue.start();

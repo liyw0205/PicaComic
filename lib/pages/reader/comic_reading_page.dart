@@ -59,6 +59,7 @@ import 'translation_display_dialog.dart';
 import '../../foundation/page_translation/translation_display_settings.dart';
 import '../../foundation/page_translation/translation_provider.dart';
 import '../../foundation/page_translation/page_translation.dart';
+import '../../foundation/page_translation/ort.dart';
 import '../../foundation/page_translation/chapter_tasks.dart';
 import '../../foundation/page_translation/translation_preparation.dart';
 import '../../foundation/reader_settings.dart' as reader_settings;

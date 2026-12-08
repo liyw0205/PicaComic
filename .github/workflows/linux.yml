@@ -13,6 +13,9 @@ jobs:
         run: >-
           flutter test --no-pub test/linux_arch_packaging_test.dart
           test/ort_library_path_test.dart test/linux_page_ocr_gate_test.dart
+          test/translation_platform_test.dart test/reader_translation_display_test.dart
+          test/chapter_translation_tasks_test.dart test/local_library_translation_test.dart
+          test/page_translation_cache_test.dart
       - name: Cache pinned OCR regression models
         uses: actions/cache@v5
         with:
@@ -22,7 +25,7 @@ jobs:
         run: sh test/linux_onnxruntime/run.sh
       - run: |
           sudo apt-get update -y
-          sudo apt-get install -y ninja-build libgtk-3-dev libsecret-1-dev webkit2gtk-4.1
+          sudo apt-get install -y ninja-build libgtk-3-dev libsecret-1-dev webkit2gtk-4.1 xvfb libgl1-mesa-dri
           dart pub global activate flutter_to_debian
       - name: Build Debian package
         run: CXXFLAGS="${CXXFLAGS:-} -Wno-error=deprecated-literal-operator" python3 debian/build.py
@@ -51,6 +54,24 @@ jobs:
         with:
           name: linux_ocr_verification
           path: build/linux/ocr-verification/*.json
+      - name: Verify native Linux reader translation and task restoration
+        timeout-minutes: 15
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          XDG_DATA_HOME: ${{ github.workspace }}/build/linux/integration-home
+        run: >-
+          CXXFLAGS="${CXXFLAGS:-} -Wno-error=deprecated-literal-operator"
+          xvfb-run -a flutter drive --profile --no-pub -d linux
+          --driver=test/integration/linux_translation_driver.dart
+          --target=test/integration/linux_translation_app.dart
+          --dart-define=PICA_PROJECT_DIR="$GITHUB_WORKSPACE"
+          --dart-define=PICA_OCR_MODELS="$GITHUB_WORKSPACE/.cache/page-ocr-models"
+      - name: Save native reader translation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux_translation_integration
+          path: build/linux/translation-integration/
       - run: |
           sudo rm -rf build/linux/arch/app.tar.gz
           sudo rm -rf build/linux/arch/pkg

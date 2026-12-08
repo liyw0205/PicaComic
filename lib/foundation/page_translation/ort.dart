@@ -59,6 +59,10 @@ class OrtRuntime {
   static const _releaseTensorTypeAndShapeInfo = 99;
   static const _releaseSessionOptions = 100;
 
+  /// User-facing translation is enabled only on fully validated ABIs.
+  static bool supportsTranslation(Abi abi) =>
+      abi == Abi.androidArm64 || abi == Abi.linuxX64;
+
   /// Whether a runtime library can be loaded here.
   static bool get isAvailable {
     try {
