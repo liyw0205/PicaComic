@@ -9,6 +9,9 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/foundation/image_loader/cached_image.dart';
+import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/rule34video/stream_relay.dart';
 import 'package:pica_comic/pages/rule34video/playback.dart';
@@ -94,6 +97,7 @@ void main() {
 
   Future<void> open(WidgetTester tester,
       {Future<bool> Function()? opener,
+      R34Video? video,
       ValueChanged<R34Playback>? onProgress,
       bool wait = true}) async {
     await tester.pumpWidget(RepaintBoundary(
@@ -109,7 +113,7 @@ void main() {
                         onPressed: () => Navigator.of(context).push(
                             MaterialPageRoute<void>(
                                 builder: (_) => R34PlayerPage(
-                                    video: fixtureVideo(),
+                                    video: video ?? fixtureVideo(),
                                     playback: playback,
                                     externalOpener: opener,
                                     onProgress: onProgress)))))))));
@@ -124,6 +128,43 @@ void main() {
     await tester.pump();
     if (wait) await tester.pumpAndSettle();
   }
+
+  playerTest(
+      'offline player does not request a remote poster on native failure',
+      (tester) async {
+    await playback.close();
+    playback.dispose();
+    playback = R34Playback(
+        id: '42/fixture',
+        localFile: '${temporary.path}/video.mp4',
+        allowNetwork: false,
+        network: network,
+        platform: platform);
+    platform.failCreate = true;
+    const url = 'https://media.test/offline-poster';
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawColor(Colors.red, ui.BlendMode.src);
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(16, 9);
+    picture.dispose();
+    PaintingBinding.instance.imageCache.putIfAbsent(
+        const CachedImageProvider(url),
+        () => OneFrameImageStreamCompleter(
+            Future.value(ImageInfo(image: image))));
+    try {
+      await open(tester,
+          video: R34Video(
+              id: '42/fixture', title: 'Offline', poster: url, sources: []));
+      expect(playback.value.hasError, isTrue);
+      expect(find.byType(AnimatedImage), findsNothing);
+      expect(network.requests, 0);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      PaintingBinding.instance.imageCache
+        ..clear()
+        ..clearLiveImages();
+    }
+  });
 
   playerTest('pause seek and speed controls reach the native platform',
       (tester) async {

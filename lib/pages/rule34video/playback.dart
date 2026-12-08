@@ -71,6 +71,8 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
   String get quality => _quality;
   double get speed => _speed;
   bool get wantsPlaying => _wantsPlaying;
+  bool get canLoadRemoteImages =>
+      !isLocal && allowNetwork && _network.isAvailable;
 
   bool _current(int run) => !_closed && run == _generation;
 
@@ -150,8 +152,9 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
           return opened;
         }).timeout(timeout);
         if (!_current(run)) return;
-        if (!_network.isAvailable)
+        if (!_network.isAvailable) {
           throw StateError(Rule34VideoNetwork.unavailableMessage);
+        }
         dataSource = vp.DataSource(
             sourceType: vp.DataSourceType.network, uri: relay.uri.toString());
       }

@@ -220,7 +220,8 @@ class R34PlayerPageState extends State<R34PlayerPage>
               child: AspectRatio(
                   aspectRatio: value.aspectRatio,
                   child: _playback.buildVideo()))
-        else if (widget.video.poster.isNotEmpty)
+        else if (_playback.canLoadRemoteImages &&
+            widget.video.poster.isNotEmpty)
           _image(widget.video.poster),
         if (value.hasError)
           Center(
@@ -239,7 +240,9 @@ class R34PlayerPageState extends State<R34PlayerPage>
           ))),
         if (_playback.loading || (value.isBuffering && !value.hasError))
           const Center(child: CircularProgressIndicator()),
-        if (preview != null && constraints.maxHeight >= 100)
+        if (_playback.canLoadRemoteImages &&
+            preview != null &&
+            constraints.maxHeight >= 100)
           Positioned(
               bottom: 8,
               left: (constraints.maxWidth - 160) / 2,
