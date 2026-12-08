@@ -147,6 +147,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Flutter must regenerate plugin registration for the selected mode.
+          # --no-pub skips that step and can leave test plugins in release Java.
+          mode=debug
+          if [[ "$BUILD_RELEASE" == true ]]; then
+            mode=release
+          fi
+          flutter build apk "--$mode" --config-only
+          git diff --exit-code -- pubspec.lock
           if [[ "$BUILD_RELEASE" == true ]]; then
             (cd android && ./gradlew assembleRelease -Ptree-shake-icons=true)
           else
