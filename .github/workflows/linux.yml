@@ -9,6 +9,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - run: flutter pub get --enforce-lockfile
+      - name: Test Arch package preparation and launchers
+        run: flutter test --no-pub test/linux_arch_packaging_test.dart
       - name: Test pinned Linux ONNX Runtime packaging
         run: sh test/linux_onnxruntime/run.sh
       - run: |
@@ -17,11 +19,23 @@ jobs:
           dart pub global activate flutter_to_debian
       - name: Build Debian package
         run: CXXFLAGS="${CXXFLAGS:-} -Wno-error=deprecated-literal-operator" python3 debian/build.py
-      - run: dart run flutter_to_arch
+      - name: Prepare Arch package with immutable runtime files
+        run: dart tool/prepare_linux_arch.dart
+      - name: Build Arch package
+        run: |
+          docker build -t archpkg-builder build/linux/arch
+          docker run --rm --mount "type=bind,source=$GITHUB_WORKSPACE/build/linux/arch,target=/build" archpkg-builder
       - name: Verify installed Linux OCR runtime and notices
         run: >-
           cmake -DBUNDLE_DIR=build/linux/x64/release/bundle
           -DFLUTTER_TARGET_PLATFORM=linux-x64 -P linux/verify_onnxruntime.cmake
+      - name: Verify actual Debian and Arch installation packages
+        run: |
+          PICA_ORT_ARCHIVE_DIR="$GITHUB_WORKSPACE/build/linux/x64/release/onnxruntime" \
+            sh test/linux_onnxruntime/packages_test.sh
+          sh tool/verify_linux_packages.sh \
+            build/linux/x64/release/debian/pica-comic_*_amd64.deb \
+            build/linux/arch/pica_comic-[0-9]*-x86_64.pkg.tar.zst
       - run: |
           sudo rm -rf build/linux/arch/app.tar.gz
           sudo rm -rf build/linux/arch/pkg
