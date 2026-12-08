@@ -50,6 +50,7 @@ Remote JavaScript sources are loaded from the companion
 
 - Browse and search comics across configured sources
 - Online reading with chapter history and boundary navigation
+- Page translation, chapter pre-translation, and pause/resume on Android arm64 and Linux x64
 - Background downloads with resume, retry, and integrity checks
 - Android foreground download service with live progress notifications
 - Local and source-backed favorites
