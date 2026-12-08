@@ -71,6 +71,8 @@ offline_configure() {
 
 check 'Linux pin matches the existing Android dependency' \
     grep -F 'com.microsoft.onnxruntime:onnxruntime-android:1.23.0' "$root/android/app/build.gradle"
+check 'Debian build driver propagates failures and restores templates' \
+    sh "$root/test/linux_onnxruntime/debian_driver_test.sh"
 reject 'invalid test arguments rejected' 'Usage:' sh "$0" extra extra
 
 for arch in x64 aarch64; do
