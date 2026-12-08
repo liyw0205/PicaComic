@@ -9,8 +9,15 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - run: flutter pub get --enforce-lockfile
-      - name: Test Arch package preparation and launchers
-        run: flutter test --no-pub test/linux_arch_packaging_test.dart
+      - name: Test Linux package preparation, paths and OCR gate
+        run: >-
+          flutter test --no-pub test/linux_arch_packaging_test.dart
+          test/ort_library_path_test.dart test/linux_page_ocr_gate_test.dart
+      - name: Cache pinned OCR regression models
+        uses: actions/cache@v5
+        with:
+          path: .cache/page-ocr-models
+          key: linux-x64-ocr-models-${{ hashFiles('lib/foundation/page_translation/ocr_model_catalog.dart') }}
       - name: Test pinned Linux ONNX Runtime packaging
         run: sh test/linux_onnxruntime/run.sh
       - run: |
@@ -30,12 +37,20 @@ jobs:
           cmake -DBUNDLE_DIR=build/linux/x64/release/bundle
           -DFLUTTER_TARGET_PLATFORM=linux-x64 -P linux/verify_onnxruntime.cmake
       - name: Verify actual Debian and Arch installation packages
+        timeout-minutes: 15
         run: |
           PICA_ORT_ARCHIVE_DIR="$GITHUB_WORKSPACE/build/linux/x64/release/onnxruntime" \
             sh test/linux_onnxruntime/packages_test.sh
           sh tool/verify_linux_packages.sh \
             build/linux/x64/release/debian/pica-comic_*_amd64.deb \
-            build/linux/arch/pica_comic-[0-9]*-x86_64.pkg.tar.zst
+            build/linux/arch/pica_comic-[0-9]*-x86_64.pkg.tar.zst \
+            .cache/page-ocr-models build/linux/ocr-verification
+      - name: Save installed package OCR verification reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux_ocr_verification
+          path: build/linux/ocr-verification/*.json
       - run: |
           sudo rm -rf build/linux/arch/app.tar.gz
           sudo rm -rf build/linux/arch/pkg

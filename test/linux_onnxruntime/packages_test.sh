@@ -95,6 +95,32 @@ printf '%s\n' 'PASS: Non-executable installed launcher rejected'
 package_arch
 verify > "$build/verify.log" 2>&1
 printf '%s\n' 'PASS: Restored installation archives verified'
+mkdir -p "$scratch/bin" "$build/models" "$build/reports"
+cp "$root/test/linux_onnxruntime/fake_dart_command.sh" "$scratch/bin/dart"
+chmod 755 "$scratch/bin/dart"
+export PICA_FAKE_OCR_MODELS="$build/models"
+export PICA_FAKE_OCR_REPORTS="$build/reports"
+export PICA_FAKE_OCR_CALLS="$build/ocr-calls.log"
+PATH="$scratch/bin:$PATH" sh "$root/tool/verify_linux_packages.sh" \
+    "$build/test.deb" "$build/test.pkg.tar.zst" "$build/models" "$build/reports" \
+    > "$build/ocr-gate.log" 2>&1
+test "$(wc -l < "$PICA_FAKE_OCR_CALLS")" -eq 2
+sed -n '1p' "$PICA_FAKE_OCR_CALLS" | grep -F '/debian/usr/local/lib/pica-comic/pica_comic' > /dev/null
+sed -n '2p' "$PICA_FAKE_OCR_CALLS" | grep -F '/arch/usr/bin/pica_comic' > /dev/null
+test -f "$build/reports/debian.json"
+test -f "$build/reports/arch.json"
+test ! -e "$(sed -n '1p' "$PICA_FAKE_OCR_CALLS")"
+test ! -e "$(sed -n '2p' "$PICA_FAKE_OCR_CALLS")"
+printf '%s\n' 'PASS: Both installed package paths reach OCR gate and temporary roots are removed'
+set +e
+PICA_FAKE_OCR_FAIL_ARCH=1 PATH="$scratch/bin:$PATH" \
+    sh "$root/tool/verify_linux_packages.sh" "$build/test.deb" "$build/test.pkg.tar.zst" \
+    "$build/models" "$build/reports" > "$build/ocr-failure.log" 2>&1
+status=$?
+set -e
+test "$status" -eq 42
+test ! -e "$(tail -n 1 "$PICA_FAKE_OCR_CALLS")"
+printf '%s\n' 'PASS: Installed OCR failure propagates and temporary roots are removed'
 if sh "$root/tool/verify_linux_packages.sh" extra > "$build/arguments.log" 2>&1; then
     exit 1
 fi

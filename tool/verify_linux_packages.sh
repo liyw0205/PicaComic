@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
-if [ "$#" -ne 2 ]; then
-    printf '%s\n' 'Usage: sh tool/verify_linux_packages.sh DEBIAN_PACKAGE ARCH_PACKAGE' >&2
+if [ "$#" -ne 2 ] && [ "$#" -ne 4 ]; then
+    printf '%s\n' 'Usage: sh tool/verify_linux_packages.sh DEBIAN_PACKAGE ARCH_PACKAGE [MODEL_DIR REPORT_DIR]' >&2
     exit 64
 fi
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -25,3 +25,13 @@ test -x "$arch/pica_comic"
 test "$(readlink "$scratch/arch/usr/bin/pica_comic")" = pica_comic_pkg/pica_comic
 test -x "$scratch/arch/usr/bin/pica_comic"
 printf '%s\n' 'Verified Debian and Arch package runtimes, notices and launchers'
+if [ "$#" -eq 4 ]; then
+    mkdir -p "$3" "$4"
+    models=$(CDPATH= cd -- "$3" && pwd)
+    reports=$(CDPATH= cd -- "$4" && pwd)
+    (
+        CDPATH= cd -- "$root"
+        dart tool/verify_linux_page_ocr.dart "$debian/pica_comic" "$models" "$reports/debian.json"
+        dart tool/verify_linux_page_ocr.dart "$scratch/arch/usr/bin/pica_comic" "$models" "$reports/arch.json"
+    )
+fi
