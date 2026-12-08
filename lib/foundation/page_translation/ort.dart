@@ -3,14 +3,15 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+import 'package:path/path.dart' as p;
 
 /// A small synchronous binding to the ONNX Runtime C API, enough to load a
 /// model and run it on one float tensor.
 ///
 /// Inference blocks the calling thread, so this is only used inside the OCR
-/// isolate. The library itself comes with the Android build (see
-/// android/app/build.gradle); other platforms have none bundled yet and
-/// [OrtRuntime.open] throws [UnsupportedError] there.
+/// isolate. Android bundles the library through android/app/build.gradle;
+/// Linux bundles it beside the executable under lib/. Other platforms have
+/// none bundled yet and [OrtRuntime.open] throws [UnsupportedError] there.
 ///
 /// `OrtApi` is a table of function pointers that only ever grows at the end.
 /// The positions below were read from onnxruntime_c_api.h (1.23.0) and are the
@@ -96,7 +97,21 @@ class OrtRuntime {
   static DynamicLibrary _openLibrary() {
     var path = libraryPath;
     if (path != null) return DynamicLibrary.open(path);
-    if (Platform.isAndroid) return DynamicLibrary.open('libonnxruntime.so');
+    return DynamicLibrary.open(defaultLibraryPath());
+  }
+
+  static String defaultLibraryPath(
+      {String? operatingSystem, String? executablePath}) {
+    final platform = operatingSystem ?? Platform.operatingSystem;
+    if (platform == 'android') return 'libonnxruntime.so';
+    if (platform == 'linux') {
+      final executable = executablePath ?? Platform.resolvedExecutable;
+      if (!p.isAbsolute(executable)) {
+        throw const FormatException('Linux executable path must be absolute');
+      }
+      final bundle = p.dirname(File(executable).resolveSymbolicLinksSync());
+      return p.join(bundle, 'lib', 'libonnxruntime.so.1');
+    }
     throw UnsupportedError('ONNX Runtime is not bundled on this platform');
   }
 
