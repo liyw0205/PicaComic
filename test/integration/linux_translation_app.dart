@@ -26,6 +26,7 @@ import 'package:pica_comic/foundation/page_translation/translation_style.dart';
 import 'package:pica_comic/foundation/secret_store.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/pages/reader/translation_settings_dialog.dart';
+import 'package:pica_comic/tools/translations.dart';
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -43,6 +44,8 @@ void main() {
     appdata.settings[9] = '1';
     appdata.settings[28] = '0';
     appdata.settings[45] = '';
+    appdata.settings[50] = 'en';
+    await AppTranslation.init();
     SecretStoreRegistry.configure(MemorySecretStore());
 
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -147,7 +150,7 @@ void main() {
     }
 
     Future<void> action(String value) async {
-      await tester.tap(find.byTooltip('图片翻译'));
+      await tester.tap(find.byTooltip('图片翻译'.tl));
       await tester.pumpAndSettle();
       await tester.tap(find.byWidgetPredicate((widget) =>
           widget is PopupMenuItem<String> && widget.value == value));
