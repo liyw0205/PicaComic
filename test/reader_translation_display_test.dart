@@ -71,6 +71,18 @@ void main() {
     for (var i = 0; i < 2; i++) {
       await seed.translate(book.translationPage(1, i), 'en', () async => bytes,
           (_) async => ['Translation $i']);
+      for (final digest in ['a' * 64, 'b' * 64]) {
+        await seed.translate(
+            book.translationPage(1, i),
+            'en',
+            () async => bytes,
+            (_) async => [
+                  digest.startsWith('a')
+                      ? 'A $i'
+                      : 'Second script translated page $i'
+                ],
+            scriptDigest: digest);
+      }
     }
     seed.close();
   });
@@ -178,6 +190,50 @@ void main() {
     for (final stream in book.streams) {
       await stream.close();
     }
+  });
+
+  test(
+      'manual style redraw uses its script identity and auto switch rejects late variants',
+      () async {
+    final book = _Book(original);
+    final logic = create(book);
+    final first = 'a' * 64, second = 'b' * 64;
+    final image = (await PageTranslation.instance.cachedImage(
+        book.translationPage(1, 0), 'en', original.readAsBytes,
+        scriptDigest: first))!;
+    logic.translatedImage = MemoryImage(image);
+    logic.translatedIndex = 0;
+    logic.translatedLanguage = 'en';
+    logic.translatedScriptDigest = first;
+    await TranslationDisplaySettings.instance
+        .save(const TranslationStyle(plate: TranslationPlate.black));
+    await until(() => logic.translatedImage != null);
+    final expectedA = await PageTranslation.instance.cachedImage(
+        book.translationPage(1, 0), 'en', original.readAsBytes,
+        scriptDigest: first);
+    expect(logic.translatedImage!.bytes, expectedA);
+    book.gate = Completer<void>();
+    logic.enableTranslationDisplay('en', scriptDigest: first);
+    await Future<void>.delayed(const Duration(milliseconds: 110));
+    logic.enableTranslationDisplay('en', scriptDigest: second);
+    expect(logic.autoImages, isEmpty);
+    expect(logic.translatedImage, isNull);
+    book.gate!.complete();
+    await until(() => logic.autoImages.containsKey(0));
+    final expectedB = await PageTranslation.instance.cachedImage(
+        book.translationPage(1, 0), 'en', original.readAsBytes,
+        scriptDigest: second);
+    expect(logic.autoImages[0]!.bytes, expectedB);
+    expect(expectedB, isNot(expectedA));
+    logic.enableTranslationDisplay('en');
+    await until(() => logic.autoImages.containsKey(0));
+    expect(
+        logic.autoImages[0]!.bytes,
+        await PageTranslation.instance.cachedImage(
+            book.translationPage(1, 0), 'en', original.readAsBytes));
+    logic.resetPreloadState();
+    expect(logic.autoScriptDigest, isNull);
+    expect(logic.translatedScriptDigest, isNull);
   });
 
   test(

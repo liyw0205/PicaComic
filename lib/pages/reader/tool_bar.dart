@@ -529,7 +529,19 @@ extension ToolBar on ComicReadingPage {
             context: context,
             builder: (_) => TranslationSettingsDialog(config));
         if (config == null) return;
-        if (action == 'settings') return;
+        if (action == 'settings') {
+          if (current() &&
+              logic.autoLanguage != null &&
+              (logic.autoLanguage != config.target ||
+                  logic.autoScriptDigest != config.scriptDigest)) {
+            logic.enableTranslationDisplay(config.target,
+                scriptDigest: config.scriptDigest);
+            ReaderTranslationTasks.enqueue(
+                readingData, order, urls.length, config);
+            logic.update();
+          }
+          return;
+        }
       }
       if (!current()) return;
       if (action == 'book') {
@@ -537,7 +549,8 @@ extension ToolBar on ComicReadingPage {
         ReaderTranslationTasks.queue
             .setEnabled(readingData.sourceKey, readingData.id, enabled);
         if (enabled) {
-          logic.enableTranslationDisplay(config.target);
+          logic.enableTranslationDisplay(config.target,
+              scriptDigest: config.scriptDigest);
           ReaderTranslationTasks.enqueue(
               readingData, order, urls.length, config);
         } else {
@@ -564,12 +577,14 @@ extension ToolBar on ComicReadingPage {
           (lines) => config!.translate(lines,
               glossary: glossary, beforeSend: PageTranslation.markSending),
           manualSendBoundary: true,
+          scriptDigest: config.scriptDigest,
           scope: logic.translationScope,
           bookTitle: readingData.title,
           replace: action == 'replace');
       if (!current()) return;
       logic.translatedIndex = index;
       logic.translatedLanguage = config.target;
+      logic.translatedScriptDigest = config.scriptDigest;
       logic.originalIndex = null;
       logic.translatedImage = result == null ? null : MemoryImage(result);
       logic.update();

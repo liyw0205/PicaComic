@@ -32,6 +32,24 @@ typedef PageIdentity = ({
 typedef ReadPageText = Future<List<TextBlock>> Function(RgbaImage image);
 typedef TranslateLines = Future<List<String>> Function(List<String> lines);
 
+bool isTranslationCacheKey(Object? key) {
+  if (key is! List ||
+      (key.length != 5 && key.length != 6) ||
+      [key[0], key[1], key[2], key[4]]
+          .any((value) => value is! String || value.length > 4096) ||
+      key[3] is! int ||
+      key[3] < 0) {
+    return false;
+  }
+  if (key.length == 5) return true;
+  final variant = key[5];
+  return !(key[4] as String).startsWith('@ocr:') &&
+      variant is Map &&
+      variant.length == 1 &&
+      variant['script'] is String &&
+      RegExp(r'^[a-f0-9]{64}$').hasMatch(variant['script']);
+}
+
 class PageTranslation extends ChangeNotifier {
   PageTranslation(this._path, this.readText,
       {this.renderStyle, TranslationPreparation? preparation})
@@ -95,8 +113,22 @@ class PageTranslation extends ChangeNotifier {
     send?.call();
   }
 
-  String _id(PageIdentity p, String lang) =>
-      jsonEncode([p.source, p.book, p.chapter, p.index, lang]);
+  String _id(PageIdentity p, String lang, [String? scriptDigest]) {
+    if (scriptDigest != null &&
+        (lang.startsWith('@ocr:') ||
+            !RegExp(r'^[a-f0-9]{64}$').hasMatch(scriptDigest))) {
+      throw const TranslationError('翻译脚本摘要无效');
+    }
+    return jsonEncode([
+      p.source,
+      p.book,
+      p.chapter,
+      p.index,
+      lang,
+      if (scriptDigest != null) {'script': scriptDigest}
+    ]);
+  }
+
   String _renderPrefix(String id, String digest) =>
       'translation-v1-${sha256.convert(utf8.encode(id))}-$digest';
   String _renderKey(
@@ -115,17 +147,18 @@ class PageTranslation extends ChangeNotifier {
       void Function()? beforeSend,
       bool manualSendBoundary = false,
       TranslationScope? scope,
+      String? scriptDigest,
       String? bookTitle}) {
     if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
     scope ??= TranslationScope.current;
     if (scope?.isCancelled == true) {
       return Future.error(const TranslationCancelledException());
     }
+    final id = _id(page, language, scriptDigest);
     if (bookTitle != null) {
       _db.execute('INSERT OR REPLACE INTO books VALUES (?, ?, ?)',
           [page.source, page.book, bookTitle]);
     }
-    final id = _id(page, language);
     final existing = _running[id];
     if (existing != null) {
       if (existing.scope.isCancelled) {
@@ -136,6 +169,7 @@ class PageTranslation extends ChangeNotifier {
             beforeSend: beforeSend,
             manualSendBoundary: manualSendBoundary,
             scope: scope,
+            scriptDigest: scriptDigest,
             bookTitle: bookTitle));
       }
       onJoin?.call();
@@ -156,23 +190,24 @@ class PageTranslation extends ChangeNotifier {
 
   Future<Uint8List?> cachedImage(
       PageIdentity page, String language, Future<Uint8List> Function() original,
-      {TranslationScope? scope}) {
+      {TranslationScope? scope, String? scriptDigest}) {
     if (_restoring) return Future.value(null);
     scope ??= TranslationScope.current;
-    final id = _id(page, language);
+    final id = _id(page, language, scriptDigest);
     final existing = _cacheReads[id];
     if (existing != null) {
       if (existing.scope.isCancelled) {
-        return existing.settled.future
-            .then((_) => cachedImage(page, language, original, scope: scope));
+        return existing.settled.future.then((_) => cachedImage(
+            page, language, original,
+            scope: scope, scriptDigest: scriptDigest));
       }
       return existing.join(scope, null);
     }
     if (_db.select(
         "SELECT 1 FROM results WHERE id=? AND blocks!='[]'", [id]).isEmpty)
       return Future.value(null);
-    return _start(_cacheReads, id, page, scope, null,
-        (_) => _cachedImage(page, language, original));
+    return _start(
+        _cacheReads, id, page, scope, null, (_) => _cachedImage(id, original));
   }
 
   Future<Uint8List?> _start(
@@ -207,9 +242,8 @@ class PageTranslation extends ChangeNotifier {
     return result;
   }
 
-  Future<Uint8List?> _cachedImage(PageIdentity page, String language,
-      Future<Uint8List> Function() original) async {
-    final id = _id(page, language);
+  Future<Uint8List?> _cachedImage(
+      String id, Future<Uint8List> Function() original) async {
     final row = _db.select(
         "SELECT digest, blocks FROM results WHERE id=? AND blocks!='[]'",
         [id]).firstOrNull;

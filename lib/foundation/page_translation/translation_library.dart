@@ -9,6 +9,7 @@ class TranslationEntry {
     final key = jsonDecode(id) as List;
     page = (source: key[0], book: key[1], chapter: key[2], index: key[3]);
     language = key[4];
+    scriptDigest = key.length == 6 ? key[5]['script'] as String : null;
     blocks = [
       for (final item in jsonDecode(rawBlocks) as List)
         TranslatedBlock.fromJson(item as Map)
@@ -18,13 +19,20 @@ class TranslationEntry {
   final String id, digest, rawBlocks, title;
   late final PageIdentity page;
   late final String language;
+  late final String? scriptDigest;
   late final List<TranslatedBlock> blocks;
 }
 
 extension TranslationLibrary on PageTranslation {
   // OCR rows share the cache table but are not completed translations.
   static const _visible = """CASE WHEN json_valid(r.id) THEN
-      json_array_length(r.id)=5 AND json_extract(r.id, '\$[4]') NOT LIKE '@ocr:%'
+      (json_array_length(r.id)=5 OR (json_array_length(r.id)=6
+        AND json_type(r.id, '\$[5]')='object'
+        AND (SELECT count(*) FROM json_each(r.id, '\$[5]'))=1
+        AND json_type(r.id, '\$[5].script')='text'
+        AND length(json_extract(r.id, '\$[5].script'))=64
+        AND json_extract(r.id, '\$[5].script') NOT GLOB '*[^0-9a-f]*'))
+      AND json_extract(r.id, '\$[4]') NOT LIKE '@ocr:%'
       ELSE 0 END""";
 
   List<String> get librarySources => _connection == null
@@ -114,7 +122,8 @@ extension TranslationLibrary on PageTranslation {
     final cached = <(String, String)>[];
     for (final id in ids) {
       final key = jsonDecode(id) as List;
-      if (key.length != 5 || key[4].toString().startsWith('@ocr:')) continue;
+      if (!isTranslationCacheKey(key) || key[4].toString().startsWith('@ocr:'))
+        continue;
       await _waitFor(id);
       if (_restoring) throw const TranslationError('翻译库正在恢复，请稍后重试');
       final row =

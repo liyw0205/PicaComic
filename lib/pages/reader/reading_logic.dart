@@ -62,8 +62,10 @@ class ComicReadingPageLogic extends StateController {
   MemoryImage? translatedImage;
   int? translatedIndex;
   String? translatedLanguage;
+  String? translatedScriptDigest;
   int? translatingGeneration;
   String? autoLanguage;
+  String? autoScriptDigest;
   int? originalIndex;
   final autoImages = <int, MemoryImage>{};
   Timer? _refreshTimer;
@@ -146,6 +148,7 @@ class ComicReadingPageLogic extends StateController {
   void _translationStyleChanged() {
     final page = translatedIndex;
     final language = translatedLanguage;
+    final scriptDigest = translatedScriptDigest;
     translatedImage = null;
     autoImages.clear();
     _displayScope.cancel();
@@ -167,7 +170,8 @@ class ComicReadingPageLogic extends StateController {
             data.translationPage(chapter, page),
             language,
             () => data.translationBytes(chapter, page, url),
-            scope: scope);
+            scope: scope,
+            scriptDigest: scriptDigest);
         if (isDisposed || generation != _displayGeneration) return;
         translatedImage = bytes == null ? null : MemoryImage(bytes);
         update();
@@ -177,8 +181,15 @@ class ComicReadingPageLogic extends StateController {
     }());
   }
 
-  void enableTranslationDisplay(String language) {
+  void enableTranslationDisplay(String language, {String? scriptDigest}) {
+    if (autoLanguage != language || autoScriptDigest != scriptDigest) {
+      autoImages.clear();
+      translatedImage = null;
+      translatedIndex = null;
+      translatedLanguage = translatedScriptDigest = null;
+    }
     autoLanguage = language;
+    autoScriptDigest = scriptDigest;
     originalIndex = null;
     if (!_observingTasks) {
       ReaderTranslationTasks.queue.addListener(refreshTranslations);
@@ -197,6 +208,7 @@ class ComicReadingPageLogic extends StateController {
     _displayScope = TranslationScope();
     _displayGeneration++;
     autoLanguage = null;
+    autoScriptDigest = null;
     autoImages.clear();
     originalIndex = null;
   }
@@ -217,6 +229,7 @@ class ComicReadingPageLogic extends StateController {
     }
     TranslationPreparation.instance.setVisible(this, pages);
     final language = autoLanguage;
+    final scriptDigest = autoScriptDigest;
     if (language == null || urls.isEmpty) return;
     final generation = ++_displayGeneration;
     _displayScope.cancel();
@@ -241,7 +254,8 @@ class ComicReadingPageLogic extends StateController {
               data.translationPage(chapter, i),
               language,
               () => data.translationBytes(chapter, i, url),
-              scope: scope);
+              scope: scope,
+              scriptDigest: scriptDigest);
           if (generation != _displayGeneration || isDisposed) return;
           if (bytes != null) {
             autoImages[i] = MemoryImage(bytes);
@@ -274,6 +288,7 @@ class ComicReadingPageLogic extends StateController {
     TranslationPreparation.instance.clearVisible(this);
     translatedImage = null;
     translatedIndex = null;
+    translatedLanguage = translatedScriptDigest = null;
     readerImages.reset();
     readerDisplay.reset();
     _loadGeneration++;

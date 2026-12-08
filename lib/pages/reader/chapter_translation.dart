@@ -199,6 +199,7 @@ class ReaderTranslationTasks {
       },
           beforeSend: beforeSend,
           manualSendBoundary: true,
+          scriptDigest: config.scriptDigest,
           bookTitle: book.title);
     };
   }

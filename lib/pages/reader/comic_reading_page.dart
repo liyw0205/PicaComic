@@ -616,7 +616,8 @@ class ComicReadingPage extends StatelessWidget {
           generation != logic.loadGeneration ||
           !ReaderTranslationTasks.queue
               .enabled(readingData.sourceKey, readingData.id)) return;
-      logic.enableTranslationDisplay(config.target);
+      logic.enableTranslationDisplay(config.target,
+          scriptDigest: config.scriptDigest);
       ReaderTranslationTasks.enqueue(
           readingData, chapter, logic.urls.length, config);
     } catch (_) {

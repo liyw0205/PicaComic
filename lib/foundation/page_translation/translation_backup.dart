@@ -20,12 +20,7 @@ void validateTranslationBackup(String path) {
     if (!tables.contains('results')) throw const FormatException('缺少译文数据表');
     for (final row in db.select('SELECT id, digest, blocks FROM results')) {
       final key = jsonDecode(row['id']);
-      if (key is! List ||
-          key.length != 5 ||
-          [key[0], key[1], key[2], key[4]]
-              .any((v) => v is! String || v.length > 4096) ||
-          key[3] is! int ||
-          key[3] < 0 ||
+      if (!isTranslationCacheKey(key) ||
           row['digest'] is! String ||
           !RegExp(r'^[a-f0-9]{64}$').hasMatch(row['digest'])) {
         throw const FormatException('译文页标识无效');

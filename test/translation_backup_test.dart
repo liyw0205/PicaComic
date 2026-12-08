@@ -71,11 +71,18 @@ void main() {
     await root.delete(recursive: true);
   });
 
-  void insert(String book, String text) {
+  void insert(String book, String text, {String? scriptDigest}) {
     final db = sqlite3.open('${root.path}/page_translation.db');
     try {
       db.execute('INSERT OR REPLACE INTO results VALUES (?, ?, ?)', [
-        jsonEncode(['source', book, 'chapter', 0, 'English']),
+        jsonEncode([
+          'source',
+          book,
+          'chapter',
+          0,
+          'English',
+          if (scriptDigest != null) {'script': scriptDigest}
+        ]),
         'a' * 64,
         jsonEncode([
           {
@@ -423,5 +430,30 @@ void main() {
     await recoverPendingDataRestore(root.path);
     expect((await TranslationConfig.load())?.script, scriptLocal.script);
     expect((await TranslationConfig.load())?.key, 'fixture-local-key');
+  });
+
+  test(
+      'translation archive keeps legacy and both script variants without source or Key',
+      () async {
+    final a = scriptIncoming.scriptDigest!, b = scriptLocal.scriptDigest!;
+    insert('variants', 'legacy');
+    insert('variants', 'first script', scriptDigest: a);
+    insert('variants', 'second script', scriptDigest: b);
+    final path =
+        await export('script-variant-results', {BackupCategory.translations});
+    await library.clearResults();
+    insert('variants', 'local correction', scriptDigest: a);
+    expect(await importDataResult(path), DataImportResult.imported);
+    final entries = library.libraryEntries();
+    expect(entries, hasLength(3));
+    expect(entries.map((e) => e.scriptDigest).toSet(), {null, a, b});
+    expect(
+        entries
+            .singleWhere((e) => e.scriptDigest == a)
+            .blocks
+            .single
+            .translation,
+        'local correction');
+    expect((await TranslationConfig.load())?.key, 'local-key');
   });
 }
