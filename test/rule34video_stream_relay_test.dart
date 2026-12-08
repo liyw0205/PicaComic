@@ -8,6 +8,42 @@ import 'package:pica_comic/network/rule34video/stream_relay.dart';
 
 HttpClient _client() => ProxyHttpOverrides(null).createHttpClient(null);
 
+// Exercise redirect policy with loopback HTTP fixtures, not production TLS.
+class _HttpsFixtureClient implements HttpClient {
+  _HttpsFixtureClient(this.hosts);
+
+  final Map<String, int> hosts;
+  final delegate = _client();
+  final requested = <Uri>[];
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) {
+    requested.add(url);
+    final port = hosts[url.host];
+    if (url.scheme == 'http' &&
+        url.host == '127.0.0.1' &&
+        hosts.values.contains(url.port)) {
+      return delegate.openUrl(method, url);
+    }
+    if (url.scheme != 'https' || port == null) {
+      throw StateError('Unexpected fixture destination');
+    }
+    return delegate.openUrl(
+        method, url.replace(scheme: 'http', host: '127.0.0.1', port: port));
+  }
+
+  @override
+  set autoUncompress(bool value) => delegate.autoUncompress = value;
+  @override
+  set connectionTimeout(Duration? value) => delegate.connectionTimeout = value;
+  @override
+  set idleTimeout(Duration value) => delegate.idleTimeout = value;
+  @override
+  void close({bool force = false}) => delegate.close(force: force);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late HttpServer origin;
@@ -116,7 +152,8 @@ void main() {
     expect(received, isEmpty);
   });
 
-  test('same-origin redirects work, cross-origin redirects do not', () async {
+  test('same-origin redirects work, insecure cross-origin redirects do not',
+      () async {
     serve = (req) async {
       if (req.uri.path == '/video') {
         req.response.statusCode = 302;
@@ -138,6 +175,118 @@ void main() {
     expect(received.length, 1);
     expect(
         LogManager.logs.last.content, 'Stream redirect rejected: crossOrigin');
+  });
+
+  test('HTTPS CDN redirects preserve Range without copying credentials',
+      () async {
+    final cdn = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final client =
+        _HttpsFixtureClient({'entry.test': origin.port, 'cdn.test': cdn.port});
+    final cdnRequests = <HttpRequest>[];
+    cdn.listen((req) async {
+      cdnRequests.add(req);
+      if (req.method == 'HEAD') {
+        req.response.contentLength = 4;
+      } else {
+        req.response.statusCode = 206;
+        req.response.headers.set('Content-Range', 'bytes 1-2/4');
+        req.response.contentLength = 2;
+        req.response.add([2, 3]);
+      }
+      await req.response.close();
+    });
+    try {
+      await relay.close();
+      relay = await R34StreamRelay.start(
+          Uri.parse('https://entry.test/video?token=secret'),
+          client: client);
+      serve = (req) async {
+        req.response.statusCode = 302;
+        req.response.headers.set('Set-Cookie', 'private=secret');
+        req.response.headers.set('Location', 'https://cdn.test/media?cdn=1');
+        await req.response.close();
+      };
+      final (status, bytes, headers) = await request(headers: {
+        'Range': 'bytes=1-2',
+        'If-Range': 'etag-fixture',
+        'Cookie': 'session=secret',
+        'Authorization': 'Bearer secret'
+      });
+      expect(status, 206);
+      expect(bytes, [2, 3]);
+      expect(headers.value('Content-Range'), 'bytes 1-2/4');
+      expect(
+          client.requested.map((uri) => uri.host), ['entry.test', 'cdn.test']);
+      expect(cdnRequests, hasLength(1));
+      final incoming = cdnRequests.single;
+      expect(incoming.uri.query, 'cdn=1');
+      expect(incoming.headers.value('Cookie'), isNull);
+      expect(incoming.headers.value('Authorization'), isNull);
+      expect(incoming.headers.value('Range'), 'bytes=1-2');
+      expect(incoming.headers.value('If-Range'), 'etag-fixture');
+      expect(incoming.headers.value('Referer'), 'https://rule34video.com/');
+      expect(headers.value('Set-Cookie'), isNull);
+      final (headStatus, headBytes, headHeaders) =
+          await request(method: 'HEAD');
+      expect(headStatus, 200);
+      expect(headBytes, isEmpty);
+      expect(headHeaders.contentLength, 4);
+      expect(cdnRequests.last.method, 'HEAD');
+    } finally {
+      await relay.close();
+      await cdn.close(force: true);
+    }
+  });
+
+  test(
+      'HTTPS redirects reject downgrades and invalid targets before requesting',
+      () async {
+    final client = _HttpsFixtureClient({'entry.test': origin.port});
+    await relay.close();
+    relay = await R34StreamRelay.start(
+        Uri.parse('https://entry.test/video?token=secret'),
+        client: client);
+    for (final location in [
+      'http://cdn.test/video',
+      'http://entry.test/video',
+      'https://user:secret@cdn.test/video',
+      'https://cdn.test/video#fragment',
+      'file:///video.mp4',
+      'javascript:alert(1)',
+      'https:///video.mp4'
+    ]) {
+      serve = (req) async {
+        req.response.statusCode = 302;
+        req.response.headers.set('Location', location);
+        await req.response.close();
+      };
+      client.requested.clear();
+      expect((await request()).$1, 502, reason: location);
+      expect(client.requested, hasLength(1), reason: location);
+    }
+  });
+
+  test('HTTPS CDN hop cannot downgrade to the initial HTTP origin', () async {
+    final client = _HttpsFixtureClient({'cdn.test': origin.port});
+    await relay.close();
+    relay = await R34StreamRelay.start(
+        Uri.parse('http://127.0.0.1:${origin.port}/video'),
+        client: client);
+    serve = (req) async {
+      if (req.uri.path == '/final') {
+        req.response.add([9]);
+      } else {
+        req.response.statusCode = 302;
+        req.response.headers.set(
+            'Location',
+            req.uri.path == '/video'
+                ? 'https://cdn.test/cdn'
+                : 'http://127.0.0.1:${origin.port}/final');
+      }
+      await req.response.close();
+    };
+    expect((await request()).$1, 502);
+    expect(client.requested, hasLength(2));
   });
 
   test('redirect loops are bounded and invalid targets are rejected', () async {

@@ -127,26 +127,29 @@ class R34StreamRelay {
           await response.listen((_) {}).cancel();
           _requests.remove(request);
           final next = location == null ? null : target.resolve(location);
-          // Do not pass stream credentials or headers to another origin.
-          if (redirects == 4 ||
-              next == null ||
-              next.origin != _target.origin ||
-              next.userInfo.isNotEmpty ||
-              next.hasFragment) {
-            final reason = redirects == 4
-                ? 'limit'
-                : next == null
-                    ? 'missingLocation'
-                    : next.origin != _target.origin
-                        ? 'crossOrigin'
-                        : next.userInfo.isNotEmpty
-                            ? 'credentials'
-                            : 'fragment';
+          // CDN hops use only the returned URL and freshly built public headers.
+          final reason = redirects == 4
+              ? 'limit'
+              : next == null
+                  ? 'missingLocation'
+                  : !{'http', 'https'}.contains(next.scheme) ||
+                          next.host.isEmpty
+                      ? 'invalidLocation'
+                      : next.userInfo.isNotEmpty
+                          ? 'credentials'
+                          : next.hasFragment
+                              ? 'fragment'
+                              : next.scheme != 'https' &&
+                                      (target.scheme == 'https' ||
+                                          next.origin != target.origin)
+                                  ? 'crossOrigin'
+                                  : null;
+          if (reason != null) {
             Log.warning('Video', 'Stream redirect rejected: $reason');
             outgoing.statusCode = HttpStatus.badGateway;
             return;
           }
-          target = next;
+          target = next!;
           continue;
         }
         outgoing.statusCode = response.statusCode;
