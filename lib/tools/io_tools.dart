@@ -286,14 +286,14 @@ Future<void> moveDirectory(Directory source, Directory destination) async {
   }
 }
 
-///检查下载目录是否可用, 不可用则重置
+///检查下载目录是否可用，暂时不可用时保留用户配置。
 Future<void> checkDownloadPath() async {
   var path = appdata.settings[22];
   if (path != "") {
     var directory = Directory(path);
     if (!await directory.exists()) {
-      appdata.settings[22] = "";
-      await appdata.updateSettings();
+      Log.warning('Download',
+          'Configured download directory is unavailable; keeping its setting');
     }
   }
 }
