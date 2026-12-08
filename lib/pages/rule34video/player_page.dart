@@ -21,20 +21,40 @@ class R34PlayerPage extends StatefulWidget {
       {required this.video,
       required this.playback,
       this.onProgress,
+      this.onSaveForSwitch,
+      this.exitResult,
       this.externalOpener,
       super.key});
 
   final R34Video video;
   final R34Playback playback;
   final ValueChanged<R34Playback>? onProgress;
+  final Future<void> Function()? onSaveForSwitch;
+  final Future<bool>? exitResult;
   final Future<bool> Function()? externalOpener;
 
   @override
-  State<R34PlayerPage> createState() => _R34PlayerPageState();
+  State<R34PlayerPage> createState() => R34PlayerPageState();
 }
 
-class _R34PlayerPageState extends State<R34PlayerPage>
+class R34PlayerPageState extends State<R34PlayerPage>
     with WidgetsBindingObserver {
+  static R34PlayerPageState? active;
+  TransitionRoute<dynamic>? route;
+  String get videoId => widget.video.id;
+  Future<bool> get exited => widget.exitResult ?? Future<bool>.value(false);
+
+  Future<bool> saveForSwitch() async {
+    if (_departed || widget.onSaveForSwitch == null) return false;
+    try {
+      await widget.onSaveForSwitch!();
+      return !_departed;
+    } catch (error) {
+      Log.warning('Video', 'Watch state save failed: ${error.runtimeType}');
+      return false;
+    }
+  }
+
   R34Playback get _playback => widget.playback;
   bool _fullscreen = false;
   bool _changedSystemUi = false;
@@ -48,6 +68,7 @@ class _R34PlayerPageState extends State<R34PlayerPage>
   @override
   void initState() {
     super.initState();
+    active = this;
     WidgetsBinding.instance.addObserver(this);
     _playback.addListener(_changed);
     unawaited(_playback.load());
@@ -57,6 +78,13 @@ class _R34PlayerPageState extends State<R34PlayerPage>
     if (!mounted || _departed) return;
     widget.onProgress?.call(_playback);
     setState(() {});
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final current = ModalRoute.of(context);
+    route = current is TransitionRoute<dynamic> ? current : null;
   }
 
   @override
@@ -165,6 +193,7 @@ class _R34PlayerPageState extends State<R34PlayerPage>
   @override
   void dispose() {
     _departed = true;
+    if (identical(active, this)) active = null;
     WidgetsBinding.instance.removeObserver(this);
     _playback.removeListener(_changed);
     widget.onProgress?.call(_playback);

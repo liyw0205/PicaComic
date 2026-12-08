@@ -15,6 +15,8 @@ import 'package:pica_comic/foundation/local_library/scan.dart';
 import 'package:pica_comic/network/custom_download_model.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/network/rule34video/download.dart';
+import 'package:pica_comic/network/rule34video/models.dart';
 
 class _Downloaded extends Fake implements DownloadedItem {
   _Downloaded(this.type);
@@ -68,6 +70,55 @@ void main() {
     return File('${root.path}/original.png')
         .writeAsBytes(image.encodePng(pixels));
   }
+
+  test('disabled video source resolves namespaced download ID and local cover',
+      () async {
+    final video = R34Video(
+        id: '42/fixture',
+        title: 'Video',
+        poster: 'https://cover.invalid/video',
+        sources: []);
+    final downloads = _Downloads(root.path)
+      ..comics['rule34video-42'] = R34DownloadedVideo(video, '720p', 1);
+    final cover = await png(width: 160, height: 90);
+    await cover.copy('${root.path}/cover.png');
+    final resolver = HistoryWidgetCoverResolver(
+        downloads: downloads,
+        findCache: (_) => throw StateError('Download should be preferred'));
+    final found =
+        await resolver.resolve(History.fromModel(model: video, ep: 0, page: 0));
+    expect(found!.path, '${root.path}/cover.png');
+    expect(downloads.ids, ['rule34video-42']);
+  });
+
+  test(
+      'video raw cache works offline and wrong downloaded type cannot supply cover',
+      () async {
+    final cover = await png();
+    final cached = await cover.copy('${cache.path}/video.png');
+    final video = R34Video(
+        id: '42/fixture',
+        title: 'Video',
+        poster: 'https://cover.invalid/video',
+        sources: []);
+    final downloads = _Downloads(root.path)
+      ..comics['rule34video-42'] = _Downloaded(DownloadType.picacg);
+    await cover.copy('${root.path}/cover.png');
+    final keys = <String>[];
+    final resolver = HistoryWidgetCoverResolver(
+        downloads: downloads,
+        cacheDirectory: cache,
+        findCache: (key) async {
+          keys.add(key);
+          return key == video.poster ? cached.path : null;
+        });
+    expect(
+        (await resolver
+                .resolve(History.fromModel(model: video, ep: 0, page: 0)))!
+            .path,
+        cached.path);
+    expect(keys, ['rule34video${video.poster}', video.poster]);
+  });
 
   test(
       'real decoder downsizes pixels, deduplicates PNG and leaves source intact',

@@ -38,6 +38,13 @@ class _Favorites extends LocalFavoritesManager {
       super.addComic(folder, comic, order, false);
 }
 
+class _PendingWatchStore extends R34WatchStore {
+  _PendingWatchStore() : super('unused');
+  final pending = Completer<R34WatchState?>();
+  @override
+  Future<R34WatchState?> read(String id) => pending.future;
+}
+
 void main() {
   late Directory dataRoot;
   late Directory root;
@@ -350,6 +357,31 @@ video_url_text: '720p', preview_url: '' };</script>'''));
     expect(task.id, 'rule34video-42');
     expect(task.quality, '720p');
     expect(jsonEncode(task.toMap()), isNot(contains('token=secret')));
+  });
+
+  detailTest(
+      'obsolete widget click after preference read cannot create a player',
+      (tester) async {
+    await mount(tester);
+    final waiting = _PendingWatchStore();
+    final check = Completer<bool>();
+    var created = false, opened = false;
+    final opening = openR34VideoPlayer(App.globalContext!, fixtureVideo(),
+        store: waiting,
+        isCurrent: () => check.future,
+        onOpened: () => opened = true,
+        playbackBuilder: (saved) {
+          created = true;
+          return buildPlayer(saved);
+        });
+    waiting.pending.complete(null);
+    check.complete(false);
+    await opening;
+    await tester.pump();
+    expect(created, isFalse);
+    expect(opened, isFalse);
+    expect(find.byType(R34PlayerPage), findsNothing);
+    expect(R34PlayerPageState.active, isNull);
   });
 
   detailTest('resume opens only one player and persists progress when popped',

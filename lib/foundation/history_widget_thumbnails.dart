@@ -10,6 +10,8 @@ import '../network/custom_download_model.dart';
 import '../network/download.dart';
 import '../network/hitomi_network/hitomi_models.dart';
 import '../network/jm_network/jm_image.dart';
+import '../network/rule34video/download.dart';
+import '../network/rule34video/models.dart';
 import '../tools/atomic_file.dart';
 import 'cache_manager.dart';
 import 'history.dart';
@@ -58,11 +60,14 @@ class HistoryWidgetCoverResolver {
       final id = _downloadId(history, entry.identity.sourceKey!, downloads);
       if (id != null && downloads.path != null && downloads.isExists(id)) {
         final comic = await downloads.getComicOrNull(id);
-        final matches = history.type.value >= 0 && history.type.value <= 5
-            ? comic?.type.index == history.type.value
-            : comic is CustomDownloadedItem &&
-                comic.sourceKey == entry.identity.sourceKey &&
-                comic.comicId == history.target;
+        final matches = entry.identity.videoId != null
+            ? comic is R34DownloadedVideo &&
+                comic.video.number == entry.identity.videoId!.split('/').first
+            : history.type.value >= 0 && history.type.value <= 5
+                ? comic?.type.index == history.type.value
+                : comic is CustomDownloadedItem &&
+                    comic.sourceKey == entry.identity.sourceKey &&
+                    comic.comicId == history.target;
         if (matches) {
           final file = await _safeFile(
               downloads.getCover(id).path, Directory(downloads.path!));
@@ -80,7 +85,8 @@ class HistoryWidgetCoverResolver {
     if (cover.isEmpty) return null;
     final cached = await _cached('${entry.identity.sourceKey}$cover');
     if (cached != null) return cached;
-    if (history.type.value >= 0 && history.type.value <= 5) {
+    if (history.type.value >= 0 && history.type.value <= 5 ||
+        entry.identity.videoId != null) {
       return _cached(cover);
     }
     return null;
@@ -97,6 +103,10 @@ class HistoryWidgetCoverResolver {
   static String? _downloadId(
       History history, String sourceKey, DownloadManager downloads) {
     final target = history.target;
+    if (sourceKey == rule34videoKey) {
+      final id = r34HistoryVideoId(target);
+      return id == null ? null : r34DownloadId(id.split('/').first);
+    }
     return switch (history.type.value) {
       0 => target,
       1 => () {

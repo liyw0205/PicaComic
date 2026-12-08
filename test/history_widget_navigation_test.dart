@@ -21,6 +21,13 @@ import 'package:pica_comic/foundation/local_library/index.dart';
 import 'package:pica_comic/foundation/local_library/library.dart';
 import 'package:pica_comic/foundation/local_library/location.dart';
 import 'package:pica_comic/foundation/local_library/scan.dart';
+import 'package:pica_comic/foundation/rule34video_state.dart';
+import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/network/rule34video/download.dart';
+import 'package:pica_comic/network/rule34video/models.dart';
+import 'package:pica_comic/pages/rule34video/player_page.dart';
+import 'package:pica_comic/pages/rule34video/video_page.dart';
+import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/pages/reader/history_widget_navigation.dart';
 import 'package:pica_comic/pages/reader/history_widget_reader.dart';
@@ -33,9 +40,17 @@ import 'package:pica_comic/tools/history_widget_platform.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/rule34video_player_fakes.dart';
+
 class _History extends HistoryManager {
   _History() : super.create();
   bool fail = false;
+  bool failVideo = false;
+  @override
+  Future<void> addHistory(History history) =>
+      failVideo && history.type.value == rule34videoKey.hashCode
+          ? Future.error(StateError('fixture video save failure'))
+          : super.addHistory(history);
   @override
   Future<void> saveData() async {}
   @override
@@ -65,6 +80,16 @@ class _Platform extends HistoryWidgetPlatform {
         eventId: '12345678-1234-1234-1234-123456789abc/$sequence',
         identity: HistoryWidgetIdentity(
             type: -1, sourceKey: 'local-folder', target: book));
+    listener?.call();
+  }
+
+  void clickVideo(int sequence, String id) {
+    pending = HistoryWidgetLaunch(
+        eventId: '12345678-1234-1234-1234-123456789abc/$sequence',
+        identity: HistoryWidgetIdentity(
+            type: rule34videoKey.hashCode,
+            sourceKey: rule34videoKey,
+            target: 'rule34video:$id'));
     listener?.call();
   }
 }
@@ -118,6 +143,7 @@ void main() {
   late HistoryManager? oldHistory;
   late GlobalKey<NavigatorState>? oldMainKey;
   late bool oldAuthLock, oldAuthInitial;
+  final downloadedVideos = <String, R34DownloadedVideo>{};
 
   setUpAll(() async {
     suite = await Directory.systemTemp.createTemp('widget-navigation-suite-');
@@ -170,7 +196,10 @@ void main() {
     second = await book('Second');
     platform = _Platform();
     navigation = HistoryWidgetNavigation(
-        reader: HistoryWidgetReader(localLibrary: LocalLibrary(index, images)));
+        reader: HistoryWidgetReader(
+            localLibrary: LocalLibrary(index, images),
+            loadDownloadedVideo: (id) async =>
+                downloadedVideos[id.split('/').first]));
     controller = HistoryWidgetLaunchController(
         platform: platform,
         isReady: () => navigation.isReady,
@@ -184,6 +213,7 @@ void main() {
     await controller.close();
     await DataMaintenance.waitForIdle();
     images.close();
+    downloadedVideos.clear();
     index.close();
     history.close();
     HistoryManager.cache = oldHistory;
@@ -239,6 +269,151 @@ void main() {
     addTearDown(launches.close);
     return platform;
   }
+
+  Future<FakeR34Platform> videos() async {
+    final previousPlatform = VideoPlayerPlatform.instance;
+    final previousPath = DownloadManager().path;
+    final playerPlatform = FakeR34Platform();
+    VideoPlayerPlatform.instance = playerPlatform;
+    DownloadManager().path = root.path;
+    addTearDown(() {
+      VideoPlayerPlatform.instance = previousPlatform;
+      DownloadManager().path = previousPath;
+    });
+    for (final id in ['42/fixture', '43/other']) {
+      final video =
+          R34Video(id: id, title: 'Video $id', poster: '', sources: []);
+      final local = R34DownloadedVideo(video, '720p', 10)
+        ..directory = id.split('/').first;
+      downloadedVideos[video.number] = local;
+      final file = File(local.filePath(root.path));
+      await file.parent.create(recursive: true);
+      await file.writeAsBytes([1, 2, 3]);
+      await history.addHistory(History.fromModel(model: video, ep: 0, page: 0));
+      final store = R34WatchStore.instance;
+      final owner = store.claim(id);
+      await store.save(
+          R34WatchState(
+              id: id,
+              position: const Duration(seconds: 17),
+              duration: const Duration(seconds: 120),
+              quality: '720p'),
+          owner);
+      store.release(id, owner);
+    }
+    return playerPlatform;
+  }
+
+  testWidgets(
+      'cold disabled video click resumes current state and deduplicates live player',
+      (tester) async {
+    await tester.runAsync(() async {
+      final native = await videos();
+      platform.clickVideo(1, '42/fixture');
+      await mount(tester);
+      await drive(tester, () => native.seeks.isNotEmpty && navigation.isReady);
+      final active = R34PlayerPageState.active!;
+      expect(native.sources.single.sourceType, DataSourceType.file);
+      expect(native.seeks.first.$2, const Duration(seconds: 17));
+      expect(ComicReadingPage.active, isNull);
+      platform.clickVideo(2, '42/changed-slug');
+      await drive(tester, () => platform.pending == null);
+      expect(R34PlayerPageState.active, same(active));
+      expect(native.sources, hasLength(1));
+      App.globalBack();
+      await drive(tester,
+          () => R34PlayerPageState.active == null && navigation.isReady);
+      expect(await active.exited, isTrue);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    });
+  });
+
+  testWidgets(
+      'widget switches comic to video and video to another video without stacking',
+      (tester) async {
+    await tester.runAsync(() async {
+      final native = await videos();
+      await mount(tester);
+      final comic = ComicReadingPage(first, 3, 1);
+      unawaited(App.globalTo(() => comic));
+      await drive(
+          tester, () => ComicReadingPage.active == comic && navigation.isReady);
+      platform.clickVideo(1, '42/fixture');
+      await drive(
+          tester,
+          () =>
+              R34PlayerPageState.active?.videoId == '42/fixture' &&
+              native.sources.isNotEmpty &&
+              navigation.isReady);
+      expect(await comic.exited, isTrue);
+      expect(ComicReadingPage.active, isNull);
+      final firstPlayer = R34PlayerPageState.active!;
+      platform.clickVideo(2, '43/other');
+      await drive(
+          tester,
+          () =>
+              R34PlayerPageState.active?.videoId == '43/other' &&
+              native.sources.length == 2 &&
+              navigation.isReady);
+      expect(await firstPlayer.exited, isTrue);
+      expect(native.disposed, contains(1));
+      expect(
+          navigation.observer.routes.where((route) =>
+              route is AppPageRoute && route.label == 'R34PlayerPage'),
+          hasLength(1));
+      final secondPlayer = R34PlayerPageState.active!;
+      platform.click(3, second.id);
+      await drive(
+          tester, () => ComicReadingPage.active?.readingData.id == second.id);
+      expect(await secondPlayer.exited, isTrue);
+      expect(R34PlayerPageState.active, isNull);
+      final reader = ComicReadingPage.active!;
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      expect(await reader.exited, isTrue);
+    });
+  });
+
+  testWidgets(
+      'video over a comic can switch; failed video save retains both current pages',
+      (tester) async {
+    await tester.runAsync(() async {
+      final native = await videos();
+      await mount(tester);
+      final comic = ComicReadingPage(first, 3, 1);
+      unawaited(App.globalTo(() => comic));
+      await drive(
+          tester, () => ComicReadingPage.active == comic && navigation.isReady);
+      final local = downloadedVideos['42']!;
+      unawaited(openR34VideoPlayer(App.globalContext!, local.video,
+          downloaded: local, allowNetwork: false));
+      await drive(tester, () => native.seeks.isNotEmpty && navigation.isReady);
+      final player = R34PlayerPageState.active!;
+      native.positions[1] = const Duration(seconds: 25);
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      await tester.pump();
+      history.failVideo = true;
+      platform.click(1, second.id);
+      await drive(
+          tester, () => native.paused.isNotEmpty && platform.pending == null);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(R34PlayerPageState.active, same(player));
+      expect(ComicReadingPage.active, same(comic));
+      expect(player.route!.isCurrent, isTrue);
+      history.failVideo = false;
+      platform.click(2, second.id);
+      await drive(
+          tester, () => ComicReadingPage.active?.readingData.id == second.id);
+      expect(await player.exited, isTrue);
+      expect(await comic.exited, isTrue);
+      expect(R34PlayerPageState.active, isNull);
+      final reader = ComicReadingPage.active!;
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      expect(await reader.exited, isTrue);
+    });
+  });
 
   testWidgets(
       'download notification opens the existing popup without disposing the reader and reuses it',

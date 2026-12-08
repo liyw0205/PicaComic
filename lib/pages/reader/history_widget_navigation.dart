@@ -16,6 +16,8 @@ import '../auth_page.dart';
 import '../comic_page.dart';
 import '../local_library_page.dart';
 import '../main_page.dart';
+import '../rule34video/player_page.dart';
+import '../rule34video/video_page.dart';
 import 'comic_reading_page.dart';
 import 'history_widget_reader.dart';
 
@@ -121,10 +123,13 @@ class HistoryWidgetNavigation {
       return false;
     }
     final active = ComicReadingPage.active;
+    final video = R34PlayerPageState.active;
     final innerTop = _inner?.routes.lastOrNull;
     return (innerTop is! TransitionRoute ||
             innerTop.animation?.status == AnimationStatus.completed) &&
-        (active == null || active.route?.isCurrent == true);
+        (video != null
+            ? video.route?.isCurrent == true
+            : active == null || active.route?.isCurrent == true);
   }
 
   void start() {
@@ -183,7 +188,17 @@ class HistoryWidgetNavigation {
     final identity = work.launch.identity;
     if (!await work.checkCurrent() || !isReady) return;
     final previous = ComicReadingPage.active;
-    if (previous != null && _sameBook(previous, identity)) return;
+    final previousVideo = R34PlayerPageState.active;
+    if (previousVideo != null &&
+        identity.videoId?.split('/').first ==
+            previousVideo.videoId.split('/').first) {
+      return;
+    }
+    if (previousVideo == null &&
+        previous != null &&
+        _sameBook(previous, identity)) {
+      return;
+    }
     final result =
         await _reader.prepare(identity, isCurrent: () => work.isCurrent);
     if (!await work.checkCurrent()) {
@@ -198,12 +213,46 @@ class HistoryWidgetNavigation {
     try {
       if (!session.isCurrent ||
           !isReady ||
-          !identical(ComicReadingPage.active, previous)) {
+          !identical(ComicReadingPage.active, previous) ||
+          !identical(R34PlayerPageState.active, previousVideo)) {
         return;
       }
-      if (session.position() == null) {
+      if (session.video == null && session.position() == null) {
         _details(identity);
         return;
+      }
+      if (previousVideo != null) {
+        final saved = await previousVideo.saveForSwitch();
+        if (!await work.checkCurrent() ||
+            !session.isCurrent ||
+            !isReady ||
+            !identical(R34PlayerPageState.active, previousVideo) ||
+            !identical(ComicReadingPage.active, previous)) {
+          return;
+        }
+        if (!saved) {
+          showToast(message: '播放记录保存失败');
+          return;
+        }
+        final route = previousVideo.route;
+        if (route == null || !route.isCurrent || route.navigator == null) {
+          return;
+        }
+        await route.navigator!.maybePop();
+        if (route.isCurrent) return;
+        await route.completed;
+        await WidgetsBinding.instance.endOfFrame;
+        if (!await previousVideo.exited) {
+          showToast(message: '播放记录保存失败');
+          return;
+        }
+        if (!await work.checkCurrent() ||
+            !session.isCurrent ||
+            !isReady ||
+            R34PlayerPageState.active != null ||
+            !identical(ComicReadingPage.active, previous)) {
+          return;
+        }
       }
       if (previous != null) {
         // Save while the old reader is still usable; failed persistence must not close it.
@@ -235,8 +284,30 @@ class HistoryWidgetNavigation {
       await WidgetsBinding.instance.endOfFrame;
       if (!await work.checkCurrent() ||
           !session.isCurrent ||
+          !isReady ||
+          R34PlayerPageState.active != null ||
           ComicReadingPage.active != null ||
           StateController.findOrNull<ComicReadingPageLogic>() != null) {
+        return;
+      }
+      if (session.video != null) {
+        final context = App.globalContext;
+        if (context == null || !context.mounted) return;
+        final opened = Completer<void>();
+        final playing = openR34VideoPlayer(context, session.video!,
+            downloaded: session.downloadedVideo,
+            allowNetwork: session.videoNetwork?.isAvailable == true,
+            network: session.videoNetwork,
+            isCurrent: () async =>
+                await work.checkCurrent() && session.isCurrent && isReady,
+            onOpened: () => opened.complete());
+        unawaited(playing.then<void>((_) {
+          if (!opened.isCompleted) opened.complete();
+        }, onError: (Object error, StackTrace stack) {
+          if (!opened.isCompleted) opened.completeError(error, stack);
+          showToast(message: '播放记录保存失败');
+        }));
+        await opened.future;
         return;
       }
       final position = session.position();

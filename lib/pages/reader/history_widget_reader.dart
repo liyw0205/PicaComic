@@ -17,6 +17,10 @@ import '../../network/hitomi_network/hitomi_models.dart';
 import '../../network/jm_network/jm_network.dart';
 import '../../network/nhentai_network/nhentai_main_network.dart';
 import '../../network/res.dart';
+import '../../network/rule34video/download.dart';
+import '../../network/rule34video/models.dart';
+import '../../network/rule34video/rule34video_network.dart';
+import '../rule34video/video_page.dart';
 import 'comic_reading_page.dart';
 
 String _session(ComicSource source) {
@@ -59,6 +63,7 @@ class HistoryWidgetReadSession {
   HistoryWidgetReadSession._(
       this.identity, this.history, this._source, this._allowed, this._sources) {
     _fingerprint = _source == null ? null : _session(_source);
+    _sourceEpoch = _source?.requestEpoch.value;
     _jm = identity.sourceKey == 'jm' ? JmNetwork() : null;
     _jmGeneration = _jm?.commentSessionGeneration;
     HistoryManager.readingChanges.addListener(_historyChanged);
@@ -70,11 +75,15 @@ class HistoryWidgetReadSession {
   final bool Function() _allowed;
   final List<ComicSource> Function() _sources;
   late final String? _fingerprint;
+  late final int? _sourceEpoch;
   late final JmNetwork? _jm;
   late final int? _jmGeneration;
   bool _closed = false;
   bool _deleted = false;
   late ReadingData data;
+  R34Video? video;
+  R34DownloadedVideo? downloadedVideo;
+  Rule34VideoNetwork? videoNetwork;
   int? knownPages;
 
   History? _record() {
@@ -91,7 +100,12 @@ class HistoryWidgetReadSession {
 
   bool get isCurrent {
     if (_closed || _deleted || !_allowed() || _record() == null) return false;
-    if (_source == null) return identity.type == -1;
+    if (_source == null) {
+      return identity.type == -1 ||
+          identity.videoId != null &&
+              downloadedVideo != null &&
+              !_sources().any((source) => source.key == rule34videoKey);
+    }
     final matches = _sources()
         .where((source) =>
             source.key == identity.sourceKey ||
@@ -101,6 +115,7 @@ class HistoryWidgetReadSession {
         .toList();
     return matches.length == 1 &&
         identical(matches.single, _source) &&
+        _source.requestEpoch.value == _sourceEpoch &&
         _session(_source) == _fingerprint &&
         (_jm == null ||
             identical(JmNetwork.cache, _jm) &&
@@ -109,6 +124,7 @@ class HistoryWidgetReadSession {
 
   ({int ep, int page})? position() {
     if (!isCurrent) return null;
+    if (identity.videoId != null) return null;
     final current = _record()!;
     if (current.ep < 1 || current.page < 1) return null;
     if (data is LocalFolderReadingData) {
@@ -150,13 +166,17 @@ class HistoryWidgetReader {
     Future<Res<NhentaiComic>> Function(String)? loadNhentai,
     List<ComicSource> Function()? sources,
     LocalLibrary? localLibrary,
+    Future<R34DownloadedVideo?> Function(String)? loadDownloadedVideo,
+    Rule34VideoNetwork Function(ComicSource)? videoNetwork,
   })  : _loadChapters = loadChapters ?? FollowUpdateSourceLoader().load,
         _loadEh = loadEh ?? ((target) => EhNetwork().getGalleryInfo(target)),
         _loadHitomi = loadHitomi ?? ((id) => HiNetwork().getComicInfo(id)),
         _loadNhentai =
             loadNhentai ?? ((id) => NhentaiNetwork().getComicInfo(id)),
         _sources = sources ?? (() => ComicSource.sources),
-        _localLibrary = localLibrary;
+        _localLibrary = localLibrary,
+        _loadDownloadedVideo = loadDownloadedVideo ?? findR34DownloadedVideo,
+        _videoNetwork = videoNetwork ?? Rule34VideoNetwork.forSource;
 
   final Future<Res<FollowUpdateSnapshot>> Function(String, String)
       _loadChapters;
@@ -165,6 +185,8 @@ class HistoryWidgetReader {
   final Future<Res<NhentaiComic>> Function(String) _loadNhentai;
   final List<ComicSource> Function() _sources;
   final LocalLibrary? _localLibrary;
+  final Future<R34DownloadedVideo?> Function(String) _loadDownloadedVideo;
+  final Rule34VideoNetwork Function(ComicSource) _videoNetwork;
 
   Future<Res<HistoryWidgetReadSession>> prepare(HistoryWidgetIdentity identity,
       {required bool Function() isCurrent}) async {
@@ -186,6 +208,42 @@ class HistoryWidgetReader {
                   source.intKey == identity.type)
           .take(2)
           .toList();
+      final videoId = identity.videoId;
+      if (videoId != null) {
+        if (matches.length > 1 ||
+            matches.isNotEmpty &&
+                (matches.single.key != rule34videoKey ||
+                    matches.single.intKey != identity.type)) {
+          return const Res.error('来源已移除或身份不明确');
+        }
+        session = HistoryWidgetReadSession._(
+            identity, history!, matches.firstOrNull, isCurrent, _sources);
+        final local = await _loadDownloadedVideo(videoId);
+        if (local != null && local.video.number != videoId.split('/').first) {
+          throw const FormatException('Video identity mismatch');
+        }
+        session.downloadedVideo = local;
+        if (!session.isCurrent) {
+          session.close();
+          return const Res.error('续读请求已变化');
+        }
+        R34Video? video = local?.video;
+        if (matches.isNotEmpty) {
+          final client = _videoNetwork(matches.single);
+          session.videoNetwork = client;
+          final response = await client.getVideo(videoId);
+          if (!response.error) video = response.data;
+        }
+        if (video == null || video.number != videoId.split('/').first) {
+          throw const FormatException('Video unavailable');
+        }
+        session.video = video;
+        if (!session.isCurrent) {
+          session.close();
+          return const Res.error('续读请求已变化');
+        }
+        return Res(session);
+      }
       if (identity.type != -1 &&
           (key == null ||
               matches.length != 1 ||

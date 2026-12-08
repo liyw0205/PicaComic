@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/def.dart';
+import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
@@ -36,10 +37,13 @@ Future<void> openR34VideoPlayer(BuildContext context, R34Video video,
     bool allowNetwork = true,
     Rule34VideoNetwork? network,
     R34WatchStore? store,
+    FutureOr<bool> Function()? isCurrent,
+    VoidCallback? onOpened,
     R34Playback Function(R34WatchState?)? playbackBuilder}) async {
   store ??= R34WatchStore.instance;
   final saved = await store.read(video.id);
-  if (!context.mounted) return;
+  final current = isCurrent == null || await isCurrent();
+  if (!context.mounted || !current) return;
   final path = DownloadManager().path;
   final playback = playbackBuilder?.call(saved) ??
       R34Playback(
@@ -58,15 +62,32 @@ Future<void> openR34VideoPlayer(BuildContext context, R34Video video,
     throw ArgumentError('Playback identity does not match video');
   }
   final session = R34ViewingSession(video, store, HistoryManager());
+  final exited = Completer<bool>();
   try {
-    await Navigator.of(context).push(MaterialPageRoute<void>(
+    final route = Navigator.of(context).push(AppPageRoute<void>(
         builder: (_) => R34PlayerPage(
-            video: video, playback: playback, onProgress: session.observe)));
+            video: video,
+            playback: playback,
+            onProgress: session.observe,
+            exitResult: exited.future,
+            onSaveForSwitch: () async {
+              await playback.setPlaying(false);
+              session.observe(playback);
+              await session.flush(finalSave: true);
+            })));
+    onOpened?.call();
+    await route;
   } finally {
-    session.observe(playback);
-    await playback.close();
-    playback.dispose();
-    await session.close();
+    var saved = false;
+    try {
+      session.observe(playback);
+      await playback.close();
+      playback.dispose();
+      await session.close();
+      saved = true;
+    } finally {
+      exited.complete(saved);
+    }
   }
 }
 
