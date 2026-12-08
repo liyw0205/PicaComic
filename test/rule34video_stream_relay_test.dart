@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/rule34video/stream_relay.dart';
 
@@ -135,6 +136,8 @@ void main() {
     received.clear();
     expect((await request()).$1, 502);
     expect(received.length, 1);
+    expect(
+        LogManager.logs.last.content, 'Stream redirect rejected: crossOrigin');
   });
 
   test('redirect loops are bounded and invalid targets are rejected', () async {
@@ -145,6 +148,7 @@ void main() {
     };
     expect((await request()).$1, 502);
     expect(received.length, 5);
+    expect(LogManager.logs.last.content, 'Stream redirect rejected: limit');
     for (final target in [
       'file:///video.mp4',
       'https://u:p@media.test/v',

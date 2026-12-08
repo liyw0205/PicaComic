@@ -8,6 +8,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/rule34video.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/file_downloader.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/res.dart';
@@ -178,6 +179,14 @@ void main() {
     } catch (error) {
       evidence['failedStage'] = stage;
       evidence['errorType'] = error.runtimeType.toString();
+      evidence['relayFailures'] = LogManager.logs
+          .where((entry) => entry.title == 'Video')
+          .map((entry) => entry.content)
+          .where((message) =>
+              RegExp(r'^Stream (?:relay failed|redirect rejected): [A-Za-z]+$')
+                  .hasMatch(message))
+          .take(8)
+          .toList();
       rethrow;
     } finally {
       await downloader?.stop();

@@ -133,6 +133,16 @@ class R34StreamRelay {
               next.origin != _target.origin ||
               next.userInfo.isNotEmpty ||
               next.hasFragment) {
+            final reason = redirects == 4
+                ? 'limit'
+                : next == null
+                    ? 'missingLocation'
+                    : next.origin != _target.origin
+                        ? 'crossOrigin'
+                        : next.userInfo.isNotEmpty
+                            ? 'credentials'
+                            : 'fragment';
+            Log.warning('Video', 'Stream redirect rejected: $reason');
             outgoing.statusCode = HttpStatus.badGateway;
             return;
           }
