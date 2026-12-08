@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as image;
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_enhancement_settings.dart';
@@ -14,7 +15,6 @@ import 'package:pica_comic/foundation/image_loader/image_task_priority.dart';
 import 'package:pica_comic/foundation/image_loader/image_task_scope.dart';
 import 'package:pica_comic/foundation/image_loader/stream_image_provider.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
-import 'package:pica_comic/foundation/state_controller.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/pages/reader/reader_image_controller.dart';
@@ -116,6 +116,36 @@ class _ScopedContinuousReadingData extends PicacgReadingData {
 }
 
 void main() {
+  late Directory root;
+  setUpAll(() async {
+    root = await Directory.systemTemp.createTemp('reader-preload-');
+    App.dataPath = App.cachePath = root.path;
+  });
+  tearDownAll(() async {
+    await ReaderTranslationTasks.queue.clear();
+    ReaderTranslationTasks.queue.dispose();
+    await root.delete(recursive: true);
+  });
+
+  test('disabled book translation restoration leaves the reader unchanged',
+      () async {
+    final data = _ReadingData(_ControlledImageProvider(Completer<ImageInfo>()));
+    final page = ComicReadingPage(data, 1, 1);
+    final logic = StateController.find<ComicReadingPageLogic>();
+    addTearDown(() {
+      logic.releaseImageTasks();
+      logic.pageController.dispose();
+      logic.scrollController.dispose();
+      logic.focusNode.dispose();
+      StateController.remove<ComicReadingPageLogic>();
+    });
+    await page.restoreBookTranslation(logic, 1, logic.loadGeneration);
+    expect(logic.autoLanguage, isNull);
+    expect(
+        ReaderTranslationTasks.queue.enabled(data.sourceKey, data.id), isFalse);
+    expect(ReaderTranslationTasks.queue.list(), isEmpty);
+  });
+
   tearDown(() {
     ComicImage.clear();
     PaintingBinding.instance.imageCache

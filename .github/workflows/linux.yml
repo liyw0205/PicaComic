@@ -14,6 +14,7 @@ jobs:
           flutter test --no-pub test/linux_arch_packaging_test.dart
           test/ort_library_path_test.dart test/linux_page_ocr_gate_test.dart
           test/translation_platform_test.dart test/reader_translation_display_test.dart
+          test/reader_preload_test.dart
           test/chapter_translation_tasks_test.dart test/local_library_translation_test.dart
           test/page_translation_cache_test.dart
       - name: Cache pinned OCR regression models
