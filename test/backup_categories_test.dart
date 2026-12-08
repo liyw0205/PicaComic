@@ -36,6 +36,7 @@ void main() {
   late Directory root;
   late HistoryManager histories;
   setUpAll(() async {
+    AppTranslation.translations = {};
     root = await Directory.systemTemp.createTemp('backup-categories');
     App.cachePath = root.path;
     App.dataPath = root.path;
@@ -288,7 +289,6 @@ void main() {
 
   testWidgets('restore preview starts with credentials and downloads unchecked',
       (tester) async {
-    AppTranslation.translations = {};
     Set<BackupCategory>? selection;
     await tester.pumpWidget(MaterialApp(
         theme: ThemeData(splashFactory: NoSplash.splashFactory),
@@ -306,6 +306,7 @@ void main() {
       BackupCategory.cookies,
       BackupCategory.sources,
       BackupCategory.translationCredentials,
+      BackupCategory.translationScripts,
       BackupCategory.downloads
     ]) {
       expect(
@@ -319,5 +320,46 @@ void main() {
     await tester.pumpAndSettle();
     expect(selection, contains(BackupCategory.browsing));
     expect(selection, isNot(contains(BackupCategory.cookies)));
+    expect(selection, isNot(contains(BackupCategory.translationScripts)));
+  });
+
+  testWidgets(
+      'export preview shows script source only when any saved profile has a script',
+      (tester) async {
+    SecretStoreRegistry.configure(MemorySecretStore());
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: Builder(
+            builder: (context) => Scaffold(
+                body: TextButton(
+                    onPressed: () => exportDataSetting(context),
+                    child: const Text('open'))))));
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text(BackupCategory.translationScripts.title), findsNothing);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    const normal =
+        TranslationConfig('https://fixture.example', 'model', '', 'English');
+    const script = TranslationConfig(
+        'https://fixture.example', '', '', 'English',
+        service: TranslationService.script,
+        script: 'function translate({texts}) { return {texts}; }');
+    await TranslationProfiles('normal', [
+      const TranslationProfile('normal', 'Normal', normal),
+      const TranslationProfile('script', 'Script', script)
+    ]).save();
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text(BackupCategory.translationScripts.title), findsOneWidget);
+    expect(
+        tester
+            .widget<CheckboxListTile>(find.widgetWithText(
+                CheckboxListTile, BackupCategory.translationScripts.title))
+            .value,
+        isFalse);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 }

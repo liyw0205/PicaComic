@@ -54,6 +54,21 @@ class TranslationScriptResult {
 /// A page owns one permit, including all script RPCs and worker cleanup.
 /// Once admitted, the optional client is owned and closed by this run's HTTP.
 abstract class TranslationScriptTranslator {
+  static const template = '''
+// One output string per input, in the same order.
+async function translate({texts, sourceLang, targetLang, glossary, provider}) {
+  const response = await Network.sendRequest(
+    'POST', provider.url,
+    {'Content-Type': 'application/json',
+     'Authorization': 'Bearer ' + provider.key},
+    JSON.stringify({texts, source: sourceLang, target: targetLang,
+      glossary, model: provider.model})
+  );
+  if (response.status !== 200) throw new Error('Provider response failed');
+  return {texts: JSON.parse(response.body).translations};
+}
+''';
+
   static Future<TranslationScriptResult> translate(
       TranslationScriptDefinition definition, List<String> texts,
       {required String base,

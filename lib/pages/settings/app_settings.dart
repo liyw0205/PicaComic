@@ -964,10 +964,18 @@ Future<void> exportDataSetting(BuildContext context) async {
   if (!File('${App.dataPath}/$commentSnapshotDatabaseName').existsSync())
     available.remove(BackupCategory.commentSnapshots);
   try {
-    if ((await TranslationConfig.load())?.valid != true)
+    final profiles = await TranslationProfiles.load();
+    if (profiles?.valid != true) {
       available.remove(BackupCategory.translationCredentials);
+    }
+    if (profiles?.entries.any(
+            (entry) => entry.config.service == TranslationService.script) !=
+        true) {
+      available.remove(BackupCategory.translationScripts);
+    }
   } catch (_) {
     available.remove(BackupCategory.translationCredentials);
+    available.remove(BackupCategory.translationScripts);
   }
   if (!context.mounted) return;
   if (!File('${App.dataPath}/cookies.db').existsSync())

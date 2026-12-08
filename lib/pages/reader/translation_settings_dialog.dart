@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:dio/dio.dart';
 
 import '../../foundation/page_translation/translation_provider.dart';
+import '../../foundation/page_translation/script_translation.dart';
+import '../../foundation/page_translation/script_runtime.dart';
 import '../../tools/translations.dart';
 import 'translation_display_dialog.dart';
 import 'translation_performance_dialog.dart';
@@ -21,9 +23,10 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
   final model = TextEditingController();
   final keyInput = TextEditingController();
   final prompt = TextEditingController();
+  final script = TextEditingController();
   String target = TranslationConfig.languages.first;
   TranslationService service = TranslationService.openai;
-  final drafts = <TranslationService, TranslationConfig>{};
+  final drafts = <String, Map<TranslationService, TranslationConfig>>{};
   final profiles = <TranslationProfile>[];
   String active = 'default';
   bool loading = true,
@@ -35,7 +38,10 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
   bool get busy => loading || saving || testing != null || choosingModel;
   TranslationConfig get config => TranslationConfig(
       base.text.trim(), model.text.trim(), keyInput.text.trim(), target,
-      service: service, prompt: prompt.text.trim(), profileId: active);
+      service: service,
+      prompt: prompt.text.trim(),
+      script: script.text,
+      profileId: active);
 
   @override
   void initState() {
@@ -74,7 +80,7 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
     model.text = cfg.model;
     keyInput.text = cfg.key;
     prompt.text = cfg.prompt;
-    drafts.clear();
+    script.text = cfg.script;
     testResult = null;
   }
 
@@ -85,6 +91,7 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
     }
     final index = profiles.indexWhere((entry) => entry.id == active);
     profiles[index] = TranslationProfile(active, name.text.trim(), config);
+    drafts.putIfAbsent(active, () => {})[service] = config;
     return true;
   }
 
@@ -117,20 +124,53 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
     if (profiles.length <= 1) return;
     setState(() {
       profiles.removeWhere((entry) => entry.id == active);
+      drafts.remove(active);
       _apply(profiles.first);
       error = null;
     });
   }
 
   void _select(TranslationService value) {
-    drafts[service] = config;
-    final saved = drafts[value];
+    final profileDrafts = drafts.putIfAbsent(active, () => {});
+    profileDrafts[service] = config;
+    final saved = profileDrafts[value];
     setState(() {
       service = value;
       base.text = saved?.base ?? value.base;
       model.text = saved?.model ?? '';
       keyInput.text = saved?.key ?? '';
       prompt.text = saved?.prompt ?? '';
+      script.text = saved?.script ??
+          (value == TranslationService.script
+              ? TranslationScriptTranslator.template
+              : '');
+      error = testResult = null;
+    });
+  }
+
+  Future<void> _insertTemplate() async {
+    if (script.text.trim().isNotEmpty &&
+        script.text != TranslationScriptTranslator.template) {
+      final replace = await showDialog<bool>(
+          context: context,
+          builder: (context) =>
+              AlertDialog(title: Text('替换翻译脚本？'.tl), actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: Text('取消'.tl)),
+                FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: Text('替换'.tl))
+              ]));
+      if (replace != true ||
+          !mounted ||
+          busy ||
+          service != TranslationService.script) {
+        return;
+      }
+    }
+    setState(() {
+      script.text = TranslationScriptTranslator.template;
       error = testResult = null;
     });
   }
@@ -157,7 +197,6 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
           return;
         }
         setState(() {
-          testing = null;
           choosingModel = true;
         });
         final selected = await showDialog<String>(
@@ -169,16 +208,21 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
                         onPressed: () => Navigator.pop(context, value),
                         child: Text(value))
                 ]));
-        if (selected != null && mounted) model.text = selected;
+        if (selected != null &&
+            mounted &&
+            !token.isCancelled &&
+            identical(testing, token)) {
+          model.text = selected;
+        }
       } else {
         final result = await cfg
             .translate(['Hello.'], client: widget.client, cancelToken: token);
-        if (mounted && !token.isCancelled) {
+        if (mounted && !token.isCancelled && identical(testing, token)) {
           setState(() => testResult = result.single);
         }
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && !token.isCancelled && identical(testing, token)) {
         setState(() => error = e is TranslationError
             ? e.message.tl
             : models
@@ -186,11 +230,12 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
                 : '测试失败'.tl);
       }
     } finally {
-      if (mounted)
+      if (mounted && identical(testing, token)) {
         setState(() {
           testing = null;
           choosingModel = false;
         });
+      }
     }
   }
 
@@ -210,7 +255,7 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
   @override
   void dispose() {
     testing?.cancel();
-    for (final input in [name, base, model, keyInput, prompt]) {
+    for (final input in [name, base, model, keyInput, prompt, script]) {
       input.dispose();
     }
     super.dispose();
@@ -276,8 +321,7 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
                           initialValue: service,
                           decoration: InputDecoration(labelText: '翻译服务'.tl),
                           items: [
-                            for (final item in TranslationService.values.where(
-                                (item) => item != TranslationService.script))
+                            for (final item in TranslationService.values)
                               DropdownMenuItem(
                                   value: item, child: Text(item.label))
                           ],
@@ -299,12 +343,14 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
                             enabled: !busy,
                             decoration: InputDecoration(
                                 labelText: '模型名称'.tl,
-                                suffixIcon: IconButton(
-                                    tooltip: '获取模型列表'.tl,
-                                    onPressed: busy
-                                        ? null
-                                        : () => _request(models: true),
-                                    icon: const Icon(Icons.list_alt)))),
+                                suffixIcon: service == TranslationService.script
+                                    ? null
+                                    : IconButton(
+                                        tooltip: '获取模型列表'.tl,
+                                        onPressed: busy
+                                            ? null
+                                            : () => _request(models: true),
+                                        icon: const Icon(Icons.list_alt)))),
                         TextField(
                             key: const ValueKey('provider-key'),
                             controller: keyInput,
@@ -314,15 +360,35 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
                             enableSuggestions: false,
                             decoration:
                                 const InputDecoration(labelText: 'API Key')),
-                        TextField(
-                            key: const ValueKey('provider-prompt'),
-                            controller: prompt,
-                            enabled: !busy,
-                            minLines: 2,
-                            maxLines: 5,
-                            maxLength: 8000,
-                            decoration:
-                                InputDecoration(labelText: '自定义翻译提示词'.tl)),
+                        if (service != TranslationService.script)
+                          TextField(
+                              key: const ValueKey('provider-prompt'),
+                              controller: prompt,
+                              enabled: !busy,
+                              minLines: 2,
+                              maxLines: 5,
+                              maxLength: 8000,
+                              decoration:
+                                  InputDecoration(labelText: '自定义翻译提示词'.tl)),
+                        if (service == TranslationService.script)
+                          TextField(
+                              key: const ValueKey('provider-script'),
+                              controller: script,
+                              enabled: !busy,
+                              autocorrect: false,
+                              enableSuggestions: false,
+                              minLines: 6,
+                              maxLines: 12,
+                              maxLength:
+                                  TranslationScriptRuntime.maxSourceBytes,
+                              style: const TextStyle(
+                                  fontFamily: 'monospace', fontSize: 13),
+                              decoration: InputDecoration(
+                                  labelText: 'JavaScript',
+                                  suffixIcon: IconButton(
+                                      tooltip: '插入模板'.tl,
+                                      onPressed: busy ? null : _insertTemplate,
+                                      icon: const Icon(Icons.code)))),
                       ],
                       DropdownButtonFormField<String>(
                           key: ValueKey('target-$target'),
@@ -352,7 +418,9 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
                               : () =>
                                   showTranslationPerformanceSettings(context)),
                     ],
-                    if (loading || saving || testing != null)
+                    if (loading ||
+                        saving ||
+                        (testing != null && !choosingModel))
                       const LinearProgressIndicator(),
                     if (testResult != null) SelectableText(testResult!),
                     if (error != null)
