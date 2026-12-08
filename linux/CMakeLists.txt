@@ -122,6 +122,9 @@ foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
     COMPONENT Runtime)
 endforeach(bundled_library)
 
+include(onnxruntime.cmake)
+pica_install_onnxruntime("${INSTALL_BUNDLE_LIB_DIR}" "${INSTALL_BUNDLE_DATA_DIR}")
+
 # Fully re-copy the assets directory on each build to avoid having stale files
 # from a previous install.
 set(FLUTTER_ASSET_DIR_NAME "flutter_assets")
