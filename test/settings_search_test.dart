@@ -10,6 +10,8 @@ import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/reader_settings.dart';
 import 'package:pica_comic/pages/settings/settings_page.dart';
+import 'package:pica_comic/pages/settings/app_files_page.dart';
+import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 void main() {
@@ -80,6 +82,56 @@ void main() {
     expect(searchSettings('browse', entries: const [entry]), hasLength(1));
     expect(searchSettings('   ', entries: const [entry]), isEmpty);
     expect(searchSettings('missing', entries: const [entry]), isEmpty);
+  });
+
+  test('application files has a real app/data search target', () {
+    for (final query in ['应用文件', '占用统计', 'files']) {
+      final result =
+          searchSettings(query, entries: settingsSearchIndexForTesting)
+              .singleWhere((entry) => entry.title == '应用文件');
+      expect(result.category, 5);
+      expect(result.section, '数据');
+    }
+  });
+
+  testWidgets('app files opens through settings without initializing downloads',
+      (tester) async {
+    final previousDownloadManager = DownloadManager.cache;
+    await tester.runAsync(() =>
+        File('${root.path}/settings').writeAsString('synthetic settings'));
+    await tester
+        .pumpWidget(const MaterialApp(home: SettingsPage(initialPage: 5)));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('应用文件'));
+    await tester.tap(find.text('应用文件'));
+    await tester.runAsync(() async {
+      for (var i = 0; i < 100; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        if (find.byType(AppFilesManagerPage).evaluate().isNotEmpty &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty) {
+          break;
+        }
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(find.byType(AppFilesManagerPage), findsOneWidget);
+    expect(DownloadManager.cache, same(previousDownloadManager));
+    await tester.scrollUntilVisible(find.text('settings'), 120,
+        scrollable: find.descendant(
+            of: find.byType(ListView), matching: find.byType(Scrollable)));
+    await tester.pumpAndSettle();
+    expect(find.text('settings'), findsOneWidget);
+    await tester.tap(find.text('settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('打开应用设置'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    expect(
+        await tester
+            .runAsync(() => File('${root.path}/settings').readAsString()),
+        'synthetic settings');
   });
 
   test('duplicate target occurrence follows currently available settings', () {

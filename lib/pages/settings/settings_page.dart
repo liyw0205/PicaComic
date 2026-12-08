@@ -62,6 +62,12 @@ import 'history_display_style_setting.dart';
 import 'comment_snapshot_setting.dart';
 import 'read_progress_filter_setting.dart';
 import 'interface_font_page.dart';
+import 'app_files_page.dart';
+import '../../foundation/app_files.dart';
+import '../history_page.dart';
+import '../image_favorites.dart';
+import '../local_library_page.dart';
+import '../download_page.dart';
 import '../reader/translation_display_dialog.dart';
 import '../reader/translation_performance_dialog.dart';
 import '../../foundation/page_translation/translation_provider.dart';
@@ -530,6 +536,56 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
         ],
       );
 
+  void _openAppFiles() {
+    final downloadPath = DownloadManager.cache?.path;
+    void openSettings(int page) {
+      context.to(() => SettingsPage(initialPage: page));
+    }
+
+    context.to(() => AppFilesManagerPage(
+          roots: [
+            AppFileRoot(AppFileArea.data, App.dataPath),
+            AppFileRoot(AppFileArea.cache, App.cachePath),
+            if (downloadPath != null)
+              AppFileRoot(AppFileArea.downloads, downloadPath),
+          ],
+          onManage: (owner) {
+            switch (owner) {
+              case AppFileOwner.settings:
+              case AppFileOwner.cache:
+              case AppFileOwner.comments:
+                openSettings(5);
+              case AppFileOwner.network:
+                openSettings(6);
+              case AppFileOwner.sources:
+                openSettings(1);
+              case AppFileOwner.favorites:
+                openSettings(4);
+              case AppFileOwner.history:
+                context.to(() => const HistoryPage());
+              case AppFileOwner.localLibrary:
+                context.to(() => const LocalLibraryPage());
+              case AppFileOwner.translations:
+                context.to(() => const TranslationLibraryPage());
+              case AppFileOwner.translationTasks:
+                if (ReaderTranslationTasks.available) {
+                  context.to(() => const ChapterTranslationTasksPage());
+                } else {
+                  openSettings(2);
+                }
+              case AppFileOwner.fonts:
+                context.to(() => InterfaceFontPage());
+              case AppFileOwner.logs:
+                context.to(() => const LogsPage());
+              case AppFileOwner.images:
+                context.to(() => const ImageFavoritesPage());
+              case AppFileOwner.downloads:
+                context.to(() => const DownloadPage());
+            }
+          },
+        ));
+  }
+
   Widget buildAppSettings() {
     return Column(
       children: [
@@ -567,6 +623,12 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           title: Text("数据".tl),
         ),
         const CommentSnapshotSetting(),
+        ListTile(
+          leading: const Icon(Icons.folder_open),
+          title: Text('应用文件'.tl),
+          trailing: const Icon(Icons.arrow_right),
+          onTap: _openAppFiles,
+        ),
         if (App.isDesktop || App.isAndroid)
           ListTile(
             leading: const Icon(Icons.folder),

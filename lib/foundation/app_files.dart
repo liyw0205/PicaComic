@@ -301,6 +301,136 @@ class AppFilesSession {
       });
 }
 
+enum AppFileUsageStop { complete, cancelled, entryLimit, timeLimit, excluded }
+
+/// Logical file lengths, not allocated blocks or system free space.
+class AppFileUsage {
+  const AppFileUsage({
+    required this.bytes,
+    required this.files,
+    required this.directories,
+    required this.scanned,
+    required this.excluded,
+    required this.stop,
+  });
+
+  final int bytes, files, directories, scanned, excluded;
+  final AppFileUsageStop stop;
+}
+
+/// Depth-first metadata scan; at most one stream per ancestor and one entry.
+class AppFileUsageTask {
+  AppFileUsageTask(this.location,
+      {this.entryLimit = 20000,
+      this.depthLimit = 32,
+      this.timeLimit = const Duration(seconds: 30)}) {
+    if (entryLimit < 1 ||
+        entryLimit > 100000 ||
+        depthLimit < 0 ||
+        depthLimit > AppFileLocation.maxDepth ||
+        timeLimit <= Duration.zero ||
+        timeLimit > const Duration(minutes: 2)) {
+      throw ArgumentError('Invalid application directory usage budget');
+    }
+  }
+
+  final AppFileLocation location;
+  final int entryLimit, depthLimit;
+  final Duration timeLimit;
+  final _frames = <AppFilesSession>[];
+  bool _cancelled = false, _started = false;
+  int _bytes = 0, _files = 0, _directories = 0, _scanned = 0, _excluded = 0;
+
+  AppFileUsage _snapshot(AppFileUsageStop stop) => AppFileUsage(
+      bytes: _bytes,
+      files: _files,
+      directories: _directories,
+      scanned: _scanned,
+      excluded: _excluded,
+      stop: stop);
+
+  Future<void> cancel() async {
+    _cancelled = true;
+    for (final frame in List<AppFilesSession>.of(_frames)) {
+      await frame.cancel();
+    }
+  }
+
+  Future<AppFileUsage> run({void Function(AppFileUsage)? onProgress}) async {
+    if (_started) throw StateError('Directory usage task already started');
+    _started = true;
+    if (_cancelled) return _snapshot(AppFileUsageStop.cancelled);
+    final clock = Stopwatch()..start();
+    final guard = AppFilesSession(location, pageSize: 1, scanLimit: 1);
+    _frames.add(guard);
+    var stop = AppFileUsageStop.complete;
+    try {
+      await guard._checkBoundary();
+      while (_frames.isNotEmpty) {
+        if (_cancelled) throw const AppFilesCancelled();
+        if (_scanned >= entryLimit) {
+          stop = AppFileUsageStop.entryLimit;
+          break;
+        }
+        if (clock.elapsed >= timeLimit) {
+          stop = AppFileUsageStop.timeLimit;
+          break;
+        }
+        final frame = _frames.last;
+        final page = await frame.nextPage();
+        if (_cancelled) throw const AppFilesCancelled();
+        _scanned += page.scannedEntries;
+        _excluded += page.scannedEntries - page.entries.length;
+        for (final entry in page.entries) {
+          if (entry.kind == AppFileKind.file && entry.sizeBytes != null) {
+            _files++;
+            _bytes += entry.sizeBytes!;
+          } else if (entry.kind == AppFileKind.directory) {
+            _directories++;
+            if (entry.canBrowse &&
+                frame.location.segments.length - location.segments.length <
+                    depthLimit) {
+              _frames.add(AppFilesSession(frame.location.child(entry.name),
+                  pageSize: 1, scanLimit: 1));
+            } else {
+              _excluded++;
+            }
+          } else {
+            _excluded++;
+          }
+        }
+        if (!page.hasMore) {
+          if (!identical(frame, guard)) await frame.cancel();
+          _frames.remove(frame);
+        }
+        if (_scanned % 64 == 0) {
+          await guard._checkBoundary();
+          onProgress?.call(_snapshot(AppFileUsageStop.excluded));
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+      // Keep the initial canonical identity even between sibling streams.
+      if (!_cancelled) await guard._checkBoundary();
+      if (_cancelled) throw const AppFilesCancelled();
+      if (stop == AppFileUsageStop.complete && _excluded > 0) {
+        stop = AppFileUsageStop.excluded;
+      }
+    } on AppFilesCancelled {
+      stop = AppFileUsageStop.cancelled;
+    } on FileSystemException {
+      throw const AppFilesException(AppFilesFailure.unavailable);
+    } finally {
+      for (final frame in List<AppFilesSession>.of(_frames)) {
+        await frame.cancel();
+      }
+      _frames.clear();
+      await guard.cancel();
+      clock.stop();
+    }
+    return _snapshot(stop);
+  }
+}
+
 String _childPath(String parent, String name) =>
     Directory(parent).uri.resolveUri(Uri(pathSegments: [name])).toFilePath();
 

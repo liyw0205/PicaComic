@@ -345,6 +345,12 @@ final _settingsSearchIndex = <SettingsSearchEntry>[
   const SettingsSearchEntry(title: "版本历史", category: 5, keywords: ["更新日志"]),
   const SettingsSearchEntry(title: "启动时检查更新", category: 5),
   const SettingsSearchEntry(
+    title: '应用文件',
+    category: 5,
+    section: '数据',
+    keywords: ['文件管理', '目录', '占用统计', '存储', 'files', 'storage'],
+  ),
+  const SettingsSearchEntry(
     title: "自动保存评论",
     category: 5,
     keywords: ["已加载评论", "离线评论", "评论快照"],
