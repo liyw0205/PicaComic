@@ -26,6 +26,7 @@ git ls-files --cached -z > "$scratch/files"
 tar --create --gzip --file "$scratch/project.tar.gz" \
     --anchored \
     --exclude='test' --exclude='test/*' \
+    --exclude='test_live' --exclude='test_live/*' \
     --exclude='doc' --exclude='doc/*' \
     --exclude='docs' --exclude='docs/*' \
     --exclude='scripts' --exclude='scripts/*' \

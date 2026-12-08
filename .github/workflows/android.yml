@@ -4,7 +4,16 @@ on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      release_preview:
+        description: '构建 release 安装包供验收，不创建 Release'
+        type: boolean
+        default: false
+      rule34video_live:
+        description: '显式运行 Rule34Video 真实站点、Range 和有界短下载验证'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -16,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ANDROID_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
+      BUILD_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release_preview }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -53,7 +63,7 @@ jobs:
             android/gradle/wrapper/gradle-wrapper.properties
             android/gradle/wrapper/gradle-wrapper.jar
       - name: Prepare optional Android signing key
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_preview
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
@@ -134,13 +144,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$BUILD_RELEASE" == true ]]; then
             (cd android && ./gradlew assembleRelease -Ptree-shake-icons=true)
           else
             (cd android && ./gradlew assembleDebug)
           fi
       - name: Verify release native library compression
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_preview
         shell: bash
         run: |
           set -euo pipefail
@@ -167,7 +177,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$BUILD_RELEASE" == true ]]; then
             bash tool/android_apk_metadata.sh \
               --apk-root build/app/outputs/apk/release \
               --build-mode release \
@@ -179,7 +189,7 @@ jobs:
               --output build/apk-metadata.json
           fi
       - name: Verify release APK signer certificate
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_preview
         shell: bash
         run: |
           set -euo pipefail
@@ -243,11 +253,20 @@ jobs:
           sha256sum release/PicaComic-*.apk > release/SHA256SUMS
           ls -lh release
       - uses: actions/upload-artifact@v7
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.release_preview }}
         with:
           name: PicaComic-debug-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             build/app/outputs/apk/debug/*.apk
+            build/apk-metadata.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && inputs.release_preview }}
+        with:
+          name: PicaComic-release-preview-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/app/outputs/apk/release/*.apk
             build/apk-metadata.json
           if-no-files-found: error
           retention-days: 7
@@ -260,6 +279,23 @@ jobs:
             release/SHA256SUMS
             release/apk-metadata.json
           if-no-files-found: error
+  rule34video-live:
+    if: github.event_name == 'workflow_dispatch' && inputs.rule34video_live
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-flutter
+      - run: flutter pub get --enforce-lockfile
+      - name: Verify live listing, Range relay and bounded short download
+        run: flutter test --no-pub --dart-define=R34_LIVE=true test_live/rule34video_live_test.dart
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Rule34Video-live-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/r34-live-result.json
+          if-no-files-found: warn
+          retention-days: 7
   publish:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
