@@ -35,4 +35,60 @@ void main() {
     expect(disabled, isTrue);
     expect(find.byType(AlertDialog), findsNothing);
   });
+
+  testWidgets('history notes survive repeated expansion and list recycling',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final releases = [
+      for (var i = 135; i >= 116; i--)
+        AppRelease.fromJson({
+          'tag_name': 'v4.3.$i',
+          'body': 'Changes since v4.3.${i - 1}:\n- 更新记录 $i',
+        }),
+    ];
+    var loads = 0;
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
+      home: ReleaseHistoryPage(loadPage: (page) async {
+        expect(page, 1);
+        loads++;
+        return (releases: releases, more: false);
+      }),
+    ));
+    await tester.pumpAndSettle();
+
+    for (final tag in ['v4.3.135', 'v4.3.134']) {
+      for (var attempt = 0; attempt < 3; attempt++) {
+        await tester.tap(find.text(tag));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final notes = releases.firstWhere((item) => item.tag == tag).notes;
+        expect(find.text(notes).hitTestable(), findsOneWidget);
+        await tester.tap(find.text(tag));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+      await tester.tap(find.text(tag));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+
+    final list = find.byType(ListView);
+    final listPosition = tester
+        .state<ScrollableState>(
+            find.descendant(of: list, matching: find.byType(Scrollable)).first)
+        .position;
+    listPosition.jumpTo(listPosition.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(find.text('v4.3.135'), findsNothing);
+    listPosition.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text(releases[0].notes).hitTestable(), findsOneWidget);
+    expect(find.text(releases[1].notes).hitTestable(), findsOneWidget);
+    expect(loads, 1);
+  });
 }

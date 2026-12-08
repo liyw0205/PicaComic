@@ -272,7 +272,11 @@ class _UpdateDialogState extends State<_UpdateDialog> {
 }
 
 class ReleaseHistoryPage extends StatefulWidget {
-  const ReleaseHistoryPage({super.key});
+  const ReleaseHistoryPage({super.key, this.loadPage = releaseHistory});
+
+  final Future<({List<AppRelease> releases, bool more})> Function(int page)
+      loadPage;
+
   @override
   State<ReleaseHistoryPage> createState() => _ReleaseHistoryPageState();
 }
@@ -295,7 +299,7 @@ class _ReleaseHistoryPageState extends State<ReleaseHistoryPage> {
       failed = false;
     });
     try {
-      final result = await releaseHistory(page);
+      final result = await widget.loadPage(page);
       if (!mounted) return;
       setState(() {
         final tags = items.map((r) => r.tag).toSet();
@@ -336,7 +340,9 @@ class _ReleaseHistoryPageState extends State<ReleaseHistoryPage> {
                 title: Text(item.tag),
                 children: [
                   ListTile(
-                      title: SelectableText(item.notes),
+                      // Keep the text's scroll offset separate from the tile's bool.
+                      title: SelectableText(item.notes,
+                          key: PageStorageKey('release-notes-${item.tag}')),
                       trailing: IconButton(
                           tooltip: '发行页',
                           icon: const Icon(Icons.open_in_new),
