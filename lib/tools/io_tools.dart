@@ -327,8 +327,18 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
             true) {
           final config = await TranslationProfiles.load();
           if (config == null || !config.valid) throw StateError('没有可备份的翻译服务配置');
-          await File('${stage.path}/translation-provider.json')
-              .writeAsString(jsonEncode(config.toJson()), flush: true);
+          await File('${stage.path}/translation-provider.json').writeAsString(
+              jsonEncode(
+                  TranslationCredentialsBackup.fromProfiles(config).toJson()),
+              flush: true);
+        }
+        if (categories?.contains(BackupCategory.translationScripts) == true) {
+          final config = await TranslationProfiles.load();
+          if (config == null) throw const TranslationError('没有可备份的翻译脚本');
+          await File('${stage.path}/translation-scripts.json').writeAsString(
+              jsonEncode(
+                  TranslationScriptSourcesBackup.fromProfiles(config).toJson()),
+              flush: true);
         }
         if (categories?.contains(BackupCategory.commentSnapshots) == true) {
           await CommentSnapshotStore.instance
@@ -591,14 +601,30 @@ Future<DataImportResult> importDataResult(String? filePath,
         resumeCommentSnapshotNotifications =
             CommentSnapshotStore.instance.deferNotifications();
       }
-      final importTranslationConfig =
+      final importTranslationCredentials =
           includes(BackupCategory.translationCredentials) &&
               File('${extracted.path}/translation-provider.json').existsSync();
-      final translationConfig = importTranslationConfig
-          ? TranslationProfiles.decode(
+      final credentials = importTranslationCredentials
+          ? TranslationCredentialsBackup.decode(
               await File('${extracted.path}/translation-provider.json')
                   .readAsString())
           : null;
+      final importTranslationScripts =
+          includes(BackupCategory.translationScripts) &&
+              File('${extracted.path}/translation-scripts.json').existsSync();
+      final scripts = importTranslationScripts
+          ? TranslationScriptSourcesBackup.decode(
+              await File('${extracted.path}/translation-scripts.json')
+                  .readAsString())
+          : null;
+      final localProfiles =
+          importTranslationScripts || credentials?.hasScripts == true
+              ? await TranslationProfiles.load()
+              : null;
+      final translationConfig =
+          credentials?.resolve(local: localProfiles, sources: scripts) ??
+              scripts?.mergeInto(localProfiles);
+      final importTranslationConfig = translationConfig != null;
       final localLibraryFile =
           File('${extracted.path}/$localLibraryBackupName');
       final localReadingFile =

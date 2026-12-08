@@ -186,7 +186,12 @@ void main() {
       () async {
     appdata.settings[94] = '2';
     final requests = [
-      for (final service in TranslationService.values)
+      for (final service in const [
+        TranslationService.openai,
+        TranslationService.claude,
+        TranslationService.gemini,
+        TranslationService.google
+      ])
         config(service).translate(
             service == TranslationService.google
                 ? ['Hello', 'Again']

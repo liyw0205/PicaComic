@@ -25,13 +25,17 @@ enum BackupCategory {
   cookies('登录 Cookie'),
   translations('译文与术语'),
   translationCredentials('翻译服务配置及 Key'),
+  translationScripts('翻译脚本源码'),
   localLibrary('本地漫画库索引'),
   commentSnapshots('评论快照');
 
   const BackupCategory(this.title);
   final String title;
   bool get sensitive =>
-      this == sources || this == cookies || this == translationCredentials;
+      this == sources ||
+      this == cookies ||
+      this == translationCredentials ||
+      this == translationScripts;
 }
 
 Set<BackupCategory> inspectBackupCategories(Directory root, Map payload) {
@@ -44,6 +48,7 @@ Set<BackupCategory> inspectBackupCategories(Directory root, Map payload) {
     if (has('cookies.db')) BackupCategory.cookies,
     if (has('page_translation.db')) BackupCategory.translations,
     if (has('translation-provider.json')) BackupCategory.translationCredentials,
+    if (has('translation-scripts.json')) BackupCategory.translationScripts,
     if (has(localLibraryBackupName)) BackupCategory.localLibrary,
     if (has(localReadingBackupName)) BackupCategory.reading,
     if (has(commentSnapshotDatabaseName)) BackupCategory.commentSnapshots,
@@ -118,7 +123,7 @@ const _backupManifestBytes = 64 * 1024 * 1024;
 int? _metadataLimit(String name) => switch (name) {
       'appdata' => _backupSettingsBytes,
       backupManifestName => _backupManifestBytes,
-      'translation-provider.json' => 128 * 1024,
+      'translation-provider.json' || 'translation-scripts.json' => 128 * 1024,
       localLibraryBackupName ||
       localReadingBackupName =>
         localLibraryBackupBytes,
@@ -211,6 +216,7 @@ Future<void> writeBackupManifest(Directory root,
     };
     if (name == 'cookies.db' ||
         name == 'translation-provider.json' ||
+        name == 'translation-scripts.json' ||
         name.startsWith('comic_source/')) {
       sensitive.add(name);
     }
@@ -857,9 +863,12 @@ Future<Map<String, dynamic>> extractDataBackup(String source, Directory root,
     }
     final translationConfig = File('${root.path}/translation-provider.json');
     if (translationConfig.existsSync()) {
-      final config =
-          TranslationProfiles.decode(await translationConfig.readAsString());
-      if (!config.valid) throw const FormatException('备份中的翻译服务配置无效');
+      TranslationCredentialsBackup.decode(
+          await translationConfig.readAsString());
+    }
+    final scripts = File('${root.path}/translation-scripts.json');
+    if (scripts.existsSync()) {
+      TranslationScriptSourcesBackup.decode(await scripts.readAsString());
     }
     if (selective &&
         inspectBackupCategories(root, data).length !=

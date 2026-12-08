@@ -22,7 +22,7 @@ class TranslationProfiles {
       .config
       .withProfile(active);
 
-  bool get valid =>
+  static bool _validIdentity(String active, List<TranslationProfile> entries) =>
       entries.isNotEmpty &&
       entries.length <= 20 &&
       entries.map((entry) => entry.id).toSet().length == entries.length &&
@@ -30,8 +30,11 @@ class TranslationProfiles {
       entries.every((entry) =>
           RegExp(r'^[A-Za-z0-9_-]{1,80}$').hasMatch(entry.id) &&
           entry.name.trim().isNotEmpty &&
-          entry.name.length <= 80 &&
-          entry.config.valid) &&
+          entry.name.length <= 80);
+
+  bool get valid =>
+      _validIdentity(active, entries) &&
+      entries.every((entry) => entry.config.valid) &&
       utf8.encode(jsonEncode(toJson())).length <= maxBytes;
 
   Map<String, Object> toJson() => {
@@ -86,10 +89,20 @@ class TranslationProfiles {
       if (config.base == task['base'] &&
           config.model == task['model'] &&
           config.service.name == (task['service'] ?? 'openai')) {
+        String source = '';
+        if (config.service == TranslationService.script) {
+          try {
+            source =
+                TranslationScriptDefinition.fromJson(task['script']).source;
+          } on FormatException {
+            return null;
+          }
+        }
         return TranslationConfig(
             config.base, config.model, config.key, task['target'] as String,
             service: config.service,
             prompt: task['prompt'] as String? ?? '',
+            script: source,
             profileId: id as String?);
       }
     }

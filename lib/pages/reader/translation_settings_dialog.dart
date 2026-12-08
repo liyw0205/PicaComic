@@ -276,7 +276,8 @@ class _TranslationSettingsState extends State<TranslationSettingsDialog> {
                           initialValue: service,
                           decoration: InputDecoration(labelText: '翻译服务'.tl),
                           items: [
-                            for (final item in TranslationService.values)
+                            for (final item in TranslationService.values.where(
+                                (item) => item != TranslationService.script))
                               DropdownMenuItem(
                                   value: item, child: Text(item.label))
                           ],

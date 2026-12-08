@@ -5,6 +5,8 @@ import 'package:dio/dio.dart';
 
 import '../../network/http_client.dart';
 import '../secret_store.dart';
+import 'script_definition.dart';
+import 'script_translation.dart';
 import 'translation_glossary.dart';
 import 'translation_error.dart';
 import 'translation_preparation.dart';
@@ -14,12 +16,14 @@ import 'translation_performance_settings.dart';
 export 'translation_error.dart';
 
 part 'translation_profiles.dart';
+part 'translation_profile_backup.dart';
 
 enum TranslationService {
   openai('OpenAI 兼容', 'https://api.openai.com/v1'),
   claude('Claude', 'https://api.anthropic.com/v1'),
   gemini('Gemini', 'https://generativelanguage.googleapis.com/v1beta'),
-  google('Google 翻译（免 Key）', 'https://translate.googleapis.com');
+  google('Google 翻译（免 Key）', 'https://translate.googleapis.com'),
+  script('自定义脚本', '');
 
   const TranslationService(this.label, this.base);
   final String label, base;
@@ -29,6 +33,7 @@ class TranslationConfig {
   const TranslationConfig(this.base, this.model, this.key, this.target,
       {this.service = TranslationService.openai,
       this.prompt = '',
+      this.script = '',
       this.profileId});
   final String base;
   final String model;
@@ -36,9 +41,21 @@ class TranslationConfig {
   final String target;
   final TranslationService service;
   final String prompt;
+  final String script;
   final String? profileId;
   static const storageKey = translationConfigSecret;
   static const languages = ['简体中文', '繁體中文', 'English', '日本語', '한국어'];
+
+  TranslationScriptDefinition? get scriptDefinition {
+    if (service != TranslationService.script) return null;
+    try {
+      return TranslationScriptDefinition(script);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  String? get scriptDigest => scriptDefinition?.digest;
 
   Uri? get _baseUri {
     final url = Uri.tryParse(
@@ -72,27 +89,45 @@ class TranslationConfig {
         path += '/models/$model:generateContent';
       case TranslationService.google:
         path = '/translate_a/single';
+      case TranslationService.script:
+        return url;
     }
     return url.replace(path: path);
   }
 
-  bool get valid =>
+  bool get _validSettings =>
       endpoint != null &&
       languages.contains(target) &&
       [base, model, key].every((value) => value.length <= 16384) &&
       prompt.length <= 8000 &&
-      (service == TranslationService.google || model.trim().isNotEmpty) &&
+      ([TranslationService.google, TranslationService.script]
+              .contains(service) ||
+          model.trim().isNotEmpty) &&
       (![TranslationService.claude, TranslationService.gemini]
               .contains(service) ||
           key.trim().isNotEmpty);
 
+  bool get valid =>
+      _validSettings &&
+      (service != TranslationService.script || scriptDefinition != null);
+
   TranslationConfig forTarget(String value) =>
       TranslationConfig(base, model, key, value,
-          service: service, prompt: prompt, profileId: profileId);
+          service: service,
+          prompt: prompt,
+          script: script,
+          profileId: profileId);
 
   TranslationConfig withProfile(String id) =>
       TranslationConfig(base, model, key, target,
-          service: service, prompt: prompt, profileId: id);
+          service: service, prompt: prompt, script: script, profileId: id);
+
+  TranslationConfig withKey(String value) =>
+      TranslationConfig(base, model, value, target,
+          service: service,
+          prompt: prompt,
+          script: script,
+          profileId: profileId);
 
   static Future<TranslationConfig?> load() async {
     return (await TranslationProfiles.load())?.activeConfig;
@@ -122,18 +157,26 @@ class TranslationConfig {
     final service = data['service'] == null
         ? TranslationService.openai
         : TranslationService.values.byName(data['service']);
+    final source = service == TranslationService.script
+        ? TranslationScriptDefinition.fromJson(data['script']).source
+        : '';
+    if (service != TranslationService.script && data['script'] != null) {
+      throw const FormatException('翻译服务配置格式无效');
+    }
     return TranslationConfig(
         data['base'], data['model'], data['key'], data['target'],
-        service: service, prompt: data['prompt'] ?? '');
+        service: service, prompt: data['prompt'] ?? '', script: source);
   }
 
-  Map<String, String> toJson() => {
+  Map<String, Object> toJson() => {
         'base': base,
         'model': model,
         'key': key,
         'target': target,
         'service': service.name,
         if (prompt.isNotEmpty) 'prompt': prompt,
+        if (service == TranslationService.script)
+          'script': TranslationScriptDefinition(script).toJson(),
       };
 
   Future<void> save() async {
@@ -153,7 +196,10 @@ class TranslationConfig {
 
   Future<List<String>> listModels(
       {Dio? client, CancelToken? cancelToken}) async {
-    if (service == TranslationService.google) return [];
+    if ([TranslationService.google, TranslationService.script]
+        .contains(service)) {
+      return [];
+    }
     final url = _baseUri;
     if (url == null ||
         ([TranslationService.claude, TranslationService.gemini]
@@ -263,6 +309,20 @@ class TranslationConfig {
       TranslationRequests? requests}) async {
     if (lines.isEmpty) return [];
     if (!valid) throw const TranslationError('请检查服务地址、模型、Key 和目标语言');
+    if (service == TranslationService.script) {
+      final result = await TranslationScriptTranslator.translate(
+          scriptDefinition!, lines,
+          base: base,
+          model: model,
+          key: key,
+          target: target,
+          client: client,
+          cancelToken: cancelToken,
+          glossary: glossary,
+          beforeSend: beforeSend,
+          requests: requests);
+      return result.texts;
+    }
     if (requests == null) TranslationPerformanceSettings.instance.apply();
     final parent = TranslationScope.current;
     final scope = TranslationScope();
@@ -398,6 +458,8 @@ class TranslationConfig {
           };
         case TranslationService.google:
           throw StateError('Google uses the text endpoint');
+        case TranslationService.script:
+          throw StateError('Scripts own their bounded request runtime');
       }
       final result = await dio.postUri<Object?>(endpoint!,
           cancelToken: cancelToken,
@@ -451,6 +513,7 @@ class TranslationConfig {
           if (message['refusal'] != null) throw const FormatException();
           content = message['content'] as String;
         case TranslationService.google:
+        case TranslationService.script:
           throw const FormatException();
       }
       content = content.trim();

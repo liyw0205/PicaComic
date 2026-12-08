@@ -218,6 +218,7 @@ class ReaderTranslationTasks {
       if (config.service != TranslationService.openai) config.service.name,
       if (config.profileId != null) {'profile': config.profileId},
       if (config.prompt.isNotEmpty) {'prompt': config.prompt},
+      if (config.scriptDigest case final digest?) {'script': digest},
       if (glossary.terms.isNotEmpty) glossary.revision
     ]);
     queue.enqueue(
@@ -231,6 +232,8 @@ class ReaderTranslationTasks {
           'service': config.service.name,
           if (config.profileId != null) 'profile': config.profileId,
           'prompt': config.prompt,
+          if (config.scriptDefinition case final definition?)
+            'script': definition.toJson(),
           'target': config.target,
           'glossary': glossary.terms
         },

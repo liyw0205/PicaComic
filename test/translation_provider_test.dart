@@ -29,9 +29,23 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late _Provider adapter;
   late Dio client;
-  TranslationConfig config(TranslationService service) =>
-      TranslationConfig(service.base, 'test-model', 'private-key', '简体中文',
-          service: service);
+  TranslationConfig config(TranslationService service) => TranslationConfig(
+      service == TranslationService.script
+          ? 'https://script.example'
+          : service.base,
+      'test-model',
+      'private-key',
+      '简体中文',
+      service: service,
+      script: service == TranslationService.script
+          ? '''
+            async function translate({provider}) {
+              const response = await Network.sendRequest('POST', provider.url);
+              if (response.status !== 200) throw new Error('provider');
+              return {texts:JSON.parse(response.body).translations};
+            }
+          '''
+          : '');
   setUp(() {
     adapter = _Provider();
     client = Dio()..httpClientAdapter = adapter;

@@ -44,6 +44,16 @@ void main() {
       TranslationConfig('https://example.org', 'old', 'local-key', 'English');
   const newConfig = TranslationConfig(
       'https://example.org', 'imported', 'backup-key', '简体中文');
+  const scriptIncoming = TranslationConfig(
+      'https://fixture.example/api', '', 'fixture-imported-key', 'English',
+      service: TranslationService.script,
+      script: 'throw new Error("fixture-source-incoming-do-not-execute");',
+      profileId: 'script');
+  const scriptLocal = TranslationConfig(
+      'https://fixture.example/api', '', 'fixture-local-key', 'English',
+      service: TranslationService.script,
+      script: 'throw new Error("fixture-source-local-do-not-execute");',
+      profileId: 'script');
   setUpAll(() async {
     root = await Directory.systemTemp.createTemp('translation-backup-');
     App.cachePath = App.dataPath = root.path;
@@ -293,5 +303,125 @@ void main() {
     expect(await importDataResult(path), DataImportResult.failed);
     expect(library.libraryEntries().single.page.book, 'invalid');
     expect((await TranslationConfig.load())?.key, 'local-key');
+  });
+
+  test('script source and Key archives are separate sensitive categories',
+      () async {
+    await scriptIncoming.save();
+    final path = await export('script-both', {
+      BackupCategory.translationCredentials,
+      BackupCategory.translationScripts
+    });
+    final inspect = Directory('${root.path}/script-inspect');
+    final manifest = await extractDataBackup(path, inspect);
+    expect(manifest['sensitive'],
+        containsAll(['translation-provider.json', 'translation-scripts.json']));
+    final credentialText =
+        await File('${inspect.path}/translation-provider.json').readAsString();
+    final sourceText =
+        await File('${inspect.path}/translation-scripts.json').readAsString();
+    expect(credentialText, contains('fixture-imported-key'));
+    expect(credentialText, isNot(contains('do-not-execute')));
+    expect(sourceText, contains('fixture-source-incoming-do-not-execute'));
+    expect(sourceText, isNot(contains('fixture-imported-key')));
+    expect(sourceText, isNot(contains('local-key')));
+  });
+
+  test(
+      'source-only restore clears a changed script Key and preserves other profiles',
+      () async {
+    await scriptIncoming.save();
+    final path =
+        await export('script-source', {BackupCategory.translationScripts});
+    await scriptLocal.save();
+    expect(await importDataResult(path), DataImportResult.imported);
+    final profiles = (await TranslationProfiles.load())!;
+    expect(profiles.activeConfig.script, scriptIncoming.script);
+    expect(profiles.activeConfig.key, isEmpty);
+    expect(profiles.entries.first.config.key, 'local-key');
+    await scriptIncoming.withKey('fixture-kept-key').save();
+    expect(await importDataResult(path), DataImportResult.imported);
+    expect((await TranslationConfig.load())?.key, 'fixture-kept-key');
+  });
+
+  test(
+      'Key-only restore rejects missing source before changing data; matching source allows it',
+      () async {
+    await scriptIncoming.save();
+    final path = await export(
+        'script-credentials', {BackupCategory.translationCredentials});
+    await scriptLocal.save();
+    insert('keep-script', 'local text');
+    expect(await importDataResult(path), DataImportResult.failed);
+    expect((await TranslationConfig.load())?.script, scriptLocal.script);
+    expect((await TranslationConfig.load())?.key, 'fixture-local-key');
+    expect(library.libraryEntries().single.page.book, 'keep-script');
+    await scriptIncoming.withKey('').save();
+    expect(await importDataResult(path), DataImportResult.imported);
+    expect((await TranslationConfig.load())?.key, 'fixture-imported-key');
+    expect((await TranslationConfig.load())?.script, scriptIncoming.script);
+  });
+
+  test(
+      'source-only collision fails before mutation; combined restore is explicit',
+      () async {
+    await scriptIncoming.save();
+    final path = await export('script-collision', {
+      BackupCategory.translationCredentials,
+      BackupCategory.translationScripts,
+      BackupCategory.translations
+    });
+    await oldConfig.withProfile('script').save();
+    insert('collision-local-page', 'keep local text');
+    expect(
+        await importDataResult(path,
+            chooseCategories: (_) async => {BackupCategory.translationScripts}),
+        DataImportResult.failed);
+    expect(
+        (await TranslationConfig.load())?.service, TranslationService.openai);
+    expect((await TranslationConfig.load())?.key, 'local-key');
+    expect(library.libraryEntries().single.page.book, 'collision-local-page');
+    expect(await importDataResult(path), DataImportResult.imported);
+    expect((await TranslationConfig.load())?.script, scriptIncoming.script);
+    expect((await TranslationConfig.load())?.key, 'fixture-imported-key');
+  });
+
+  test(
+      'combined restore saves source without execution and rollback restores source and Key',
+      () async {
+    await scriptIncoming.save();
+    insert('script-backup-page', 'incoming text');
+    final path = await export('script-combined', {
+      BackupCategory.translationCredentials,
+      BackupCategory.translationScripts,
+      BackupCategory.translations
+    });
+    await scriptLocal.save();
+    await library.clearResults();
+    insert('script-local-page', 'local text');
+    secrets.fail = true;
+    expect(await importDataResult(path), DataImportResult.failed);
+    expect((await TranslationConfig.load())?.script, scriptLocal.script);
+    expect((await TranslationConfig.load())?.key, 'fixture-local-key');
+    expect(library.libraryEntries().single.page.book, 'script-local-page');
+    expect(await importDataResult(path), DataImportResult.imported);
+    expect((await TranslationConfig.load())?.script, scriptIncoming.script);
+    expect((await TranslationConfig.load())?.key, 'fixture-imported-key');
+  });
+
+  test('startup rollback keeps source and credentials out of its journal',
+      () async {
+    await scriptLocal.save();
+    final transaction = await DataRestoreTransaction.prepare(root.path, {},
+        restoreTranslationConfig: true);
+    transaction.apply();
+    await scriptIncoming.save();
+    final journal = await transaction.journal.readAsString();
+    expect(journal, isNot(contains('do-not-execute')));
+    expect(journal, isNot(contains('fixture-local-key')));
+    expect(journal, isNot(contains('fixture-imported-key')));
+    await recoverPendingDataRestore(root.path);
+    expect((await TranslationConfig.load())?.script, scriptLocal.script);
+    expect((await TranslationConfig.load())?.key, 'fixture-local-key');
   });
 }
