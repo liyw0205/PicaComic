@@ -55,7 +55,7 @@ void main() {
       final input = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
       final content = (input['messages'] as List).last['content'] as String;
       final lines = (jsonDecode(content)['lines'] as List).cast<String>();
-      expect(lines.join(' ').toUpperCase(), contains('WHAT ARE YOU'));
+      expectSync(lines.join(' ').toUpperCase(), contains('WHAT ARE YOU'));
       request.response.headers.contentType = ContentType.json;
       request.response.write(jsonEncode({
         'choices': [
@@ -213,7 +213,8 @@ void main() {
     expect(requests, 1);
 
     await action('chapter');
-    await until(() => queue.list().single.state == ChapterState.finished);
+    await until(
+        () => queue.list().singleOrNull?.state == ChapterState.finished);
     expect(queue.list().single.done, 2);
     expect(requests, 2);
     expect(find.byType(ChapterTranslationTasksPage), findsOneWidget);
