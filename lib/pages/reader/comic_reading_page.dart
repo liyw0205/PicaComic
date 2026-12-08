@@ -80,6 +80,8 @@ part 'image_view.dart';
 
 part 'image.dart';
 
+part 'image_selection.dart';
+
 part 'touch_control.dart';
 
 part 'reading_logic.dart';
@@ -652,46 +654,42 @@ class ComicReadingPage extends StatelessWidget {
 
   /// Used when [ComicReadingPageLogic.readingMethod] is [ReadingMethod.topToBottomContinuously].
   ///
-  /// Select a image form screen, to share or download
+  /// Select an image from the screen to share, save or favorite.
   Future<int?> selectImage() async {
-    var logic = StateController.find<ComicReadingPageLogic>();
-    var items = logic.itemScrollListener.itemPositions.value
-        .where((item) => item.index >= 0 && item.index < logic.urls.length)
-        .toList();
+    final logic = StateController.find<ComicReadingPageLogic>();
+    final items = logic.itemScrollListener.itemPositions.value
+        .where((item) =>
+            item.index >= 0 &&
+            item.index < logic.urls.length &&
+            item.itemLeadingEdge < 1 &&
+            item.itemTrailingEdge > 0)
+        .map((item) => item.index)
+        .toSet()
+        .toList()
+      ..sort();
     if (items.isEmpty) {
       return null;
     }
     if (items.length == 1) {
-      return items[0].index;
+      return items[0];
     }
-    int? res;
-    await showDialog(
+    final chapter = logic.order;
+    final generation = logic.loadGeneration;
+    final providers = <int, ImageProvider>{};
+    for (final index in items) {
+      providers[index] = logic.readerImages.imageFor(index);
+    }
+    final res = await showDialog<int>(
         context: App.globalContext!,
         builder: (context) {
-          return SimpleDialog(
-            title: Text("选择屏幕上的图片".tl),
-            children: [
-              ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: 400,
-                ),
-                child: Column(
-                  children: [
-                    for (var item in items)
-                      ListTile(
-                        title: Text((item.index + 1).toString()),
-                        onTap: () {
-                          res = item.index;
-                          App.globalBack();
-                        },
-                        trailing: const Icon(Icons.arrow_right),
-                      )
-                  ],
-                ),
-              )
-            ],
-          );
+          return _ImageSelectionDialog(indices: items, providers: providers);
         });
+    if (res == null ||
+        !_isCurrentReader(logic) ||
+        chapter != logic.order ||
+        generation != logic.loadGeneration) {
+      return null;
+    }
     return res;
   }
 
