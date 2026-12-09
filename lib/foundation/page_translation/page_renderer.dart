@@ -19,6 +19,9 @@ class TranslatedBlock {
     required this.vertical,
     required this.background,
     required this.foreground,
+    this.layoutRect,
+    this.confidences = const [],
+    this.regions = const [],
   });
 
   final PixelRect rect;
@@ -26,6 +29,9 @@ class TranslatedBlock {
   final String original;
   final String translation;
   final bool vertical;
+  final PixelRect? layoutRect;
+  final List<double> confidences;
+  final List<TextRegion> regions;
 
   /// 0xRRGGBB.
   final int background;
@@ -39,6 +45,10 @@ class TranslatedBlock {
         'vertical': vertical,
         'background': background,
         'foreground': foreground,
+        if (layoutRect != null) 'layout': layoutRect!.toList(),
+        if (confidences.isNotEmpty) 'confidence': confidences,
+        if (regions.isNotEmpty)
+          'regions': [for (final r in regions) r.toJson()],
       };
 
   static TranslatedBlock fromJson(Map<dynamic, dynamic> json) =>
@@ -53,6 +63,17 @@ class TranslatedBlock {
         vertical: json['vertical'] as bool,
         background: json['background'] as int,
         foreground: json['foreground'] as int,
+        layoutRect: json['layout'] == null
+            ? null
+            : PixelRect.fromList(json['layout'] as List),
+        confidences: [
+          for (final value in json['confidence'] as List? ?? const [])
+            (value as num).toDouble(),
+        ],
+        regions: [
+          for (final r in json['regions'] as List? ?? const [])
+            TextRegion.fromJson(r as Map)
+        ],
       );
 }
 
@@ -111,29 +132,25 @@ Future<DecodedPage> decodePage(Uint8List bytes) async {
 
 /// Where and how large one block's translation is drawn.
 class BlockLayout {
-  BlockLayout(this.plate, this.painter);
+  BlockLayout(this.plate, this.painter, {this.fits = true});
 
   /// The area covered with the bubble colour.
   final ui.Rect plate;
 
   /// Laid out, to be painted centred in [plate].
   final TextPainter painter;
+  final bool fits;
 }
 
 /// Fits [block]'s translation into its area on a page of [pageSize]: the
-/// largest type that fits, relative to the original lettering and scale. When
-/// even the smallest size overflows, the plate grows downwards and upwards
-/// around the block.
+/// largest readable type that fits. Overflow never enlarges the safe region.
 BlockLayout layoutBlock(TranslatedBlock block, ui.Size pageSize,
     {TranslationStyle style = const TranslationStyle()}) {
-  var rect = ui.Rect.fromLTRB(
-      block.rect.left.toDouble(),
-      block.rect.top.toDouble(),
-      block.rect.right.toDouble(),
-      block.rect.bottom.toDouble());
-  var margin = math.max(2.0, rect.shortestSide * 0.04);
+  final region = block.layoutRect ?? block.rect;
+  var rect = ui.Rect.fromLTRB(region.left.toDouble(), region.top.toDouble(),
+      region.right.toDouble(), region.bottom.toDouble());
   var page = ui.Offset.zero & pageSize;
-  var plate = rect.inflate(margin).intersect(page);
+  var plate = rect.intersect(page);
   var padding = math.max(2.0, plate.shortestSide * 0.05);
   var maxWidth = math.max(8.0, plate.width - padding * 2);
 
@@ -196,25 +213,12 @@ BlockLayout layoutBlock(TranslatedBlock block, ui.Size pageSize,
     } else {
       top.dispose();
     }
-  } else {
-    // Too much text for the bubble: let the plate grow.
-    var needed = best.height + padding * 2;
-    plate = ui.Rect.fromCenter(
-            center: plate.center, width: plate.width, height: needed)
-        .intersect(page);
-    if (plate.height < needed) {
-      // Against the page edge: slide instead of clipping.
-      var topEdge = (plate.top + plate.height - needed).clamp(0.0, plate.top);
-      plate = ui.Rect.fromLTWH(
-          plate.left, topEdge, plate.width, math.min(needed, pageSize.height));
-    }
   }
-  return BlockLayout(plate, best);
+  return BlockLayout(plate, best, fits: fits(best));
 }
 
-/// Draws [blocks] over [base] and returns the result as PNG bytes. Each block
-/// is covered with a plate in the bubble's colour and the translation is set
-/// on it in the ink's colour.
+/// Protected mode draws only safely erased blocks. Explicit legacy modes can
+/// use a plate, but no mode enlarges an overflowing layout.
 void paintTranslatedBlocks(ui.Canvas canvas, ui.Size size,
     List<TranslatedBlock> blocks, TranslationStyle style,
     {Set<int> erased = const {}}) {
@@ -222,9 +226,14 @@ void paintTranslatedBlocks(ui.Canvas canvas, ui.Size size,
     final block = blocks[index];
     if (block.translation.trim().isEmpty) continue;
     final clean = erased.contains(index);
+    if (style.removal == TranslationRemoval.artwork && !clean) continue;
     var layout = layoutBlock(block, size,
         style: clean ? style.copyWith(plate: TranslationPlate.sampled) : style);
     var plate = layout.plate;
+    if (!layout.fits) {
+      layout.painter.dispose();
+      continue;
+    }
     if (!clean) {
       canvas.drawRRect(
         ui.RRect.fromRectAndRadius(plate,
@@ -242,6 +251,8 @@ void paintTranslatedBlocks(ui.Canvas canvas, ui.Size size,
       plate.left + (plate.width - layout.painter.width) / 2,
       plate.top + (plate.height - layout.painter.height) / 2,
     );
+    canvas.save();
+    canvas.clipRect(plate);
     if (clean) {
       final text = layout.painter.text! as TextSpan;
       final foreground = block.foreground;
@@ -266,6 +277,7 @@ void paintTranslatedBlocks(ui.Canvas canvas, ui.Size size,
       outline.dispose();
     }
     layout.painter.paint(canvas, offset);
+    canvas.restore();
     layout.painter.dispose();
   }
 }
@@ -277,23 +289,59 @@ Future<Uint8List> renderTranslatedPage(
     InpaintPage? inpaint}) async {
   ui.Image? cleaned;
   var erased = <int>{};
-  if (style.removal == TranslationRemoval.local &&
-      pixels != null &&
-      blocks.any((block) => block.translation.trim().isNotEmpty)) {
+  final eligible = <int>{};
+  final size = ui.Size(base.width.toDouble(), base.height.toDouble());
+  for (var i = 0; i < blocks.length; i++) {
+    final block = blocks[i];
+    if (block.translation.trim().isEmpty) continue;
+    final layout = layoutBlock(block, size, style: style);
     try {
-      final result = await (inpaint ?? PageInpainter.erase)(pixels, [
+      if (!layout.fits) continue;
+      if (style.removal == TranslationRemoval.artwork &&
+          (block.confidences.any((value) => value < .6 || !value.isFinite) ||
+              blocks.indexed.any((other) =>
+                  other.$1 != i &&
+                  layout.plate.overlaps(ui.Rect.fromLTRB(
+                      (other.$2.layoutRect ?? other.$2.rect).left.toDouble(),
+                      (other.$2.layoutRect ?? other.$2.rect).top.toDouble(),
+                      (other.$2.layoutRect ?? other.$2.rect).right.toDouble(),
+                      (other.$2.layoutRect ?? other.$2.rect)
+                          .bottom
+                          .toDouble()))))) {
+        continue;
+      }
+      eligible.add(i);
+    } finally {
+      layout.painter.dispose();
+    }
+  }
+  if (style.removal != TranslationRemoval.plate &&
+      pixels != null &&
+      eligible.isNotEmpty) {
+    try {
+      final regions = <InpaintRegion>[
         for (var i = 0; i < blocks.length; i++)
-          if (blocks[i].translation.trim().isNotEmpty)
+          if (eligible.contains(i))
             (
               block: i,
               lines: blocks[i].lineRects.isEmpty
                   ? [blocks[i].rect]
                   : blocks[i].lineRects
             )
-      ]);
-      if (result.erased.isNotEmpty) {
+      ];
+      final result = inpaint != null
+          ? await inpaint(pixels, regions)
+          : await PageInpainter.erase(pixels, regions,
+              bounds: style.removal == TranslationRemoval.artwork
+                  ? {
+                      for (final i in eligible)
+                        i: blocks[i].layoutRect ?? blocks[i].rect
+                    }
+                  : const {});
+      final removed = result.erased.intersection(eligible);
+      if (removed.isNotEmpty) {
         cleaned = await _imageFromPixels(result.image);
-        erased = result.erased;
+        erased = removed;
       }
     } catch (_) {
       // Local removal is optional; the untouched base supports plate fallback.

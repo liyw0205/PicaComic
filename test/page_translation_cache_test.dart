@@ -10,6 +10,7 @@ import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/page_translation/ocr_types.dart';
 import 'package:pica_comic/foundation/page_translation/page_translation.dart';
 import 'package:pica_comic/foundation/page_translation/translation_provider.dart';
+import 'package:pica_comic/foundation/page_translation/translation_style.dart';
 import 'package:pica_comic/foundation/secret_store.dart';
 
 void main() {
@@ -52,7 +53,8 @@ void main() {
       return ['Translation $requests'];
     }
 
-    var engine = PageTranslation(db, recognize);
+    const style = TranslationStyle(removal: TranslationRemoval.plate);
+    var engine = PageTranslation(db, recognize, renderStyle: () => style);
     try {
       final first = engine.translate(page, 'en', () async => original, request);
       await started.future;
@@ -77,7 +79,7 @@ void main() {
       expect(rendered.getPixel(400, 500).r,
           img.decodePng(original)!.getPixel(400, 500).r);
       engine.close();
-      engine = PageTranslation(db, recognize);
+      engine = PageTranslation(db, recognize, renderStyle: () => style);
       expect(
           await engine.translate(page, 'en',
               () async => throw const SocketException('offline'), request),

@@ -8,9 +8,11 @@ import 'package:pica_comic/foundation/page_translation/ocr_types.dart';
 import 'package:pica_comic/foundation/page_translation/page_translation.dart';
 import 'package:pica_comic/foundation/page_translation/translation_backup.dart';
 import 'package:pica_comic/foundation/page_translation/translation_provider.dart';
+import 'package:pica_comic/foundation/page_translation/translation_style.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
+  const style = TranslationStyle(removal: TranslationRemoval.plate);
   TestWidgetsFlutterBinding.ensureInitialized();
   const page = (source: 'fixture', book: 'book', chapter: 'chapter', index: 0);
   const first = TranslationConfig('https://fixture.example', '', '', 'English',
@@ -43,7 +45,7 @@ void main() {
             background: 0xffffff,
             foreground: 0)
       ];
-    });
+    }, renderStyle: () => style);
     try {
       final legacy = await library.translate(
           page, 'English', () async => original, (_) async => ['Legacy']);
@@ -59,7 +61,8 @@ void main() {
       expect(library.libraryEntries().map((e) => e.scriptDigest).toSet(),
           {null, first.scriptDigest, second.scriptDigest});
       library.close();
-      library = PageTranslation(path, (_) => fail('No OCR after restart'));
+      library = PageTranslation(path, (_) => fail('No OCR after restart'),
+          renderStyle: () => style);
       expect(
           await library.cachedImage(
               page, 'English', () => throw const SocketException('offline'),
@@ -80,8 +83,9 @@ void main() {
       validateTranslationBackup(path);
       final restoredPath = '${root.path}/restored.db';
       mergeTranslationBackup(restoredPath, path);
-      final restored =
-          PageTranslation(restoredPath, (_) => fail('No restored OCR'));
+      final restored = PageTranslation(
+          restoredPath, (_) => fail('No restored OCR'),
+          renderStyle: () => style);
       try {
         expect(restored.libraryEntries(), hasLength(3));
         expect(

@@ -160,9 +160,12 @@ Map<String, Object?> _reuse(RgbaImage image, OcrModelPaths paths,
         final runs = <Map<String, Object?>>[];
         for (var i = 0; i < pages; i++) {
           final watch = Stopwatch()..start();
-          final boxes = detector.detect(image);
+          final boxes = detector.detectRegions(image);
           final detectMs = watch.elapsedMicroseconds / 1000;
-          final lines = [for (final box in boxes) recognizer.read(image, box)]
+          final lines = [
+            for (final box in boxes)
+              recognizer.read(image, box.rect, region: box)
+          ]
               .where((line) =>
                   line.text.isNotEmpty &&
                   line.confidence >= OcrEngine.minConfidence)

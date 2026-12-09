@@ -1,6 +1,8 @@
 part of 'page_translation.dart';
 
 class _TranslationPageRun {
+  _TranslationPageRun({this.refreshOcr = false});
+  final bool refreshOcr;
   final scope = TranslationScope();
   final settled = Completer<void>();
   final _consumers = <_TranslationPageConsumer>[];

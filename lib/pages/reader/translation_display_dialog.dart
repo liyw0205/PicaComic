@@ -65,6 +65,7 @@ class _TranslationDisplayState extends State<TranslationDisplayDialog> {
                       DropdownMenuItem(
                           value: value,
                           child: Text(switch (value) {
+                            TranslationRemoval.artwork => '保护画面'.tl,
                             TranslationRemoval.plate => '色块遮盖'.tl,
                             TranslationRemoval.local => '本地消除'.tl,
                           }))
@@ -116,9 +117,11 @@ class _TranslationDisplayState extends State<TranslationDisplayDialog> {
                   initialValue: style.plate,
                   isExpanded: true,
                   decoration: InputDecoration(
-                      labelText: style.removal == TranslationRemoval.local
-                          ? '回退色块'.tl
-                          : '原文遮盖'.tl),
+                      labelText: style.removal == TranslationRemoval.artwork
+                          ? '文字颜色'.tl
+                          : style.removal == TranslationRemoval.local
+                              ? '回退色块'.tl
+                              : '原文遮盖'.tl),
                   items: [
                     for (final value in TranslationPlate.values)
                       DropdownMenuItem(
@@ -129,7 +132,8 @@ class _TranslationDisplayState extends State<TranslationDisplayDialog> {
                             TranslationPlate.black => '黑底白字'.tl,
                           }))
                   ],
-                  onChanged: saving
+                  onChanged: saving ||
+                          style.removal == TranslationRemoval.artwork
                       ? null
                       : (value) =>
                           setState(() => style = style.copyWith(plate: value))),
@@ -137,10 +141,11 @@ class _TranslationDisplayState extends State<TranslationDisplayDialog> {
                   contentPadding: EdgeInsets.zero,
                   title: Text('圆角色块'.tl),
                   value: style.rounded,
-                  onChanged: saving
-                      ? null
-                      : (value) => setState(
-                          () => style = style.copyWith(rounded: value))),
+                  onChanged:
+                      saving || style.removal == TranslationRemoval.artwork
+                          ? null
+                          : (value) => setState(
+                              () => style = style.copyWith(rounded: value))),
               if (saving) const LinearProgressIndicator(),
               if (error != null)
                 Text(error!,
@@ -165,7 +170,7 @@ class TranslationStylePreview extends CustomPainter {
     canvas.drawRect(
         Offset.zero & size, Paint()..color = const Color(0xffeeeeee));
     final width = size.width.round();
-    if (style.removal == TranslationRemoval.local) {
+    if (style.removal != TranslationRemoval.plate) {
       canvas.drawRect(Rect.fromLTWH(16, 24, size.width - 32, 112),
           Paint()..color = const Color(0xfffff4cc));
     }
@@ -184,7 +189,7 @@ class TranslationStylePreview extends CustomPainter {
         ],
         style,
         erased:
-            style.removal == TranslationRemoval.local ? const {0} : const {});
+            style.removal != TranslationRemoval.plate ? const {0} : const {});
   }
 
   @override

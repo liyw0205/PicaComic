@@ -38,10 +38,26 @@ void validateTranslationBackup(String path) {
             rect.right <= 6000 &&
             rect.bottom <= 6000;
         if (!validRect(block.rect) ||
+            block.layoutRect != null && !validRect(block.layoutRect!) ||
             block.lineRects.length > 1000 ||
             block.lineRects.any((rect) => !validRect(rect)) ||
             block.original.length > 100000 ||
-            block.translation.length > 100000) {
+            block.translation.length > 100000 ||
+            block.confidences.isNotEmpty &&
+                block.confidences.length != block.lineRects.length ||
+            block.confidences.any((v) => !v.isFinite || v < 0 || v > 1) ||
+            block.regions.length > block.lineRects.length ||
+            block.regions.any((r) =>
+                !validRect(r.rect) ||
+                r.corners.length != 4 ||
+                !r.confidence.isFinite ||
+                r.confidence < 0 ||
+                r.confidence > 1 ||
+                r.corners.any((p) =>
+                    !p.x.isFinite ||
+                    !p.y.isFinite ||
+                    p.x.abs() > 12000 ||
+                    p.y.abs() > 12000))) {
           throw const FormatException('译文文本或位置无效');
         }
       }

@@ -7,6 +7,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/page_translation/ocr_types.dart';
 import 'package:pica_comic/foundation/page_translation/page_translation.dart';
 import 'package:pica_comic/foundation/page_translation/translation_provider.dart';
+import 'package:pica_comic/foundation/page_translation/translation_style.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -34,7 +35,9 @@ void main() {
             background: 0xffffff,
             foreground: 0)
       ];
-    });
+    },
+        renderStyle: () =>
+            const TranslationStyle(removal: TranslationRemoval.plate));
   });
   tearDown(() => library.close());
   const first = (source: 'source-a', book: '42', chapter: 'c1', index: 0);

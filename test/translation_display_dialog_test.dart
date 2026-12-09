@@ -61,7 +61,7 @@ void main() {
       'preview changes are drafts, cancel discards and reset restores defaults',
       (tester) async {
     await open(tester);
-    await tester.tap(find.byKey(const ValueKey('translation-removal-plate')));
+    await tester.tap(find.byKey(const ValueKey('translation-removal-artwork')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('本地消除').last);
     await tester.pumpAndSettle();
@@ -82,7 +82,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('translation-plate-sampled')),
         findsOneWidget);
-    expect(find.byKey(const ValueKey('translation-removal-plate')),
+    expect(find.byKey(const ValueKey('translation-removal-artwork')),
         findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
@@ -97,9 +97,9 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await open(tester);
-    await tester
-        .ensureVisible(find.byKey(const ValueKey('translation-removal-plate')));
-    await tester.tap(find.byKey(const ValueKey('translation-removal-plate')));
+    await tester.ensureVisible(
+        find.byKey(const ValueKey('translation-removal-artwork')));
+    await tester.tap(find.byKey(const ValueKey('translation-removal-artwork')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('本地消除').last);
     await tester.pumpAndSettle();
@@ -140,7 +140,7 @@ void main() {
   testWidgets('cancelling local removal leaves the persisted mode untouched',
       (tester) async {
     await open(tester);
-    await tester.tap(find.byKey(const ValueKey('translation-removal-plate')));
+    await tester.tap(find.byKey(const ValueKey('translation-removal-artwork')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('本地消除').last);
     await tester.pumpAndSettle();
@@ -148,6 +148,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(appdata.settings[93], isEmpty);
     expect(TranslationDisplaySettings.instance.style.removal,
-        TranslationRemoval.plate);
+        TranslationRemoval.artwork);
   });
 }

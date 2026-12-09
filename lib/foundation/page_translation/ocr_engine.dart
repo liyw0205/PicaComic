@@ -85,8 +85,8 @@ class OcrEngine {
   List<TextBlock> read(RgbaImage image) {
     if (_closed) throw StateError('OCR engine is closed');
     var lines = <TextLine>[];
-    for (var box in _detector.detect(image)) {
-      var line = _recognizer.read(image, box);
+    for (var region in _detector.detectRegions(image)) {
+      var line = _recognizer.read(image, region.rect, region: region);
       if (line.text.isNotEmpty && line.confidence >= minConfidence) {
         lines.add(line);
       }

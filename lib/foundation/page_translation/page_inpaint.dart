@@ -19,20 +19,21 @@ class PageInpainter {
   static Future<void> _tail = Future.value();
 
   static Future<InpaintResult> erase(
-      RgbaImage image, List<InpaintRegion> regions) {
-    final pending = _tail.then((_) => _run(image, regions));
+      RgbaImage image, List<InpaintRegion> regions,
+      {Map<int, PixelRect> bounds = const {}}) {
+    final pending = _tail.then((_) => _run(image, regions, bounds));
     _tail = pending.then<void>((_) {}, onError: (Object _, StackTrace __) {});
     return pending;
   }
 
-  static Future<InpaintResult> _run(
-          RgbaImage image, List<InpaintRegion> regions) =>
-      Isolate.run(() => eraseInpaintRegions(image, regions));
+  static Future<InpaintResult> _run(RgbaImage image,
+          List<InpaintRegion> regions, Map<int, PixelRect> bounds) =>
+      Isolate.run(() => eraseInpaintRegions(image, regions, bounds: bounds));
 }
 
 /// Mutates worker-owned pixels. No Flutter objects cross the isolate boundary.
-InpaintResult eraseInpaintRegions(
-    RgbaImage image, List<InpaintRegion> regions) {
+InpaintResult eraseInpaintRegions(RgbaImage image, List<InpaintRegion> regions,
+    {Map<int, PixelRect> bounds = const {}}) {
   final erased = <int>{};
   var windowBudget = 4 * 1000 * 1000;
   for (final region in regions.take(200)) {
@@ -65,6 +66,11 @@ InpaintResult eraseInpaintRegions(
         accepted = false;
         break;
       }
+      final safe = bounds[region.block];
+      if (safe != null && !_inside(mask, safe)) {
+        accepted = false;
+        break;
+      }
       masks.add(mask);
     }
     // A partial block would leave some original lines below the translation.
@@ -75,6 +81,17 @@ InpaintResult eraseInpaintRegions(
     erased.add(region.block);
   }
   return InpaintResult(image, erased);
+}
+
+bool _inside(TextMask mask, PixelRect safe) {
+  for (var i = 0; i < mask.mask.length; i++) {
+    if (mask.mask[i] == 0) continue;
+    final x = mask.left + i % mask.rw, y = mask.top + i ~/ mask.rw;
+    if (x < safe.left || x >= safe.right || y < safe.top || y >= safe.bottom) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool _simpleBackground(RgbaImage image, PixelRect line) {

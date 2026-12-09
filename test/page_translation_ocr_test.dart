@@ -39,8 +39,10 @@ void main() {
     final page = load('test/fixtures/page_translation/sample_page.png');
 
     final watch = Stopwatch()..start();
-    final boxes = detector.detect(page);
-    final lines = [for (final box in boxes) recognizer.read(page, box)];
+    final boxes = detector.detectRegions(page);
+    final lines = [
+      for (final box in boxes) recognizer.read(page, box.rect, region: box)
+    ];
     // Shown so a failure can be read without re-running.
     // ignore: avoid_print
     print('${boxes.length} boxes in ${watch.elapsedMilliseconds} ms');

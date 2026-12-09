@@ -11,6 +11,7 @@ import 'package:sqlite3/sqlite3.dart';
 import '../app.dart';
 import '../cache_manager.dart';
 import 'ocr_worker.dart';
+import 'ocr_model_catalog.dart';
 import 'ocr_types.dart';
 import 'page_renderer.dart';
 import 'translation_models.dart';
@@ -52,8 +53,11 @@ bool isTranslationCacheKey(Object? key) {
 
 class PageTranslation extends ChangeNotifier {
   PageTranslation(this._path, this.readText,
-      {this.renderStyle, TranslationPreparation? preparation})
-      : preparation = preparation ?? TranslationPreparation.instance,
+      {this.renderStyle,
+      String? ocrIdentity,
+      TranslationPreparation? preparation})
+      : ocrIdentity = ocrIdentity ?? ocrCacheIdentity,
+        preparation = preparation ?? TranslationPreparation.instance,
         _connection = sqlite3.open(_path) {
     _db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, '
         'digest TEXT NOT NULL, blocks TEXT NOT NULL)');
@@ -74,6 +78,9 @@ class PageTranslation extends ChangeNotifier {
   Database get _db => _connection ?? (throw const TranslationError('翻译库正在恢复'));
   bool _restoring = false;
   final ReadPageText readText;
+  static final ocrCacheIdentity =
+      '@ocr:v2:${sha256.convert(utf8.encode('rotated-tiles-bubbles-v2:${ocrModelFiles.map((m) => m.$3).join(':')}'))}';
+  final String ocrIdentity;
   final TranslationPreparation preparation;
   final TranslationStyle Function()? renderStyle;
   TranslationStyle get _style =>
@@ -133,7 +140,7 @@ class PageTranslation extends ChangeNotifier {
       'translation-v1-${sha256.convert(utf8.encode(id))}-$digest';
   String _renderKey(
           String id, String digest, String raw, TranslationStyle style) =>
-      '${_renderPrefix(id, digest)}-render2-'
+      '${_renderPrefix(id, digest)}-render3-'
       '${sha256.convert(utf8.encode(raw))}-'
       '${sha256.convert(utf8.encode(style.encode()))}';
 
@@ -143,6 +150,7 @@ class PageTranslation extends ChangeNotifier {
   Future<Uint8List?> translate(PageIdentity page, String language,
       Future<Uint8List> Function() original, TranslateLines request,
       {bool replace = false,
+      bool refreshOcr = false,
       void Function()? onJoin,
       void Function()? beforeSend,
       bool manualSendBoundary = false,
@@ -161,10 +169,11 @@ class PageTranslation extends ChangeNotifier {
     }
     final existing = _running[id];
     if (existing != null) {
-      if (existing.scope.isCancelled) {
+      if (existing.scope.isCancelled || refreshOcr && !existing.refreshOcr) {
         return existing.settled.future.then((_) => translate(
             page, language, original, request,
             replace: replace,
+            refreshOcr: refreshOcr,
             onJoin: onJoin,
             beforeSend: beforeSend,
             manualSendBoundary: manualSendBoundary,
@@ -185,7 +194,8 @@ class PageTranslation extends ChangeNotifier {
               if (!manualSendBoundary) run.markSending();
               return runZoned(() => request(lines),
                   zoneValues: {_sendZoneKey: run.markSending});
-            }, replace));
+            }, replace || refreshOcr, refreshOcr),
+        refreshOcr: refreshOcr);
   }
 
   Future<Uint8List?> cachedImage(
@@ -216,11 +226,12 @@ class PageTranslation extends ChangeNotifier {
       PageIdentity page,
       TranslationScope? scope,
       void Function()? beforeSend,
-      Future<Uint8List?> Function(_TranslationPageRun run) body) {
+      Future<Uint8List?> Function(_TranslationPageRun run) body,
+      {bool refreshOcr = false}) {
     if (scope?.isCancelled == true) {
       return Future.error(const TranslationCancelledException());
     }
-    final run = _TranslationPageRun();
+    final run = _TranslationPageRun(refreshOcr: refreshOcr);
     map[id] = run;
     final result = run.join(scope, beforeSend);
     unawaited(() async {
@@ -296,8 +307,10 @@ class PageTranslation extends ChangeNotifier {
 
         final key = _renderKey(id, digest, raw, style);
         var image = await _rendered(key);
-        // Existing default-style images remain usable offline after upgrading.
-        if (image == null && style == const TranslationStyle()) {
+        // Legacy plates are opt-in; protected mode must not reuse an unsafe PNG.
+        if (image == null &&
+            style ==
+                const TranslationStyle(removal: TranslationRemoval.plate)) {
           image = await _rendered(_renderPrefix(id, digest));
         }
         if (!current()) continue;
@@ -321,7 +334,8 @@ class PageTranslation extends ChangeNotifier {
       PageIdentity page,
       Future<Uint8List> Function() original,
       TranslateLines request,
-      bool replace) async {
+      bool replace,
+      bool refreshOcr) async {
     final row =
         _db.select('SELECT * FROM results WHERE id=?', [id]).firstOrNull;
     Uint8List bytes;
@@ -347,8 +361,8 @@ class PageTranslation extends ChangeNotifier {
     final decoded = await decodePage(bytes);
     try {
       TranslationScope.current?.check();
-      final blocks =
-          await _translateBlocks(page, digest, decoded.rgba, request);
+      final blocks = await _translateBlocks(page, digest, decoded.rgba, request,
+          refreshOcr: refreshOcr, preserveExisting: row != null);
       // A manual retranslation can render differently for the same original.
       await _deleteRenders(id, digest);
       _put(id, digest, blocks);
@@ -359,14 +373,15 @@ class PageTranslation extends ChangeNotifier {
     }
   }
 
-  Future<List<TranslatedBlock>> _translateBlocks(PageIdentity page,
-      String digest, RgbaImage rgba, TranslateLines request) async {
-    final key = _id(page, '@ocr:v1');
+  Future<List<TranslatedBlock>> _translateBlocks(
+      PageIdentity page, String digest, RgbaImage rgba, TranslateLines request,
+      {bool refreshOcr = false, bool preserveExisting = false}) async {
+    final key = _id(page, ocrIdentity);
     final cached = _db.select(
         'SELECT blocks FROM results WHERE id=? AND digest=?',
         [key, digest]).firstOrNull;
     final List<TranslatedBlock> original;
-    if (cached != null) {
+    if (cached != null && !refreshOcr) {
       original = _unpack(cached['blocks'] as String);
     } else {
       original = [
@@ -378,8 +393,20 @@ class PageTranslation extends ChangeNotifier {
               translation: '',
               vertical: b.vertical,
               background: b.background,
-              foreground: b.foreground)
+              foreground: b.foreground,
+              layoutRect: b.layoutRect,
+              confidences: [
+                for (final l in b.lines) l.confidence
+              ],
+              regions: [
+                for (final l in b.lines)
+                  if (l.region != null) l.region!
+              ])
       ];
+      if (refreshOcr && preserveExisting && original.isEmpty) {
+        throw const TranslationError('未重新识别到文字，已保留原译文');
+      }
+      // Completed local OCR survives pause; the check below still gates sending.
       _put(key, digest, original);
     }
     TranslationScope.current?.check();

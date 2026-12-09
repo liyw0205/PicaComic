@@ -121,8 +121,8 @@ void main() {
     logic.translatedImage = MemoryImage(image);
     logic.translatedIndex = 0;
     logic.translatedLanguage = 'en';
-    await TranslationDisplaySettings.instance
-        .save(const TranslationStyle(plate: TranslationPlate.black));
+    await TranslationDisplaySettings.instance.save(const TranslationStyle(
+        plate: TranslationPlate.black, removal: TranslationRemoval.plate));
     expect(logic.translatedImage, isNull);
     await until(() => logic.translatedImage != null);
     expect(logic.translatedImage!.bytes, isNot(image));
@@ -205,8 +205,8 @@ void main() {
     logic.translatedIndex = 0;
     logic.translatedLanguage = 'en';
     logic.translatedScriptDigest = first;
-    await TranslationDisplaySettings.instance
-        .save(const TranslationStyle(plate: TranslationPlate.black));
+    await TranslationDisplaySettings.instance.save(const TranslationStyle(
+        plate: TranslationPlate.black, removal: TranslationRemoval.plate));
     await until(() => logic.translatedImage != null);
     final expectedA = await PageTranslation.instance.cachedImage(
         book.translationPage(1, 0), 'en', original.readAsBytes,

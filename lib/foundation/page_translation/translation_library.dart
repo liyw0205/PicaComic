@@ -24,6 +24,20 @@ class TranslationEntry {
 }
 
 extension TranslationLibrary on PageTranslation {
+  TranslationEntry? entryFor(PageIdentity page, String language,
+      {String? scriptDigest}) {
+    if (_connection == null) return null;
+    final row = _db.select(
+        'SELECT r.*, b.title FROM results r LEFT JOIN books b '
+        'ON b.source=? AND b.book=? WHERE r.id=?',
+        [
+          page.source,
+          page.book,
+          _id(page, language, scriptDigest)
+        ]).firstOrNull;
+    return row == null ? null : TranslationEntry._(row);
+  }
+
   // OCR rows share the cache table but are not completed translations.
   static const _visible = """CASE WHEN json_valid(r.id) THEN
       (json_array_length(r.id)=5 OR (json_array_length(r.id)=6

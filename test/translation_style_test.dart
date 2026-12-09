@@ -21,7 +21,8 @@ void main() {
   late Directory root;
   late Uint8List original;
   late PageTranslation engine;
-  var style = const TranslationStyle();
+  const plateStyle = TranslationStyle(removal: TranslationRemoval.plate);
+  var style = plateStyle;
   int ocr = 0, requests = 0;
   const page = (source: 'test', book: '42', chapter: '1', index: 0);
   setUpAll(() async {
@@ -32,7 +33,7 @@ void main() {
   });
   tearDownAll(() => root.delete(recursive: true));
   setUp(() async {
-    style = const TranslationStyle();
+    style = plateStyle;
     ocr = requests = 0;
     await CacheManager().clear();
     engine = PageTranslation(
@@ -71,7 +72,13 @@ void main() {
     const local = TranslationStyle(removal: TranslationRemoval.local);
     expect(TranslationStyle.decode(local.encode()), local);
     expect(TranslationStyle.decode(saved.encode()).removal,
-        TranslationRemoval.plate);
+        TranslationRemoval.artwork);
+    expect(
+        TranslationStyle.decode(jsonEncode(
+                jsonDecode(saved.encode()) as Map..remove('removal')))
+            .removal,
+        TranslationRemoval.artwork);
+    expect(TranslationStyle.decode(plateStyle.encode()), plateStyle);
     for (final raw in [
       '{}',
       'null',
@@ -93,8 +100,10 @@ void main() {
       () async {
     final first =
         await engine.translate(page, 'en', () async => original, request);
-    style =
-        const TranslationStyle(plate: TranslationPlate.black, rounded: false);
+    style = const TranslationStyle(
+        plate: TranslationPlate.black,
+        rounded: false,
+        removal: TranslationRemoval.plate);
     expect(await engine.cachedImage(page, 'en', offline), isNull);
     final black = await engine.cachedImage(page, 'en', () async => original);
     expect(black, isNot(first));
@@ -103,7 +112,7 @@ void main() {
     expect(await engine.cachedImage(page, 'en', offline), black);
     expect(await engine.translate(page, 'en', () async => original, request),
         black);
-    style = const TranslationStyle();
+    style = plateStyle;
     expect(await engine.cachedImage(page, 'en', offline), first);
     style = const TranslationStyle(removal: TranslationRemoval.local);
     expect(await engine.cachedImage(page, 'en', offline), isNull);
@@ -117,7 +126,8 @@ void main() {
     await engine.translate(page, 'en', () async => original, request);
     final gate = Completer<Uint8List>();
     final reading = engine.cachedImage(page, 'en', () => gate.future);
-    style = const TranslationStyle(plate: TranslationPlate.white);
+    style = const TranslationStyle(
+        plate: TranslationPlate.white, removal: TranslationRemoval.plate);
     gate.complete(original);
     final result = await reading;
     expect(result, await engine.cachedImage(page, 'en', () async => original));
@@ -127,7 +137,8 @@ void main() {
 
   test('editing during an image read invalidates every old style', () async {
     await engine.translate(page, 'en', () async => original, request);
-    style = const TranslationStyle(plate: TranslationPlate.black);
+    style = const TranslationStyle(
+        plate: TranslationPlate.black, removal: TranslationRemoval.plate);
     final oldBlack = await engine.cachedImage(page, 'en', () async => original);
     final gate = Completer<Uint8List>();
     final pending = engine.cachedImage(page, 'en', () => gate.future);
@@ -137,18 +148,19 @@ void main() {
     expect(corrected, isNot(oldBlack));
     expect(
         corrected, await engine.cachedImage(page, 'en', () async => original));
-    style = const TranslationStyle();
+    style = plateStyle;
     expect(await engine.cachedImage(page, 'en', offline), isNull);
     expect(
         await engine.cachedImage(page, 'en', () async => original), isNotNull);
     expect((ocr, requests), (1, 1));
     await engine.deleteEntries({engine.libraryEntries().single.id});
     expect(await engine.cachedImage(page, 'en', offline), isNull);
-    style = const TranslationStyle(plate: TranslationPlate.black);
+    style = const TranslationStyle(
+        plate: TranslationPlate.black, removal: TranslationRemoval.plate);
     expect(await engine.cachedImage(page, 'en', offline), isNull);
   });
 
-  test('default legacy render survives upgrade and is removed by correction',
+  test('legacy plates remain opt-in and are never reused in artwork mode',
       () async {
     final first =
         (await engine.translate(page, 'en', () async => original, request))!;
@@ -159,6 +171,11 @@ void main() {
     await CacheManager().deleteKeyword('translation-v1-');
     await CacheManager().writeCache(prefix, first);
     expect(await engine.cachedImage(page, 'en', offline), first);
+    style = const TranslationStyle();
+    expect(await engine.cachedImage(page, 'en', offline), isNull);
+    expect(await engine.cachedImage(page, 'en', () async => original),
+        isNot(first));
+    style = plateStyle;
     await engine.editEntry(engine.libraryEntries().single, ['Updated']);
     expect(await engine.cachedImage(page, 'en', offline), isNull);
     expect((ocr, requests), (1, 1));
@@ -191,13 +208,16 @@ void main() {
     expect(edge.plate.left, greaterThanOrEqualTo(0));
     expect(edge.plate.right, lessThanOrEqualTo(800));
     expect(edge.plate.bottom, lessThanOrEqualTo(1100));
-    expect(edge.painter.height, lessThanOrEqualTo(edge.plate.height));
+    expect(edge.fits, isFalse);
+    expect(edge.plate.top, 1000);
     edge.painter.dispose();
     final decoded = await decodePage(original);
     try {
       final bytes = await renderTranslatedPage(decoded.image, [short],
           style: const TranslationStyle(
-              plate: TranslationPlate.white, rounded: false));
+              plate: TranslationPlate.white,
+              rounded: false,
+              removal: TranslationRemoval.plate));
       final image = img.decodePng(bytes)!;
       expect(image.getPixel(42, 42).r, 255);
       expect(image.getPixel(600, 500).r,

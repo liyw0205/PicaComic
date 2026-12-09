@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'ocr_types.dart';
+import 'bubble_layout.dart';
 
 /// Groups recognized lines into blocks (one speech bubble each), puts the
 /// lines of a block in reading order and samples the colours around them.
@@ -16,8 +17,16 @@ List<TextBlock> groupLines(RgbaImage image, List<TextLine> lines) {
 
   for (var i = 0; i < lines.length; i++) {
     for (var j = i + 1; j < lines.length; j++) {
-      if (_belongTogether(lines[i].rect, lines[j].rect)) {
-        parent[find(i)] = find(j);
+      final a = find(i), b = find(j);
+      if (a == b) continue;
+      if (_compatible(lines[i], lines[j]) &&
+          _belongTogether(lines[i].rect, lines[j].rect) &&
+          !_hasDivider(image, lines[i].rect, lines[j].rect) &&
+          _safeGroup(image, [
+            for (var k = 0; k < lines.length; k++)
+              if (find(k) == a || find(k) == b) lines[k]
+          ])) {
+        parent[a] = b;
       }
     }
   }
@@ -29,7 +38,7 @@ List<TextBlock> groupLines(RgbaImage image, List<TextLine> lines) {
 
   var blocks = <TextBlock>[];
   for (var group in groups.values) {
-    var vertical = group.first.rect.isVertical;
+    var vertical = group.first.vertical;
     if (vertical) {
       // Columns are read from right to left.
       group.sort((a, b) => b.rect.right.compareTo(a.rect.right));
@@ -45,18 +54,74 @@ List<TextBlock> groupLines(RgbaImage image, List<TextLine> lines) {
       vertical: vertical,
       background: background,
       foreground: foreground,
+      layoutRect: bubbleLayoutRect(image, rect, group, lines, background),
     ));
   }
-  // Top to bottom; blocks starting at a similar height go right to left, the
-  // usual order of bubbles on a manga page.
+  // CJK pages retain manga ordering; Latin-only pages read left to right.
+  final rightToLeft = lines
+      .any((line) => line.text.runes.any((r) => r >= 0x2e80 && r <= 0x9fff));
   blocks.sort((a, b) {
     var tolerance = math.min(a.rect.height, b.rect.height) / 2;
     if ((a.rect.top - b.rect.top).abs() > tolerance) {
       return a.rect.top.compareTo(b.rect.top);
     }
-    return b.rect.right.compareTo(a.rect.right);
+    return rightToLeft
+        ? b.rect.right.compareTo(a.rect.right)
+        : a.rect.left.compareTo(b.rect.left);
   });
   return blocks;
+}
+
+bool _compatible(TextLine a, TextLine b) =>
+    a.vertical == b.vertical &&
+    ((a.region?.angle ?? 0) - (b.region?.angle ?? 0)).abs() < math.pi / 12;
+
+// Pairwise alignment prevents a chain of neighbours drifting into another bubble.
+bool _safeGroup(RgbaImage image, List<TextLine> group) {
+  if (group.length > 20) return false;
+  for (var i = 0; i < group.length; i++) {
+    for (var j = i + 1; j < group.length; j++) {
+      final a = group[i], b = group[j];
+      if (!_compatible(a, b)) return false;
+      final length = math.max(a.vertical ? a.rect.height : a.rect.width,
+          b.vertical ? b.rect.height : b.rect.width);
+      final distance = a.vertical
+          ? (a.rect.centerY - b.rect.centerY).abs()
+          : (a.rect.centerX - b.rect.centerX).abs();
+      if (distance > length * .55 || _hasDivider(image, a.rect, b.rect)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/// A continuous ink border in the gap is not another line of dialogue.
+bool _hasDivider(RgbaImage image, PixelRect a, PixelRect b) {
+  final vertical = a.isVertical;
+  final start = math.max(vertical ? a.top : a.left, vertical ? b.top : b.left);
+  final end =
+      math.min(vertical ? a.bottom : a.right, vertical ? b.bottom : b.right);
+  final near =
+      math.min(vertical ? a.right : a.bottom, vertical ? b.right : b.bottom);
+  final far = math.max(vertical ? a.left : a.top, vertical ? b.left : b.top);
+  if (far - near < 2 || end <= start) return false;
+  for (var cross = near + 1; cross < far; cross++) {
+    var run = 0, longest = 0;
+    for (var along = start; along < end; along++) {
+      final x = vertical ? cross : along, y = vertical ? along : cross;
+      if (x < 0 || x >= image.width || y < 0 || y >= image.height) continue;
+      final i = (y * image.width + x) * 4;
+      final ink = (image.pixels[i] * 299 +
+              image.pixels[i + 1] * 587 +
+              image.pixels[i + 2] * 114) <
+          128000;
+      run = ink ? run + 1 : 0;
+      longest = math.max(longest, run);
+    }
+    if (longest >= (end - start) * .6) return true;
+  }
+  return false;
 }
 
 /// Whether two lines are neighbours in the same block: same direction, about

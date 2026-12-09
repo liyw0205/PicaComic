@@ -27,22 +27,25 @@ class TextRecognizer {
 
   /// Reads the text inside [rect]. A vertical column is turned on its side
   /// first, which is how these models are trained to see vertical writing.
-  TextLine read(RgbaImage image, PixelRect rect) {
-    var vertical = rect.isVertical;
-    var srcW = vertical ? rect.height : rect.width;
-    var srcH = vertical ? rect.width : rect.height;
+  TextLine read(RgbaImage image, PixelRect rect, {TextRegion? region}) {
+    var vertical = region?.vertical ?? rect.isVertical;
+    final width = region?.width ?? rect.width.toDouble();
+    final height = region?.height ?? rect.height.toDouble();
+    var srcW = vertical ? height : width;
+    var srcH = vertical ? width : height;
     if (srcW < 2 || srcH < 2) return TextLine(rect, '', 0);
-    var w = (height * srcW / srcH).ceil().clamp(8, _maxWidth);
-    var input = prepare(image, rect, vertical, w, height);
-    var output = _session.run(input, [1, 3, height, w]);
+    var w = (this.height * srcW / srcH).ceil().clamp(8, _maxWidth);
+    var input = prepare(image, rect, vertical, w, this.height, region: region);
+    var output = _session.run(input, [1, 3, this.height, w]);
     var (text, confidence) =
         decode(output.data, output.shape[1], output.shape[2], _characters);
-    return TextLine(rect, text, confidence);
+    return TextLine(rect, text, confidence, region: region);
   }
 
   /// Crops [rect] into a [w] x [h] line as planar B, G, R floats in -1..1.
   static Float32List prepare(
-      RgbaImage image, PixelRect rect, bool vertical, int w, int h) {
+      RgbaImage image, PixelRect rect, bool vertical, int w, int h,
+      {TextRegion? region}) {
     var out = Float32List(3 * w * h);
     var plane = w * h;
     var src = image.pixels;
@@ -52,7 +55,20 @@ class TextRecognizer {
         // across it (v).
         var u = (x + 0.5) / w, v = (y + 0.5) / h;
         double fx, fy;
-        if (vertical) {
+        if (region != null) {
+          final a = vertical ? 1 - v : u, b = vertical ? u : v;
+          final p = region.corners;
+          fx = p[0].x * (1 - a) * (1 - b) +
+              p[1].x * a * (1 - b) +
+              p[2].x * a * b +
+              p[3].x * (1 - a) * b -
+              .5;
+          fy = p[0].y * (1 - a) * (1 - b) +
+              p[1].y * a * (1 - b) +
+              p[2].y * a * b +
+              p[3].y * (1 - a) * b -
+              .5;
+        } else if (vertical) {
           // Rotated a quarter turn counter-clockwise: the top of the column
           // becomes the left of the line.
           fx = rect.right - v * rect.width - 0.5;

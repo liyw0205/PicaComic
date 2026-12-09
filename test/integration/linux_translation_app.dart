@@ -26,6 +26,7 @@ import 'package:pica_comic/foundation/page_translation/translation_style.dart';
 import 'package:pica_comic/foundation/secret_store.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/pages/reader/translation_settings_dialog.dart';
+import 'package:pica_comic/pages/reader/page_translation_text_dialog.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 void main() {
@@ -200,6 +201,13 @@ void main() {
     await painted(translated);
     final after = await screenshot();
     expect(after, isNot(before));
+    await action('text');
+    await until(
+        () => find.byType(PageTranslationTextDialog).evaluate().isNotEmpty);
+    expect(find.text('Translated fixture block 0'), findsOneWidget);
+    expect(requests, 1);
+    Navigator.of(tester.element(find.byType(PageTranslationTextDialog))).pop();
+    await tester.pumpAndSettle();
     await action('original');
     await painted(original);
     await action('translate');
@@ -253,8 +261,8 @@ void main() {
     await queue.idle;
     expect(requests, 4);
     final oldImage = logic.autoImages[0];
-    await TranslationDisplaySettings.instance
-        .save(const TranslationStyle(plate: TranslationPlate.black));
+    await TranslationDisplaySettings.instance.save(const TranslationStyle(
+        plate: TranslationPlate.black, removal: TranslationRemoval.plate));
     await until(
         () => logic.autoImages[0] != null && logic.autoImages[0] != oldImage);
     expect(requests, 4);
@@ -265,6 +273,15 @@ void main() {
             data.translationPage(1, 0), 'English', () async => original),
         isNotNull);
     reopened.close();
+    await action('recognize');
+    await until(() => logic.translatingGeneration == null && requests == 5);
+    expect(
+        PageTranslation.instance
+            .entryFor(data.translationPage(1, 0), 'English')!
+            .blocks
+            .first
+            .confidences,
+        isNotEmpty);
     expect(OrtRuntime.libraryPath, isNull);
     binding.reportData = {
       'runtime': Platform.version,
@@ -284,7 +301,9 @@ void main() {
         'book restoration',
         'fast navigation return',
         'style redraw without sends',
-        'persistent cache reopen'
+        'persistent cache reopen',
+        'page translation dialog without sends',
+        'explicit recognition and translation'
       ],
       'originalScreenshot': before,
       'translatedScreenshot': after,

@@ -74,8 +74,8 @@ void main() {
         line(400, 100, 600, 130, 'right'),
       ]);
       expect(blocks, hasLength(2));
-      // Same height: right to left.
-      expect(blocks.map((b) => b.text), ['right', 'left']);
+      // Latin-only pages use the source reading direction.
+      expect(blocks.map((b) => b.text), ['left', 'right']);
     });
 
     test('a column and a line next to it are not mixed', () {

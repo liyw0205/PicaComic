@@ -4,7 +4,7 @@ enum TranslationFont { system, sans, serif }
 
 enum TranslationPlate { sampled, white, black }
 
-enum TranslationRemoval { plate, local }
+enum TranslationRemoval { artwork, plate, local }
 
 class TranslationStyle {
   const TranslationStyle({
@@ -12,7 +12,7 @@ class TranslationStyle {
     this.scale = 1,
     this.plate = TranslationPlate.sampled,
     this.rounded = true,
-    this.removal = TranslationRemoval.plate,
+    this.removal = TranslationRemoval.artwork,
   });
 
   final TranslationFont font;
@@ -32,7 +32,7 @@ class TranslationStyle {
         'scale': scale,
         'plate': plate.name,
         'rounded': rounded,
-        if (removal != TranslationRemoval.plate) 'removal': removal.name,
+        'removal': removal.name,
       });
 
   static TranslationStyle decode(String raw) {
@@ -52,7 +52,7 @@ class TranslationStyle {
           scale: (data['scale'] as num).toDouble(),
           plate: TranslationPlate.values.byName(data['plate']),
           removal: data['removal'] == null
-              ? TranslationRemoval.plate
+              ? TranslationRemoval.artwork
               : TranslationRemoval.values.byName(data['removal']),
           rounded: data['rounded']);
     } catch (_) {

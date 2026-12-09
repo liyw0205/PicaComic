@@ -462,6 +462,14 @@ extension ToolBar on ComicReadingPage {
             enabled: !busy && index >= 0 && index < logic.urls.length,
             child: Text('重新翻译当前页'.tl)),
         PopupMenuItem(
+            value: 'recognize',
+            enabled: !busy && index >= 0 && index < logic.urls.length,
+            child: Text('重新识别并翻译'.tl)),
+        PopupMenuItem(
+            value: 'text',
+            enabled: index >= 0 && index < logic.urls.length,
+            child: Text('本页译文'.tl)),
+        PopupMenuItem(
             value: 'chapter',
             enabled: !busy && logic.urls.isNotEmpty,
             child: Text('预翻译本章'.tl)),
@@ -482,6 +490,32 @@ extension ToolBar on ComicReadingPage {
   Future<void> _handleTranslation(BuildContext context,
       ComicReadingPageLogic logic, int index, String action) async {
     if (!_isCurrentReader(logic)) return;
+    if (action == 'text') {
+      final generation = logic.loadGeneration, order = logic.order;
+      bool current() => context.mounted && _isCurrentReader(logic) &&
+          logic.loadGeneration == generation && logic.order == order &&
+          logic.index - 1 == index;
+      try {
+        final manual = logic.translatedIndex == index;
+        final config = !manual && logic.autoLanguage == null
+            ? await TranslationConfig.load() : null;
+        if (!current()) return;
+        final language = manual ? logic.translatedLanguage
+            : logic.autoLanguage ?? config?.target;
+        final script = manual ? logic.translatedScriptDigest
+            : logic.autoLanguage != null ? logic.autoScriptDigest : config?.scriptDigest;
+        final entry = language == null ? null : PageTranslation.instance.entryFor(
+            readingData.translationPage(order, index), language, scriptDigest: script);
+        if (entry == null || entry.blocks.isEmpty) {
+          showToast(message: '本页暂无译文'.tl);
+        } else {
+          await showPageTranslationText(context, entry);
+        }
+      } catch (_) {
+        if (current()) showToast(message: '无法读取本页译文'.tl);
+      }
+      return;
+    }
     if (action == 'display') {
       await showTranslationDisplaySettings(context);
       return;
@@ -580,7 +614,8 @@ extension ToolBar on ComicReadingPage {
           scriptDigest: config.scriptDigest,
           scope: logic.translationScope,
           bookTitle: readingData.title,
-          replace: action == 'replace');
+          replace: action == 'replace',
+          refreshOcr: action == 'recognize');
       if (!current()) return;
       logic.translatedIndex = index;
       logic.translatedLanguage = config.target;

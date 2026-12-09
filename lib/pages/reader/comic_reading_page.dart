@@ -56,6 +56,7 @@ import 'image_enhancement_dialog.dart';
 import '../../foundation/image_enhancement_settings.dart';
 import 'translation_settings_dialog.dart';
 import 'translation_display_dialog.dart';
+import 'page_translation_text_dialog.dart';
 import '../../foundation/page_translation/translation_display_settings.dart';
 import '../../foundation/page_translation/translation_provider.dart';
 import '../../foundation/page_translation/page_translation.dart';

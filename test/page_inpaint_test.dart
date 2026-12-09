@@ -209,7 +209,11 @@ void main() {
           style: local,
           pixels: decoded.rgba,
           inpaint: (_, __) async => throw StateError('worker failed'));
-      expect(fallback, await renderTranslatedPage(decoded.image, [block()]));
+      expect(
+          fallback,
+          await renderTranslatedPage(decoded.image, [block()],
+              style:
+                  const TranslationStyle(removal: TranslationRemoval.plate)));
       expect(decoded.rgba.pixels, original);
       var called = false;
       await renderTranslatedPage(decoded.image, [block(translation: '')],
