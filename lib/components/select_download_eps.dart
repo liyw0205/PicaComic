@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/tools/translations.dart';
 
@@ -18,125 +19,184 @@ class SelectDownloadChapter extends StatefulWidget {
 }
 
 class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
-  List<int> selected = [];
+  List<String> _chapters = const [];
+  Set<int> _downloaded = const {};
+  Set<int> _available = const {};
+  final _selected = <int>{};
 
   @override
-  Widget build(BuildContext context) {
-    final available = <int>[
-      for (var i = 0; i < widget.eps.length; i++)
-        if (!widget.downloadedEps.contains(i)) i,
-    ];
-    return Padding(
-      padding: const EdgeInsets.only(left: 16, right: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(0, 16, 0, 16),
-            child: Text(
-              widget.title.tl,
-              style: const TextStyle(fontSize: 22),
-            ),
+  void initState() {
+    super.initState();
+    _updateChapters();
+  }
+
+  @override
+  void didUpdateWidget(covariant SelectDownloadChapter oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _updateChapters();
+  }
+
+  void _updateChapters() {
+    // Snapshot the names so in-place edits cannot reuse positional selections.
+    if (!listEquals(_chapters, widget.eps)) _selected.clear();
+    _chapters = List.of(widget.eps);
+    _downloaded = widget.downloadedEps.toSet();
+    _available = {
+      for (var i = 0; i < _chapters.length; i++)
+        if (!_downloaded.contains(i)) i,
+    };
+    _selected.retainAll(_available);
+  }
+
+  void _submit(Set<int> indexes) {
+    final selection = indexes.intersection(_available).toList()..sort();
+    if (selection.isNotEmpty) widget.finishSelect(selection);
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      LayoutBuilder(builder: (context, bounds) {
+        final tools = Row(children: [
+          IconButton(
+            tooltip: '全选'.tl,
+            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+            onPressed:
+                _available.isEmpty || _selected.length == _available.length
+                    ? null
+                    : () => setState(() {
+                          _selected
+                            ..clear()
+                            ..addAll(_available);
+                        }),
+            icon: const Icon(Icons.select_all),
           ),
-          Expanded(
-            child: GridView.builder(
-              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: 300,
-                childAspectRatio: 4,
-              ),
-              itemBuilder: (BuildContext context, int i) {
-                return Padding(
+          IconButton(
+            tooltip: '清空选择'.tl,
+            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+            onPressed:
+                _selected.isEmpty ? null : () => setState(_selected.clear),
+            icon: const Icon(Icons.deselect),
+          ),
+          IconButton(
+            tooltip: '反选'.tl,
+            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+            onPressed: _available.isEmpty
+                ? null
+                : () => setState(() {
+                      final inverse = _available.difference(_selected);
+                      _selected
+                        ..clear()
+                        ..addAll(inverse);
+                    }),
+            icon: const Icon(Icons.swap_horiz),
+          ),
+        ]);
+        final actionStyle = FilledButton.styleFrom(
+            minimumSize: const Size(0, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8));
+        final actions = Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(children: [
+            Expanded(
+                child: FilledButton.tonal(
+                    style: actionStyle,
+                    onPressed:
+                        _available.isEmpty ? null : () => _submit(_available),
+                    child:
+                        Text(widget.allLabel.tl, textAlign: TextAlign.center))),
+            const SizedBox(width: 16),
+            Expanded(
+                child: FilledButton.tonal(
+                    style: actionStyle,
+                    onPressed:
+                        _selected.isEmpty ? null : () => _submit(_selected),
+                    child: Text(widget.selectedLabel.tl,
+                        textAlign: TextAlign.center))),
+          ]),
+        );
+        final bottomHeight = MediaQuery.paddingOf(context).bottom + 4;
+        final bottom = SizedBox(height: bottomHeight);
+        var actionHeight = 48.0;
+        final labelStyle = FilledButtonTheme.of(context)
+                .style
+                ?.textStyle
+                ?.resolve(const <WidgetState>{}) ??
+            Theme.of(context).textTheme.labelLarge;
+        for (final label in [widget.allLabel, widget.selectedLabel]) {
+          final painter = TextPainter(
+            text: TextSpan(text: label.tl, style: labelStyle),
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+          )..layout(
+              maxWidth:
+                  ((bounds.maxWidth - 48) / 2 - 8).clamp(1, double.infinity));
+          if (painter.height + 16 > actionHeight) {
+            actionHeight = painter.height + 16;
+          }
+          painter.dispose();
+        }
+        // Short sheets scroll controls too, keeping large labels and chapters usable.
+        final scrollControls =
+            actionHeight + 8 + 48 + bottomHeight + 48 > bounds.maxHeight;
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(
+                child: CustomScrollView(slivers: [
+              SliverToBoxAdapter(
+                  child: Padding(
+                padding: const EdgeInsets.fromLTRB(0, 16, 0, 8),
+                child:
+                    Text(widget.title.tl, style: const TextStyle(fontSize: 22)),
+              )),
+              if (scrollControls) SliverToBoxAdapter(child: tools),
+              SliverGrid.builder(
+                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 300, childAspectRatio: 4),
+                itemBuilder: (context, i) => Padding(
                   padding: const EdgeInsets.all(4),
                   child: InkWell(
                     borderRadius: const BorderRadius.all(Radius.circular(16)),
-                    onTap: widget.downloadedEps.contains(i)
+                    onTap: _downloaded.contains(i)
                         ? null
-                        : () {
-                            setState(() {
-                              if (selected.contains(i)) {
-                                selected.remove(i);
-                              } else {
-                                selected.add(i);
-                              }
-                            });
-                          },
+                        : () => setState(() {
+                              if (!_selected.remove(i)) _selected.add(i);
+                            }),
                     child: AnimatedContainer(
                       decoration: BoxDecoration(
                         borderRadius:
                             const BorderRadius.all(Radius.circular(16)),
-                        color: (selected.contains(i) ||
-                                widget.downloadedEps.contains(i))
-                            ? Theme.of(context).colorScheme.primaryContainer
-                            : Theme.of(context)
-                                .colorScheme
-                                .surfaceContainerHighest,
+                        color:
+                            (_selected.contains(i) || _downloaded.contains(i))
+                                ? Theme.of(context).colorScheme.primaryContainer
+                                : Theme.of(context)
+                                    .colorScheme
+                                    .surfaceContainerHighest,
                       ),
                       duration: const Duration(milliseconds: 200),
-                      child: Row(
-                        children: [
-                          const SizedBox(
-                            width: 16,
-                          ),
-                          Expanded(
-                            child: Text(
-                              widget.eps[i],
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          if (selected.contains(i)) const Icon(Icons.done),
-                          if (widget.downloadedEps.contains(i))
-                            const Icon(Icons.download_done),
-                          const SizedBox(
-                            width: 16,
-                          ),
-                        ],
-                      ),
+                      child: Row(children: [
+                        const SizedBox(width: 16),
+                        Expanded(
+                            child: Text(_chapters[i],
+                                overflow: TextOverflow.ellipsis)),
+                        if (_selected.contains(i)) const Icon(Icons.done),
+                        if (_downloaded.contains(i))
+                          const Icon(Icons.download_done),
+                        const SizedBox(width: 16),
+                      ]),
                     ),
                   ),
-                );
-              },
-              itemCount: widget.eps.length,
-            ),
-          ),
-          SizedBox(
-            height: 50,
-            child: Row(
-              children: [
-                const SizedBox(
-                  width: 16,
                 ),
-                Expanded(
-                  child: FilledButton.tonal(
-                      onPressed: available.isEmpty
-                          ? null
-                          : () {
-                              widget.finishSelect(available);
-                            },
-                      child: Text(widget.allLabel.tl)),
-                ),
-                const SizedBox(
-                  width: 16,
-                ),
-                Expanded(
-                  child: FilledButton.tonal(
-                      onPressed: selected.isEmpty
-                          ? null
-                          : () {
-                              widget.finishSelect(selected);
-                            },
-                      child: Text(widget.selectedLabel.tl)),
-                ),
-                const SizedBox(
-                  width: 16,
-                ),
+                itemCount: _chapters.length,
+              ),
+              if (scrollControls) ...[
+                SliverToBoxAdapter(child: actions),
+                SliverToBoxAdapter(child: bottom),
               ],
-            ),
-          ),
-          SizedBox(
-            height: MediaQuery.of(context).padding.bottom + 4,
-          )
-        ],
-      ),
-    );
-  }
+            ])),
+            if (!scrollControls) ...[tools, actions, bottom],
+          ]),
+        );
+      });
 }
