@@ -33,6 +33,7 @@ import '../network/base_comic.dart';
 import '../network/webdav.dart';
 
 part 'reading_marks.dart';
+part 'chapter_read_states.dart';
 part 'follow_updates/storage.dart';
 part 'follow_updates/preferences.dart';
 
@@ -382,6 +383,8 @@ class LocalFavoritesManager {
   late Database _db;
   late String _deletionsPath;
   final marksVersion = ValueNotifier<int>(0);
+  final chapterReadStatesVersion = ValueNotifier<int>(0);
+  int _chapterReadEpoch = 0;
   final followUpdatesVersion = ValueNotifier<int>(0);
   final _followOwner = Object();
   int _followScopeEpoch = 0;
@@ -396,6 +399,7 @@ class LocalFavoritesManager {
   static String _identifier(String name) => '"${name.replaceAll('"', '""')}"';
 
   void close() {
+    _chapterReadEpoch++;
     _followScopeEpoch++;
     _marksCache = null;
     if (_isOpen) {
@@ -441,6 +445,7 @@ class LocalFavoritesManager {
     );
     _checkAndCreate();
     marksVersion.value++;
+    chapterReadStatesVersion.value++;
     _notifyFollowUpdates();
     if (importLegacy) await readData();
   }
@@ -465,6 +470,11 @@ class LocalFavoritesManager {
         source TEXT NOT NULL, target TEXT NOT NULL, state INTEGER NOT NULL,
         labels TEXT NOT NULL, updated_at INTEGER NOT NULL,
         PRIMARY KEY (source, target)
+      )''');
+      _db.execute('''CREATE TABLE IF NOT EXISTS marks.chapter_read_states (
+        source TEXT NOT NULL, target TEXT NOT NULL, chapter TEXT NOT NULL,
+        is_read INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        PRIMARY KEY (source, target, chapter)
       )''');
       _db.execute('''CREATE TABLE IF NOT EXISTS marks.follow_updates (
         source TEXT NOT NULL, target TEXT NOT NULL, record TEXT NOT NULL,
@@ -768,6 +778,7 @@ class LocalFavoritesManager {
           _followScopeEpoch++;
           _modifiedAfterLastCache = true;
           _invalidateMarks();
+          if (merged) chapterReadStatesVersion.value++;
           if (merged) _notifyFollowUpdates();
         }
       }, suppressSync: true, operationName: 'favorites-import');
@@ -1405,6 +1416,10 @@ class LocalFavoritesManager {
 
   Future<void> clearAll() => DataMaintenance.run(() async {
         _transaction(() {
+          _checkChapterReadClock(_db
+              .select('SELECT max(updated_at) AS time '
+                  'FROM marks.chapter_read_states')
+              .single['time']);
           for (final folder in folderNames) {
             final deletedAt = _nextSyncTime();
             for (final row in _db
@@ -1421,8 +1436,13 @@ class LocalFavoritesManager {
               "UPDATE marks.works SET state = 0, labels = '[]', "
               "updated_at = max(updated_at + 1, ?)",
               [DateTime.now().microsecondsSinceEpoch]);
+          _db.execute('''
+            UPDATE marks.chapter_read_states SET is_read = 0,
+              updated_at = max(updated_at + 1, ?)
+          ''', [DateTime.now().microsecondsSinceEpoch]);
         });
         _invalidateMarks();
+        chapterReadStatesVersion.value++;
         _followScopeEpoch++;
         _notifyFollowUpdates();
         _modifiedAfterLastCache = true;
