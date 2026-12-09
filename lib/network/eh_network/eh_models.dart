@@ -13,10 +13,11 @@ class EhGalleryBrief extends BaseComic {
   @override
   List<String> tags;
   int? pages;
+  String? japaneseTitle;
 
   EhGalleryBrief(this.title, this.type, this.time, this.uploader,
       this.coverPath, this.stars, this.link, this.tags,
-      {this.pages});
+      {this.pages, this.japaneseTitle});
 
   @override
   String get cover => coverPath;
@@ -97,6 +98,7 @@ class Gallery with HistoryMixin {
         stars,
         link,
         _generateTags(),
+        japaneseTitle: subTitle,
       );
 
   Map<String, dynamic> toJson() {

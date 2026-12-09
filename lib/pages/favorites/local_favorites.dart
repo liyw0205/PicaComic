@@ -66,6 +66,7 @@ extension LocalFavoritesExt on FavoriteItem {
       var res = await EhNetwork().getGalleryInfo(target);
       if (res.error) return false;
       name = res.data.title;
+      subtitle = res.data.subTitle;
       coverPath = res.data.cover;
     } else if (type.comicType == ComicType.jm) {
       var res = await JmNetwork().getComicInfo(target);

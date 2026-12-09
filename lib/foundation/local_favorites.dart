@@ -148,6 +148,7 @@ final class FavoriteType {
 class FavoriteItem {
   String name;
   String author;
+  String? subtitle;
   FavoriteType type;
   List<String> tags;
   String target;
@@ -200,6 +201,7 @@ class FavoriteItem {
     required this.author,
     required this.type,
     required this.tags,
+    this.subtitle,
   });
 
   FavoriteItem.fromPicacg(ComicItemBrief comic)
@@ -213,6 +215,7 @@ class FavoriteItem {
   FavoriteItem.fromEhentai(EhGalleryBrief comic)
       : name = comic.title,
         author = comic.uploader,
+        subtitle = _favoriteSubtitle(comic.japaneseTitle),
         type = FavoriteType.ehentai,
         tags = comic.tags,
         target = comic.link,
@@ -262,6 +265,7 @@ class FavoriteItem {
   Map<String, dynamic> toJson() => {
         "name": name,
         "author": author,
+        if (subtitle != null) "subtitle": subtitle,
         "type": type.key,
         "tags": tags,
         "target": target,
@@ -272,6 +276,7 @@ class FavoriteItem {
   FavoriteItem.fromJson(Map<String, dynamic> json)
       : name = json["name"],
         author = json["author"],
+        subtitle = _favoriteSubtitle(json["subtitle"] as String?),
         type = FavoriteType(json["type"]),
         tags = List<String>.from(json["tags"]),
         target = json["target"],
@@ -281,6 +286,8 @@ class FavoriteItem {
   FavoriteItem.fromRow(Row row)
       : name = row["name"],
         author = row["author"],
+        subtitle = _favoriteSubtitle(
+            row.keys.contains('subtitle') ? row['subtitle'] as String? : null),
         type = FavoriteType(row["type"]),
         tags = ((row["tags"] as String?) ?? "").split(","),
         target = row["target"],
@@ -502,6 +509,10 @@ class LocalFavoritesManager {
         var res = _db.select("""
       PRAGMA table_info(${_identifier(table)});
     """);
+        if (!res.any((row) => row['name'] == 'subtitle')) {
+          _db.execute(
+              'ALTER TABLE ${_identifier(table)} ADD COLUMN subtitle TEXT;');
+        }
         final keyColumns = res
             .where((row) => row['pk'] != 0)
             .map((row) => row['name'])
@@ -519,6 +530,7 @@ class LocalFavoritesManager {
             target text,
             name TEXT,
             author TEXT,
+            subtitle TEXT,
             type int,
             tags TEXT,
             cover_path TEXT,
@@ -527,8 +539,8 @@ class LocalFavoritesManager {
             primary key (target, type)
           );
           INSERT INTO ${_identifier(table)}
-            (target, name, author, type, tags, cover_path, time, display_order)
-            SELECT target, name, author, type, tags, cover_path, time, display_order
+            (target, name, author, subtitle, type, tags, cover_path, time, display_order)
+            SELECT target, name, author, subtitle, type, tags, cover_path, time, display_order
             FROM ${_identifier(tempName)};
         """);
           if (count(table) != originalCount) {
@@ -547,8 +559,8 @@ class LocalFavoritesManager {
           on ${_identifier(table)}(display_order, target, type);
         ''');
       }
-      if ((_db.select('PRAGMA user_version;').single[0] as int) < 1) {
-        _db.execute('PRAGMA user_version = 1;');
+      if ((_db.select('PRAGMA user_version;').single[0] as int) < 2) {
+        _db.execute('PRAGMA user_version = 2;');
       }
     });
   }
@@ -974,6 +986,7 @@ class LocalFavoritesManager {
         target text,
         name TEXT,
         author TEXT,
+        subtitle TEXT,
         type int,
         tags TEXT,
         cover_path TEXT,
@@ -1009,11 +1022,12 @@ class LocalFavoritesManager {
   Future<void> addComic(String folder, FavoriteItem comic,
       [int? order, bool downloadCover = true]) async {
     final inserted = await DataMaintenance.run(() async {
+      final existed = comicExists(folder, comic.target, comic.type.key);
       if (!_insertComic(folder, comic, order: order)) return false;
       _notifyFollowUpdates();
       updateUI();
       await saveData();
-      return true;
+      return !existed;
     });
     if (!inserted) return;
     if (downloadCover) await _cacheCover(comic);
@@ -1043,11 +1057,13 @@ class LocalFavoritesManager {
         if (_isTimeAfter(comic.time, existingTime)) {
           _db.execute('''
             update ${_identifier(folder)}
-            set name = ?, author = ?, tags = ?, cover_path = ?, time = ?
+            set name = ?, author = ?, subtitle = coalesce(?, subtitle),
+                tags = ?, cover_path = ?, time = ?
             where target = ? and type = ?;
           ''', [
             comic.name,
             comic.author,
+            _favoriteSubtitle(comic.subtitle),
             comic.tags.join(','),
             comic.coverPath,
             comic.time,
@@ -1055,6 +1071,9 @@ class LocalFavoritesManager {
             row['type']
           ]);
           _modifiedAfterLastCache = true;
+        } else {
+          _fillSubtitle(folder, comic.target, comic.type,
+              _favoriteSubtitle(comic.subtitle));
         }
       }
       return false;
@@ -1071,18 +1090,22 @@ class LocalFavoritesManager {
     if (!folderNames.contains(folder)) {
       throw Exception("Folder does not exists");
     }
-    if (comicExists(folder, comic.target, comic.type.key)) return false;
+    if (comicExists(folder, comic.target, comic.type.key)) {
+      return _fillSubtitle(
+          folder, comic.target, comic.type, _favoriteSubtitle(comic.subtitle));
+    }
     order ??= appdata.settings[53] == '0'
         ? maxValue(folder) + 1
         : minValue(folder) - 1;
     _db.execute('''
       insert into ${_identifier(folder)}
-        (target, name, author, type, tags, cover_path, time, display_order)
-      values (?, ?, ?, ?, ?, ?, ?, ?);
+        (target, name, author, subtitle, type, tags, cover_path, time, display_order)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?);
     ''', [
       comic.target,
       comic.name,
       comic.author,
+      _favoriteSubtitle(comic.subtitle),
       comic.type.key,
       comic.tags.join(','),
       comic.coverPath,
@@ -1092,6 +1115,40 @@ class LocalFavoritesManager {
     _modifiedAfterLastCache = true;
     _followScopeEpoch++;
     return true;
+  }
+
+  bool _fillSubtitle(
+      String folder, String target, FavoriteType type, String? subtitle) {
+    if (subtitle == null) return false;
+    final keys = type._compatibleKeys;
+    _db.execute('''
+      update ${_identifier(folder)} set subtitle = ?
+      where target = ? and type IN (${_placeholders(keys.length)})
+        and (subtitle is null or trim(subtitle) = '');
+    ''', [subtitle, target, ...keys]);
+    final changed = _db.getUpdatedRows() > 0;
+    if (changed) _modifiedAfterLastCache = true;
+    return changed;
+  }
+
+  Future<void> fillMissingSubtitle(FavoriteItem comic) {
+    final subtitle = _favoriteSubtitle(comic.subtitle);
+    if (!_isOpen || subtitle == null) return Future<void>.value();
+    final database = _db;
+    final target = comic.target;
+    final type = comic.type;
+    return DataMaintenance.run(() async {
+      if (!_isOpen || !identical(database, _db)) return;
+      var changed = false;
+      _transaction(() {
+        for (final folder in folderNames) {
+          changed = _fillSubtitle(folder, target, type, subtitle) || changed;
+        }
+      });
+      if (!changed) return;
+      updateUI();
+      await saveData();
+    }, operationName: 'favorite-subtitle');
   }
 
   int _canonicalType(int type) => FavoriteType(type)._canonicalBuiltInKey;
@@ -1538,10 +1595,10 @@ class LocalFavoritesManager {
         .toList();
     final condition = keywords
         .map((_) =>
-            '(instr(pica_lower(name), ?) > 0 or instr(pica_lower(author), ?) > 0 or instr(pica_lower(tags), ?) > 0)')
+            '(instr(pica_lower(name), ?) > 0 or instr(pica_lower(author), ?) > 0 or instr(pica_lower(subtitle), ?) > 0 or instr(pica_lower(tags), ?) > 0)')
         .join(' and ');
     final parameters = <Object?>[
-      for (final word in keywords) ...[word, word, word],
+      for (final word in keywords) ...[word, word, word, word],
     ];
     final comics = <FavoriteItemWithFolderInfo>[];
     for (var table in folderNames) {
@@ -1610,17 +1667,24 @@ class LocalFavoritesManager {
     final keys = comic.type._compatibleKeys;
     _db.execute("""
       update ${_identifier(folder)}
-      set name = ?, author = ?, cover_path = ?, tags = ?
+      set name = ?, author = ?, subtitle = coalesce(?, subtitle),
+          cover_path = ?, tags = ?
       where target == ? and type IN (${_placeholders(keys.length)});
     """, [
       comic.name,
       comic.author,
+      _favoriteSubtitle(comic.subtitle),
       comic.coverPath,
       comic.tags.join(","),
       comic.target,
       ...keys,
     ]);
   }
+}
+
+String? _favoriteSubtitle(String? value) {
+  final text = value?.trim();
+  return text == null || text.isEmpty ? null : text;
 }
 
 String _placeholders(int count) => List.filled(count, '?').join(', ');

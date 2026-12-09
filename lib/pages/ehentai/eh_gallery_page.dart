@@ -107,9 +107,21 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
 
   @override
   Future<bool> loadFavorite(Gallery data) async {
-    return data.favorite ||
-        (await LocalFavoritesManager().findWithModel(toLocalFavoriteItem()))
-            .isNotEmpty;
+    final manager = LocalFavoritesManager();
+    final item = FavoriteItem.fromEhentai(data.toBrief());
+    final folders = await manager.findWithModel(item);
+    if (folders.isNotEmpty) {
+      try {
+        await manager.fillMissingSubtitle(item);
+      } catch (error, stack) {
+        log(
+            'Failed to retain EH favorite subtitle: '
+                '${safeNetworkError(error)}\n$stack',
+            'LocalFavoritesManager',
+            LogLevel.error);
+      }
+    }
+    return data.favorite || folders.isNotEmpty;
   }
 
   @override
