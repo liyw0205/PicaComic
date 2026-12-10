@@ -5,7 +5,7 @@ class Baozi extends ComicSource {
     // 唯一标识符
     key = "baozi"
 
-    version = "1.0.1"
+    version = "1.0.2"
 
     minAppVersion = "4.0.0"
 
@@ -47,6 +47,32 @@ class Baozi extends ComicSource {
 
     get baseUrl(){
         return "https://www.twmanga.com"
+    }
+
+    requiredText(element, selector) {
+        let node = element.querySelectorAll(selector)[0]
+        if (!node || !node.text.trim()) throw "Missing Baozi node: " + selector
+        return node.text.trim()
+    }
+
+    chapterPath(href, comicId) {
+        if (typeof href !== "string") throw "Missing Baozi chapter URL"
+        let path = href.startsWith(this.baseUrl + "/") ? href.slice(this.baseUrl.length) : href
+        if (path.startsWith("/user/page_direct?")) {
+            let params = Object.create(null)
+            for (let field of path.slice("/user/page_direct?".length).split("&")) {
+                let pair = field.split("=")
+                if (pair.length !== 2) throw "Invalid Baozi directory URL"
+                let key = decodeURIComponent(pair[0]), value = decodeURIComponent(pair[1])
+                if (key in params || !["comic_id", "section_slot", "chapter_slot"].includes(key)) throw "Invalid Baozi directory parameters"
+                params[key] = value
+            }
+            if (params.comic_id !== comicId || !/^\d+$/.test(params.section_slot) || !/^\d+$/.test(params.chapter_slot)) throw "Invalid Baozi directory identity"
+            path = "/comic/chapter/" + comicId + "/" + params.section_slot + "_" + params.chapter_slot + ".html"
+        }
+        let match = path.match(/^\/comic\/chapter\/([a-zA-Z0-9_-]+)\/(\d+_\d+)(?:_(\d+))?\.html$/)
+        if (!match || match[1] !== comicId) throw "Invalid Baozi chapter URL"
+        return {path: path, chapter: match[2], page: match[3] ? Number(match[3]) : 1}
     }
 
     parseComic(e) {
@@ -95,9 +121,10 @@ class Baozi extends ComicSource {
                 }
                 let document = new HtmlDocument(res.body)
                 let parts = document.querySelectorAll("div.index-recommend-items")
+                if (!parts.length) throw "Missing Baozi homepage sections"
                 let result = {}
                 for (let part of parts) {
-                    let title = part.querySelector("div.catalog-title").text.trim()
+                    let title = this.requiredText(part, ".catalog-title")
                     let comics = part.querySelectorAll("div.comics-card").map(e => this.parseComic(e))
                     if(comics.length > 0) {
                         result[title] = comics
@@ -258,22 +285,24 @@ class Baozi extends ComicSource {
             }
             let document = new HtmlDocument(res.body)
 
-            let title = document.querySelector("h1.comics-detail__title").text.trim()
+            let title = this.requiredText(document, "h1.comics-detail__title")
             let cover = document.querySelector("div.l-content > div > div > amp-img").attributes['src']
-            let author = document.querySelector("h2.comics-detail__author").text.trim()
+            let author = this.requiredText(document, ".comics-detail__author")
             let tags = document.querySelectorAll("div.tag-list > span").map(e => e.text.trim())
             let updateTime = document.querySelector("div.supporting-text > div > span > em").text.trim().replace('(', '').replace(')', '')
             let description = document.querySelector("p.comics-detail__desc").text.trim()
             let chapters = new Map()
+            let paths = {}
             let i = 0
-            for(let c of document.querySelectorAll("div#chapter-items > div.comics-chapters > a > div > span")) {
-                chapters.set(i.toString(), c.text.trim())
+            for(let c of document.querySelectorAll("#chapter-items > .comics-chapters > a, #chapters_other_list > .comics-chapters > a")) {
+                let chapter = this.chapterPath(c.attributes['href'], id)
+                if (chapter.page !== 1) throw "Invalid Baozi directory page"
+                chapters.set(i.toString(), this.requiredText(c, "span"))
+                paths[i.toString()] = chapter.path
                 i++
             }
-            for(let c of document.querySelectorAll("div#chapters_other_list > div.comics-chapters > a > div > span")) {
-                chapters.set(i.toString(), c.text.trim())
-                i++
-            }
+            if (!i) throw "Missing Baozi chapter list"
+            this.saveData("chapter_paths_" + id, paths)
             let recommend = []
             for(let c of document.querySelectorAll("div.recommend--item")) {
                 if(c.querySelectorAll("div.tag-comic").length > 0) {
@@ -299,20 +328,47 @@ class Baozi extends ComicSource {
                     "标签": tags
                 },
                 chapters: chapters,
+                chaptersComplete: true,
                 recommend: recommend
             }
         },
         // 获取章节图片
         loadEp: async (comicId, epId) => {
-            let res = await Network.get(`${this.baseUrl}/comic/chapter/${comicId}/0_${epId}.html`)
-            if (res.status !== 200) {
-                throw "Invalid status code: " + res.status
+            let paths = this.loadData("chapter_paths_" + comicId)
+            if (!paths || !paths[epId]) {
+                await this.comic.loadInfo(comicId)
+                paths = this.loadData("chapter_paths_" + comicId)
             }
-            let document = new HtmlDocument(res.body)
-            let images = document.querySelectorAll("amp-img.comic-contain__item").map(e => e.attributes['src'] || e.attributes['data-src'])
-            return {
-                images: images
+            if (!paths || !paths[epId]) throw "Unknown Baozi chapter"
+            let current = this.chapterPath(paths[epId], comicId)
+            let chapter = current.chapter
+            let visited = new Set()
+            let images = new Set()
+            for (let page = 0; page < 50; page++) {
+                if (visited.has(current.path)) throw "Baozi pagination loop"
+                visited.add(current.path)
+                let res = await Network.get(this.baseUrl + current.path)
+                if (res.status !== 200) throw "Invalid status code: " + res.status
+                let document = new HtmlDocument(res.body)
+                let items = document.querySelectorAll("amp-img.comic-contain__item")
+                if (!items.length) throw "Missing Baozi chapter images"
+                for (let image of items) {
+                    let url = image.attributes['src'] || image.attributes['data-src']
+                    if (!url || !/^https?:\/\//.test(url)) throw "Invalid Baozi image URL"
+                    images.add(url)
+                }
+                let next = null
+                for (let link of document.querySelectorAll("a[href]")) {
+                    if (!/下一[頁页]|next\s*page/i.test(link.text)) continue
+                    let candidate = this.chapterPath(link.attributes['href'], comicId)
+                    if (candidate.chapter !== chapter) throw "Baozi pagination crossed chapter"
+                    if (next && next.path !== candidate.path) throw "Ambiguous Baozi next page"
+                    next = candidate
+                }
+                if (!next) return {images: Array.from(images)}
+                current = next
             }
+            throw "Baozi pagination limit exceeded"
         },
     }
 }
