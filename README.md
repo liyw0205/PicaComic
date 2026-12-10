@@ -38,10 +38,12 @@ https://github.com/liyw0205/PicaComic
 以下远程 JavaScript 漫画源由配套的
 [pica_configs 仓库](https://github.com/liyw0205/pica_configs) 提供：
 
-- 拷贝漫画 (`copy_manga`)
 - 包子漫画 (`baozi`)
 - Komiic (`Komiic`)
-- 爱看漫 (`ikmmh`)
+- 再漫画 (`zaimanhua`)
+- 漫客栈 (`mkzhan`)
+- 咚漫 (`dongman`)
+- 新人漫画 (`xinmanhua`)
 
 ## 功能
 

@@ -34,20 +34,6 @@ class _RuleFixture {
 
 const _rules = <_RuleFixture>[
   _RuleFixture(
-    file: 'copy_manga.js',
-    key: 'copy_manga',
-    version: '1.1.4',
-    comicId: 'fixture-comic',
-    episode: 'fixture-episode',
-    requiredRequests: <String>[
-      'GET api.copymanga.tv/api/v3/search/comic',
-      'GET api.copymanga.tv/api/v3/comic2/fixture-comic',
-      'GET api.copymanga.tv/api/v3/comic/fixture-comic/chapter2/fixture-episode',
-      'GET api.copymanga.tv/api/v3/h5/homeIndex',
-      'GET api.copymanga.tv/api/v3/member/collect/comics',
-    ],
-  ),
-  _RuleFixture(
     file: 'baozi.js',
     key: 'baozi',
     version: '1.0.2',
@@ -116,13 +102,11 @@ class _FixtureAdapter implements HttpClientAdapter {
     requests.add(label);
 
     final body = switch (options.uri.host) {
-      'api.copymanga.tv' => _copyManga(options),
       'www.twmanga.com' => _baozi(options),
       'komiic.com' => _komiic(operation),
       'ymcdnyfqdapp.ikmmh.com' => _ikmmh(options),
       'v4api.zaimanhua.com' => _zai(options),
       'comic.mkzcdn.com' => _mkz(options),
-      'www.kaobei.org' => _kaobei(options),
       'www.dongmanmanhua.cn' => _dongman(options),
       'xapi.xinmanhua.net' => _xin(options),
       _ => null,
@@ -154,100 +138,6 @@ class _FixtureAdapter implements HttpClientAdapter {
   }
 
   String _json(Object value) => jsonEncode(value);
-
-  Map<String, dynamic> _copyComic() => <String, dynamic>{
-        'path_word': 'fixture-comic',
-        'uuid': 'fixture-uuid',
-        'name': 'Fixture comic',
-        'cover': 'https://fixture.test/copy-cover.jpg',
-        'brief': 'Fixture description',
-        'author': <Map<String, String>>[
-          <String, String>{'name': 'Fixture author'},
-        ],
-        'theme': <Map<String, String>>[
-          <String, String>{'name': 'fixture'},
-        ],
-        'datetime_updated': '2026-01-01',
-      };
-
-  String? _copyManga(RequestOptions options) {
-    final path = options.uri.path;
-    if (path.endsWith('/search/comic')) {
-      return _json({
-        'results': {
-          'total': 1,
-          'list': [_copyComic()]
-        },
-      });
-    }
-    if (path.endsWith('/h5/homeIndex')) {
-      final comic = _copyComic();
-      return _json({
-        'results': {
-          'recComics': {
-            'list': [comic]
-          },
-          'hotComics': [comic],
-          'newComics': [comic],
-          'finishComics': {
-            'list': [comic]
-          },
-          'rankDayComics': {
-            'list': [comic]
-          },
-          'rankWeekComics': {
-            'list': [comic]
-          },
-          'rankMonthComics': {
-            'list': [comic]
-          },
-        },
-      });
-    }
-    if (path.endsWith('/member/collect/comics')) {
-      return _json({
-        'results': {
-          'total': 1,
-          'list': [_copyComic()]
-        },
-      });
-    }
-    if (path.endsWith('/member/collect/comic')) return _json({'results': {}});
-    if (path.endsWith('/comic2/fixture-comic/query')) {
-      return _json({
-        'results': {'collect': null},
-      });
-    }
-    if (path.endsWith('/comic2/fixture-comic')) {
-      return _json({
-        'results': {'comic': _copyComic()},
-      });
-    }
-    if (path.endsWith('/group/default/chapters')) {
-      return _json({
-        'results': {
-          'total': 1,
-          'list': [
-            {'uuid': 'fixture-episode', 'name': 'Chapter 1'},
-          ],
-        },
-      });
-    }
-    if (path.endsWith('/chapter2/fixture-episode')) {
-      return _json({
-        'results': {
-          'chapter': {
-            'contents': [
-              {'url': 'https://fixture.test/copy-1.jpg'},
-              {'url': 'https://fixture.test/copy-2.jpg'},
-            ],
-            'words': [1, 0],
-          },
-        },
-      });
-    }
-    return null;
-  }
 
   String _baoziCard() => '''
 <div class="comics-card">
@@ -433,28 +323,6 @@ class _FixtureAdapter implements HttpClientAdapter {
               : '200',
       'data': data
     });
-  }
-
-  String _kaobei(RequestOptions options) {
-    if (newMode == 'bad') return '<html>Unexpected structure</html>';
-    final path = options.uri.path;
-    if (path.endsWith('/11.html')) {
-      if (newMode == 'missing') return '<html>Missing data</html>';
-      final data = base64Encode(utf8.encode(
-          'http://tukaobei.haotu90.top/1.jpg\$qingtiandy\$https://fixture.test/2.webp'));
-      return '<script>var qTcms_S_m_murl_e="$data";</script>';
-    }
-    if (path == '/gushi/fixture-comic/') {
-      return '<div class="info"><p class="title">Fixture comic <span>8.4分</span></p></div>'
-          '<div class="cover"><img src="https://fixture.test/cover.jpg"></div>'
-          '<div id="chapterlistload"><a href="/gushi/fixture-comic/11.html">Chapter 1</a></div>';
-    }
-    if (options.uri.queryParameters['page'] == '2') {
-      return '<ul class="mh-list"></ul>';
-    }
-    return '<ul class="mh-list"><li><div class="mh-item-tip"><a href="/gushi/fixture-comic/" title="Fixture comic漫画">'
-        '<p class="mh-cover" style="background-image:url(https://fixture.test/cover.jpg)"></p>'
-        '</a></div></li></ul>';
   }
 
   Map<String, dynamic> _komiicComic() => <String, dynamic>{
@@ -728,6 +596,13 @@ class _FixtureAdapter implements HttpClientAdapter {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('removed CopyManga scripts are not bundled as fixtures', () {
+    for (final file in ['copy_manga.js', 'kaobei.js']) {
+      expect(File('test/fixtures/remote_sources/$file').existsSync(), isFalse,
+          reason: file);
+    }
+  });
+
   late Directory root;
   late Dio dio;
   late _FixtureAdapter adapter;
@@ -826,7 +701,6 @@ void main() {
   for (final entry in [
     ('zaimanhua.js', 'fixture-comic', '11'),
     ('mkzhan.js', '101', '11'),
-    ('kaobei.js', 'gushi/fixture-comic', '11'),
     ('dongman.js', '101', '11'),
     ('xinmanhua.js', '101', '11'),
   ]) {
@@ -858,12 +732,6 @@ void main() {
       }
       if (entry.$1 == 'zaimanhua.js') {
         expect((await source.loadComicPages!(entry.$2, '12')).error, isTrue);
-      }
-      if (entry.$1 == 'kaobei.js') {
-        expect(images.dataOrNull, [
-          'https://tukaobei.haotu90.top/1.jpg',
-          'https://fixture.test/2.webp'
-        ]);
       }
       if (entry.$1 == 'dongman.js') {
         expect(detail.data.chapters!.keys, ['11', '12']);

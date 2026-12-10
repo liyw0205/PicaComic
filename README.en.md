@@ -41,10 +41,12 @@ Built-in sources:
 Remote JavaScript sources are loaded from the companion
 [pica_configs repository](https://github.com/liyw0205/pica_configs):
 
-- CopyManga (`copy_manga`)
 - Baozi Manga (`baozi`)
 - Komiic (`Komiic`)
-- AiKanMan (`ikmmh`)
+- Zaimanhua (`zaimanhua`)
+- ManKeZhan (`mkzhan`)
+- Dongman (`dongman`)
+- Xinmanhua (`xinmanhua`)
 
 ## Features
 

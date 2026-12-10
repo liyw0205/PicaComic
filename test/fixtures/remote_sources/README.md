@@ -1,11 +1,16 @@
 # Remote Source Fixtures
 
 These JavaScript files are normalized snapshots of `liyw0205/pica_configs` at commit
-`0ca403bd05dc09e0eea11b32fa6a28800f1ca044`. The test loads each script with
+`560c9a42233d7e3fdb6c17a2620d786a5807a22a`. The test loads each script with
 `ComicSourceParser` and executes it through QuickJS; HTTP calls are handled by
 an in-memory Dio adapter. The `ikmmh.js` fixture normalizes CRLF to LF and
 strips trailing spaces from one otherwise empty upstream line; its JavaScript
 behavior is unchanged.
+
+CopyManga (`copy_manga`) and the independent `kaobei` candidate have been removed
+from the source repository and these fixtures. A regression test checks that
+neither script is bundled again. AiKanMan (`ikmmh`) remains a legacy fixture,
+not a recommended source.
 
 The copied MIT license is retained in `LICENSE`. Refresh the script snapshots,
 the versions and required request paths in `test/remote_source_fixture_test.dart`
@@ -13,7 +18,10 @@ when updating the pinned source commit.
 
 SHA-256:
 
-- `baozi.js`: `f1ae4c293a9772a9e81f2fd61e8e9ca03eead73c7bc6565a5f82b759ac375448`
-- `copy_manga.js`: `09920dc8d5f66585f0283a883b634c2b8a1da38d9be50ad99638925f9266cc9b`
+- `baozi.js`: `cbbacf504068a2805fca41b06c8c49491d9eae137a86bf581b7711d28d616ae6`
+- `zaimanhua.js`: `923d555bbbbd671a4f5ae066102e3f242ee08c2f751e0eae2d7537be4b074289`
+- `mkzhan.js`: `675d0bfd67954166f95ab6ae9f86aaf702e8f0d3510658bbf2e2b3d25af78642`
+- `dongman.js`: `734aa871a3ec637e379407dde21d398a54b77b697552ebf244ff0e599e5d48b8`
+- `xinmanhua.js`: `764b4ff0b8e02467ab1d6741c1c1ca9ff2bb14e252037eab248b1ee54780a316`
 - `ikmmh.js`: `6df2c642fc84e0e32aacc71437c63e8e9b2122c40f5b4c3a5d0af4aed38ab502`
 - `komiic.js`: `5be1957ab5c0b6208c649467c320553b41b651ed18e02faabaf64764fddee5cb`
