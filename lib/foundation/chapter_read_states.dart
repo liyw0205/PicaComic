@@ -33,6 +33,12 @@ class ChapterReadScope {
   final List<String> chapterKeys;
   final Map<String, int> _indexes;
   int get length => chapterKeys.length;
+
+  bool matches(ChapterReadScope? other) =>
+      other != null &&
+      work == other.work &&
+      prefix == other.prefix &&
+      const ListEquality<String>().equals(chapterKeys, other.chapterKeys);
 }
 
 void _validateChapterReadRow(Row row) {
@@ -67,6 +73,8 @@ void _checkChapterReadClock(Object? previous) {
 }
 
 extension ChapterReadStates on LocalFavoritesManager {
+  bool get chapterReadStatesAvailable => _isOpen;
+
   Map<int, bool> chapterReadOverrides(ChapterReadScope scope) {
     if (!_isOpen || scope.length == 0) return const {};
     final result = <int, bool>{};
@@ -83,7 +91,7 @@ extension ChapterReadStates on LocalFavoritesManager {
 
   Future<void> setChapterReadStates(
       ChapterReadScope scope, Iterable<int> indexes,
-      {required bool read}) {
+      {required bool read, bool Function()? isCurrent}) {
     final selected = indexes.toSet();
     for (final index in selected) {
       RangeError.checkValidIndex(index, scope.chapterKeys);
@@ -91,7 +99,9 @@ extension ChapterReadStates on LocalFavoritesManager {
     if (selected.isEmpty) return Future.value();
     final epoch = _chapterReadEpoch;
     return DataMaintenance.run(() async {
-      if (!_isOpen || epoch != _chapterReadEpoch) {
+      if (!_isOpen ||
+          epoch != _chapterReadEpoch ||
+          isCurrent?.call() == false) {
         throw StateError('Chapter read state storage changed');
       }
       final now = DateTime.now().microsecondsSinceEpoch;

@@ -644,7 +644,8 @@ class LocalFavoriteTile extends ComicTile {
         builder: (context) => Dialog(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 400),
-                child: SingleChildScrollView(child: Column(
+                child: SingleChildScrollView(
+                    child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -657,12 +658,13 @@ class LocalFavoriteTile extends ComicTile {
                     ),
                     const Divider(),
                     if (markKey case final key?)
-                      ListTile(leading: const Icon(Icons.label_outline),
-                        title: Text('阅读标记'.tl),
-                        onTap: () {
-                          App.back(context);
-                          showReadingMarkEditor(App.globalContext!, [key]);
-                        }),
+                      ListTile(
+                          leading: const Icon(Icons.label_outline),
+                          title: Text('阅读标记'.tl),
+                          onTap: () {
+                            App.back(context);
+                            showReadingMarkEditor(App.globalContext!, [key]);
+                          }),
                     ListTile(
                       leading: const Icon(Icons.article),
                       title: Text("查看详情".tl),
@@ -779,7 +781,7 @@ class LocalFavoriteTile extends ComicTile {
       switch (comic.type.comicType) {
         case ComicType.picacg:
           {
-            var res = await network.getEps(comic.target);
+            var res = await network.getEpisodes(comic.target);
             if (cancel) return;
             controller.close();
             if (res.error) {
@@ -804,9 +806,10 @@ class LocalFavoriteTile extends ComicTile {
                 () => ComicReadingPage.picacg(
                   comic.target,
                   history!.ep,
-                  res.data,
+                  res.data.map((episode) => episode.title).toList(),
                   comic.name,
                   initialPage: history.page,
+                  chapterIds: picacgChapterIds(res.data),
                 ),
               );
             }

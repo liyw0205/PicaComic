@@ -32,6 +32,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/network/htmanga_network/htmanga_main_network.dart';
 import 'package:pica_comic/network/jm_network/jm_models.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
+import 'package:pica_comic/network/picacg_network/picacg_download_model.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/tools/keep_screen_on.dart';
@@ -142,8 +143,9 @@ class ComicReadingPage extends StatelessWidget {
 
   ComicReadingPage.picacg(
       String target, this.initialEp, List<String> eps, String title,
-      {super.key, this.initialPage = 1})
-      : readingData = PicacgReadingData(title, target, eps) {
+      {super.key, this.initialPage = 1, List<String>? chapterIds})
+      : readingData =
+            PicacgReadingData(title, target, eps, chapterIds: chapterIds) {
     StateController.put(ComicReadingPageLogic(
         initialEp,
         readingData,
@@ -530,6 +532,7 @@ class ComicReadingPage extends StatelessWidget {
     logic.loadInFlight = true;
     final loadGeneration = logic.loadGeneration;
     final chapter = logic.order;
+    final readScope = readingData.chapterReadScope;
     logic.urls = [];
     logic.errorMessage = null;
     try {
@@ -545,6 +548,39 @@ class ComicReadingPage extends StatelessWidget {
       }
       logic.isLoading = false;
       logic.update();
+      if (!res.error && logic.urls.isNotEmpty && readScope != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          bool current() =>
+              !logic.isDisposed &&
+              loadGeneration == logic.loadGeneration &&
+              logic.order == chapter &&
+              logic.urls.isNotEmpty &&
+              readScope.matches(readingData.chapterReadScope);
+          final store = LocalFavoritesManager.cache;
+          if (!current() ||
+              store == null ||
+              !store.chapterReadStatesAvailable ||
+              chapter < 1 ||
+              chapter > readScope.length) {
+            return;
+          }
+          try {
+            if (store.chapterReadOverrides(readScope)[chapter - 1] == true) {
+              return;
+            }
+            unawaited(store
+                .setChapterReadStates(readScope, [chapter - 1],
+                    read: true, isCurrent: current)
+                .catchError((Object error, StackTrace stack) {
+              LogManager.addLog(LogLevel.warning, 'ChapterReadStates',
+                  'Reading state save failed: ${safeNetworkError(error)}\n$stack');
+            }));
+          } catch (error, stack) {
+            LogManager.addLog(LogLevel.warning, 'ChapterReadStates',
+                'Reading state load failed: ${safeNetworkError(error)}\n$stack');
+          }
+        });
+      }
       final intent = readingData.followUpdateIntent;
       final chapterId = readingData.eps?.keys.elementAtOrNull(chapter - 1);
       final source = readingData.favoriteType.markSource;
@@ -803,6 +839,10 @@ class ComicReadingPage extends StatelessWidget {
         ? readingData.eps
         : readingData.eps?.keys.toList() ?? [];
     otherInfo['url'] = image.url;
+    if (readingData case final PicacgReadingData data) {
+      otherInfo['eps'] = data.eps.values.toList();
+      if (data.chapterIds != null) otherInfo['chapterIds'] = data.chapterIds;
+    }
     if (readingData is LocalFolderReadingData) {
       final book = (readingData as LocalFolderReadingData).book;
       final chapter = book.chapters[image.chapter - 1];

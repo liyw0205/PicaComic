@@ -29,9 +29,14 @@ class _PicacgChapterNetwork extends PicacgNetwork {
   final requests = <String>[];
 
   @override
-  Future<Res<List<String>>> getEps(String id) {
+  Future<Res<List<PicaEpisode>>> getEpisodes(String id) async {
     requests.add(id);
-    return response.future;
+    final result = await response.future;
+    if (result.error) return Res.error(result.errorMessageWithoutNull);
+    return Res([
+      for (final (index, title) in result.data.indexed)
+        PicaEpisode(null, title, index + 1),
+    ]);
   }
 }
 

@@ -8,6 +8,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/local_library/file_access.dart';
 import 'package:pica_comic/foundation/local_library/images.dart';
 import 'package:pica_comic/foundation/local_library/index.dart'
@@ -17,6 +18,7 @@ import 'package:pica_comic/foundation/local_library/location.dart';
 import 'package:pica_comic/foundation/local_library/scan.dart';
 import 'package:pica_comic/foundation/local_library/scan_task.dart';
 import 'package:pica_comic/pages/local_library_page.dart';
+import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 class _Library extends LocalLibrary {
@@ -44,6 +46,12 @@ class _Access implements LocalDirectoryAccess {
     await release.future;
     yield LocalDirectoryEntry('$directory/1.png', '1.png', isDirectory: false);
   }
+}
+
+class _ChapterStore extends LocalFavoritesManager {
+  _ChapterStore() : super.create();
+  @override
+  Future<void> saveData() async {}
 }
 
 Future<void> _flush(WidgetTester tester) async {
@@ -329,6 +337,49 @@ void main() {
     expect(find.text('扫描到 1 部漫画'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await _tap(tester, find.text('确认登记'));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+      'local detail chapter states share reader identities without creating reading history',
+      (tester) async {
+    final book = (await tester.runAsync(register))!;
+    final previous = LocalFavoritesManager.cache;
+    final store = _ChapterStore();
+    LocalFavoritesManager.cache = store;
+    await tester.runAsync(() => store.init(
+        databasePath: '${temp.path}/favorites', importLegacy: false));
+    addTearDown(() {
+      store.close();
+      LocalFavoritesManager.cache = previous;
+    });
+    final data = LocalFolderReadingData(
+        book, library.index.roots.single, library.index, library.images);
+    final scope = data.chapterReadScope!;
+    var readings = 0;
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: LocalBookPage(book.id, library: library,
+            openReader: (_, __, ___) async {
+          readings++;
+        })));
+    await _flush(tester);
+    final browsing = history.getPage(browsing: true).single.toMap();
+    await _tap(tester, find.byTooltip('章节状态'));
+    await _tap(tester, find.text('Chapter').last);
+    await _tap(tester, find.text('标记已读'));
+    expect(store.chapterReadOverrides(scope), {0: true});
+    expect(tester.widget<Text>(find.text('Chapter')).style!.color, isNotNull);
+    await _tap(tester, find.byTooltip('章节状态'));
+    await _tap(tester, find.text('未读'));
+    await _tap(tester, find.text('全部未读'));
+    expect(store.chapterReadOverrides(scope), {0: false});
+    expect(tester.widget<Text>(find.text('Chapter')).style!.color, isNull);
+    expect(history.getPage(), isEmpty);
+    expect(history.getPage(browsing: true).single.toMap(), browsing);
+    expect(library.index.position(book.id), isNull);
+    expect(readings, 0);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });

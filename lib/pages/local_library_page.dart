@@ -2,8 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../components/chapter_read_editor.dart';
+
 import '../foundation/app.dart';
 import '../foundation/history.dart';
+import '../foundation/local_favorites.dart';
+import '../tools/translations.dart';
 import '../foundation/image_loader/stream_image_provider.dart';
 import '../foundation/local_library/index.dart' hide LocalLibraryPage;
 import '../foundation/local_library/library.dart';
@@ -453,6 +457,11 @@ class _LocalBookPageState extends State<LocalBookPage> {
   @override
   Widget build(BuildContext context) {
     final selected = book;
+    final store = LocalFavoritesManager();
+    final scope = selected == null
+        ? null
+        : ChapterReadScope.stable(workKey('local-folder', selected.id),
+            selected.chapters.map((c) => c.id));
     return Scaffold(
         appBar: AppBar(title: Text(selected?.title ?? '本地漫画')),
         body: selected == null
@@ -494,13 +503,48 @@ class _LocalBookPageState extends State<LocalBookPage> {
                               ])),
                         ])),
                 const Divider(),
-                for (final (index, chapter) in selected.chapters.indexed)
-                  ListTile(
-                      title: Text(chapter.title),
-                      subtitle: Text('${chapter.pages.length} 页'),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap:
-                          opening ? null : () => unawaited(_read(index + 1))),
+                ValueListenableBuilder<int>(
+                  valueListenable: store.chapterReadStatesVersion,
+                  builder: (context, _, __) {
+                    final states = store.chapterReadOverrides(scope!);
+                    return Column(children: [
+                      ListTile(
+                        title: Text('章节'.tl),
+                        trailing: !store.chapterReadStatesAvailable
+                            ? null
+                            : IconButton(
+                                tooltip: '章节状态'.tl,
+                                icon: const Icon(Icons.fact_check_outlined),
+                                onPressed: () => showChapterReadEditor(
+                                    context,
+                                    scope,
+                                    selected.chapters
+                                        .map((c) => c.title)
+                                        .toList(), isCurrent: () {
+                                  final current = book;
+                                  return mounted &&
+                                      current != null &&
+                                      scope.matches(ChapterReadScope.stable(
+                                          workKey('local-folder', current.id),
+                                          current.chapters.map((c) => c.id)));
+                                }),
+                              ),
+                      ),
+                      for (final (index, chapter) in selected.chapters.indexed)
+                        ListTile(
+                            title: Text(chapter.title,
+                                style: TextStyle(
+                                    color: states[index] == true
+                                        ? Theme.of(context).colorScheme.outline
+                                        : null)),
+                            subtitle: Text('${chapter.pages.length} 页'),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: opening
+                                ? null
+                                : () => unawaited(_read(index + 1))),
+                    ]);
+                  },
+                ),
               ]));
   }
 }

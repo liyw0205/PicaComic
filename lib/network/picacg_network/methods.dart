@@ -338,7 +338,7 @@ class PicacgNetwork {
       return Res(null, errorMessage: response.errorMessage);
     }
     var res = response.data;
-    var epsRes = await getEps(id);
+    var epsRes = await getEpisodes(id);
     if (epsRes.error) {
       return Res(null, errorMessage: epsRes.errorMessage);
     }
@@ -394,8 +394,9 @@ class PicacgNetwork {
           id,
           res["data"]["comic"]["pagesCount"],
           res["data"]["comic"]["updated_at"],
-          epsRes.data,
-          recommendationRes.data);
+          epsRes.data.map((episode) => episode.title).toList(),
+          recommendationRes.data,
+          chapterIds: picacgChapterIds(epsRes.data));
       return Res(ci);
     } catch (e, s) {
       LogManager.addLog(

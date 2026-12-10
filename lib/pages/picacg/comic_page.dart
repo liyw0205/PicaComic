@@ -105,8 +105,9 @@ class PicacgComicPage extends BaseComicPage<ComicItem> {
       data!.eps,
       (i) async {
         await History.findOrCreate(data!);
-        App.globalTo(
-            () => ComicReadingPage.picacg(id, i + 1, data!.eps, data!.title));
+        App.globalTo(() => ComicReadingPage.picacg(
+            id, i + 1, data!.eps, data!.title,
+            chapterIds: data!.chapterIdsFor(data!.eps)));
       },
     );
   }
@@ -121,8 +122,10 @@ class PicacgComicPage extends BaseComicPage<ComicItem> {
   int? get pages => data?.pagesCount;
 
   @override
-  ReadingData? get translationBook =>
-      data == null ? null : PicacgReadingData(data!.title, id, data!.eps);
+  ReadingData? get translationBook => data == null
+      ? null
+      : PicacgReadingData(data!.title, id, data!.eps,
+          chapterIds: data!.chapterIdsFor(data!.eps));
 
   @override
   void read(History? history) {
@@ -153,6 +156,7 @@ class PicacgComicPage extends BaseComicPage<ComicItem> {
         comic.eps,
         comic.title,
         initialPage: history.page,
+        chapterIds: comic.chapterIdsFor(comic.eps),
       ),
     );
   }

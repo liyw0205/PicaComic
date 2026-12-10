@@ -29,6 +29,23 @@ abstract class ReadingData {
 
   FavoriteType get favoriteType;
 
+  ChapterReadScope? get chapterReadScope {
+    final chapters = eps;
+    final source = this is HtReadingData ? 'htmanga' : sourceKey;
+    if (!hasEp ||
+        chapters == null ||
+        chapters.isEmpty ||
+        source.trim().isEmpty) {
+      return null;
+    }
+    try {
+      return ChapterReadScope.stable(
+          workKey(source, favoriteId), chapters.keys);
+    } on FormatException {
+      return null;
+    }
+  }
+
   bool checkEpDownloaded(int ep) {
     return !hasEp || downloadedEps.contains(ep - 1);
   }
@@ -88,16 +105,43 @@ class PicacgReadingData extends ReadingData {
   @override
   final String id;
 
-  PicacgReadingData(this.title, this.id, List<String> epsList)
-      : eps = {for (var e in epsList) e: e},
+  PicacgReadingData(this.title, this.id, List<String> epsList,
+      {List<String>? chapterIds})
+      : eps = epsList.toSet().length == epsList.length
+            ? {for (var e in epsList) e: e}
+            : {
+                for (var i = 0; i < epsList.length; i++)
+                  '@chapter:${i + 1}': epsList[i]
+              },
+        _chapterTitles = List.unmodifiable(epsList),
+        chapterIds = chapterIds == null ? null : List.unmodifiable(chapterIds),
         stableChapterIds = false;
 
   PicacgReadingData.fromChapters(
       this.title, this.id, Map<String, String> chapters)
       : eps = Map.unmodifiable(chapters),
+        _chapterTitles = List.unmodifiable(chapters.values),
+        chapterIds = List.unmodifiable(chapters.keys),
         stableChapterIds = true;
 
   final bool stableChapterIds;
+  final List<String> _chapterTitles;
+  final List<String>? chapterIds;
+
+  @override
+  ChapterReadScope? get chapterReadScope {
+    if (_chapterTitles.isEmpty) return null;
+    try {
+      final ids = chapterIds;
+      if (ids != null) {
+        if (ids.length != _chapterTitles.length) return null;
+        return ChapterReadScope.stable(workKey('picacg', id), ids);
+      }
+      return ChapterReadScope.positional(workKey('picacg', id), _chapterTitles);
+    } on FormatException {
+      return null;
+    }
+  }
 
   @override
   final Map<String, String> eps;
@@ -115,9 +159,39 @@ class PicacgReadingData extends ReadingData {
   String get downloadId => id;
 
   @override
+  Future<Res<List<String>>> loadEp(int ep) async {
+    final ids = chapterIds;
+    if (ids == null) return super.loadEp(ep);
+
+    // A positional legacy file is not proof of the current stable chapter ID.
+    downloadedEps = [];
+    if (downloaded && chapterReadScope != null) {
+      final item = await DownloadManager().getComicOrNull(downloadId);
+      if (item is DownloadedComic && item.id == id) {
+        final storedIds = item.comicItem.chapterIdsFor(item.chapters);
+        if (storedIds != null) {
+          downloadedEps = [
+            for (final index in item.downloadedEps.toSet())
+              if (index >= 0 &&
+                  index < storedIds.length &&
+                  index < ids.length &&
+                  storedIds[index] == ids[index])
+                index,
+          ];
+        }
+      }
+    }
+    if (downloaded && checkEpDownloaded(ep)) {
+      final length = await DownloadManager().getEpLength(downloadId, ep);
+      return Res(List.filled(length, ''));
+    }
+    return loadEpNetwork(ep);
+  }
+
+  @override
   Future<Res<List<String>>> loadEpNetwork(int ep) {
-    if (stableChapterIds) {
-      final chapter = eps.keys.elementAtOrNull(ep - 1);
+    if (chapterIds != null) {
+      final chapter = chapterIds!.elementAtOrNull(ep - 1);
       if (chapter == null) {
         return Future.value(const Res.error('章节不存在，请重新检查'));
       }

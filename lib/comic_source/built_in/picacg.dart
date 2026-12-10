@@ -211,7 +211,7 @@ class _PicComicTile extends ComicTile {
           App.globalContext!,
           onCancel: () => cancel = true,
         );
-        var res = await network.getEps(comic.id);
+        var res = await network.getEpisodes(comic.id);
         if (cancel) {
           return;
         }
@@ -237,9 +237,10 @@ class _PicComicTile extends ComicTile {
             () => ComicReadingPage.picacg(
               comic.id,
               history!.ep,
-              res.data,
+              res.data.map((episode) => episode.title).toList(),
               comic.title,
               initialPage: history.page,
+              chapterIds: picacgChapterIds(res.data),
             ),
           );
         }

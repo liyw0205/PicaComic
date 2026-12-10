@@ -106,6 +106,19 @@ class PicaEpisode {
   }
 }
 
+List<String>? picacgChapterIds(List<PicaEpisode> episodes) {
+  final ids = <String>{};
+  if (episodes.isEmpty ||
+      episodes.indexed.any((entry) =>
+          entry.$2.id == null ||
+          entry.$2.id!.trim().isEmpty ||
+          entry.$2.order != entry.$1 + 1 ||
+          !ids.add(entry.$2.id!))) {
+    return null;
+  }
+  return List.unmodifiable(episodes.map((episode) => episode.id!));
+}
+
 class ComicItem with HistoryMixin {
   String id;
   Profile creator;
@@ -125,6 +138,7 @@ class ComicItem with HistoryMixin {
   int pagesCount;
   String time;
   List<String> eps;
+  List<String>? chapterIds;
   List<ComicItemBrief> recommendation;
   ComicItem(
       this.creator,
@@ -144,7 +158,22 @@ class ComicItem with HistoryMixin {
       this.pagesCount,
       this.time,
       this.eps,
-      this.recommendation);
+      this.recommendation,
+      {this.chapterIds});
+
+  List<String>? chapterIdsFor(List<String> chapters) {
+    final ids = chapterIds;
+    if (ids == null ||
+        ids.length != chapters.length ||
+        eps.length != chapters.length ||
+        ids.any((id) => id.trim().isEmpty) ||
+        ids.toSet().length != ids.length ||
+        eps.indexed.any((entry) => entry.$2 != chapters[entry.$1])) {
+      return null;
+    }
+    return List.unmodifiable(ids);
+  }
+
   ComicItemBrief toBrief() {
     return ComicItemBrief(title, author, likes, thumbUrl, id, []);
   }
@@ -165,7 +194,9 @@ class ComicItem with HistoryMixin {
         "isFavourite": isFavourite,
         "epsCount": epsCount,
         "time": time,
-        "pagesCount": pagesCount
+        "pagesCount": pagesCount,
+        "eps": eps,
+        if (chapterIds != null) "chapterIds": chapterIds,
       };
 
   ComicItem.fromJson(Map<String, dynamic> json)
@@ -185,7 +216,10 @@ class ComicItem with HistoryMixin {
         epsCount = json["epsCount"],
         time = json["time"],
         pagesCount = json["pagesCount"],
-        eps = [],
+        eps = List<String>.from(json["eps"] ?? const []),
+        chapterIds = json["chapterIds"] == null
+            ? null
+            : List<String>.from(json["chapterIds"]),
         recommendation = [];
 
   @override

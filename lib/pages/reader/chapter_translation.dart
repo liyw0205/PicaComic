@@ -57,6 +57,8 @@ extension TranslationReadingData on ReadingData {
       if (!useDownloadedChapters) 'useDownloadedChapters': false,
       if (book is PicacgReadingData && book.stableChapterIds)
         'stableChapterIds': true,
+      if (book is PicacgReadingData && book.chapterIds != null)
+        'chapterIds': book.chapterIds,
       if (book is CustomReadingData) 'customDownloadId': downloadId,
       if (book is LocalFolderReadingData) 'localBook': book.book.toJson(),
       if (book is HitomiReadingData) ...{
@@ -150,7 +152,10 @@ class ReaderTranslationTasks {
     final book = switch (source) {
       'picacg' => saved['stableChapterIds'] == true
           ? PicacgReadingData.fromChapters(title, id, eps!)
-          : PicacgReadingData(title, id, eps!.keys.toList()),
+          : PicacgReadingData(title, id, eps!.values.toList(),
+              chapterIds: saved['chapterIds'] == null
+                  ? null
+                  : List<String>.from(saved['chapterIds'])),
       'jm' => JmReadingData(title, id, eps!.keys.toList(), eps.values.toList()),
       'ehentai' => EhReadingData(Gallery.fromJson(saved['gallery'])..auth = {}),
       'nhentai' => NhentaiReadingData(title, id),

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/comment.dart';
+import 'package:pica_comic/components/chapter_read_editor.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/components/select_download_eps.dart';
 import 'package:pica_comic/foundation/app.dart';
@@ -1917,6 +1918,11 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
   Iterable<Widget> buildEpisodeInfo(BuildContext context) sync* {
     final colorScheme = Theme.of(context).colorScheme;
     if (eps == null) return;
+    final pageLogic = _logic;
+    final snapshot = pageLogic.data;
+    final chapterScope = translationBook?.chapterReadScope;
+    final chapterNames = List<String>.of(eps!.eps);
+    final store = LocalFavoritesManager();
 
     yield const SliverToBoxAdapter(
       child: Divider(),
@@ -1931,6 +1937,19 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
             style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 18),
           ),
           const Spacer(),
+          if (chapterScope != null &&
+              chapterScope.length == chapterNames.length &&
+              store.chapterReadStatesAvailable)
+            IconButton(
+              tooltip: '章节状态'.tl,
+              icon: const Icon(Icons.fact_check_outlined),
+              onPressed: () => showChapterReadEditor(
+                  context, chapterScope, chapterNames,
+                  isCurrent: () =>
+                      !pageLogic.isDisposed &&
+                      identical(pageLogic.data, snapshot) &&
+                      chapterScope.matches(translationBook?.chapterReadScope)),
+            ),
           Tooltip(
             message: "排序".tl,
             child: IconButton(
@@ -1955,44 +1974,53 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
 
     yield SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      sliver: SliverGrid(
-        delegate: SliverChildBuilderDelegate(childCount: length, (context, i) {
-          if (_logic.reverseEpsOrder) {
-            i = eps!.eps.length - i - 1;
-          }
-          bool visited =
-              (_logic.history?.readEpisode ?? const {}).contains(i + 1);
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
-            child: InkWell(
-              borderRadius: const BorderRadius.all(Radius.circular(16)),
-              child: Material(
-                elevation: 5,
-                color: colorScheme.surface,
-                surfaceTintColor: colorScheme.surfaceTint,
-                borderRadius: const BorderRadius.all(Radius.circular(12)),
-                shadowColor: Colors.transparent,
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  child: Center(
-                    child: Text(
-                      eps!.eps[i],
-                      maxLines: 1,
-                      textAlign: TextAlign.center,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          color: visited ? colorScheme.outline : null),
+      sliver: ValueListenableBuilder<int>(
+        valueListenable: store.chapterReadStatesVersion,
+        builder: (context, _, __) {
+          final overrides = chapterScope == null
+              ? const <int, bool>{}
+              : store.chapterReadOverrides(chapterScope);
+          return SliverGrid(
+            delegate:
+                SliverChildBuilderDelegate(childCount: length, (context, i) {
+              if (_logic.reverseEpsOrder) {
+                i = eps!.eps.length - i - 1;
+              }
+              final visited = overrides[i] ??
+                  (_logic.history?.readEpisode ?? const {}).contains(i + 1);
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+                child: InkWell(
+                  borderRadius: const BorderRadius.all(Radius.circular(16)),
+                  child: Material(
+                    elevation: 5,
+                    color: colorScheme.surface,
+                    surfaceTintColor: colorScheme.surfaceTint,
+                    borderRadius: const BorderRadius.all(Radius.circular(12)),
+                    shadowColor: Colors.transparent,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      child: Center(
+                        child: Text(
+                          eps!.eps[i],
+                          maxLines: 1,
+                          textAlign: TextAlign.center,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              color: visited ? colorScheme.outline : null),
+                        ),
+                      ),
                     ),
                   ),
+                  onTap: () => eps!.onTap(i),
                 ),
-              ),
-              onTap: () => eps!.onTap(i),
-            ),
+              );
+            }),
+            gridDelegate: const SliverGridDelegateWithFixedHeight(
+                maxCrossAxisExtent: 200, itemHeight: 48),
           );
-        }),
-        gridDelegate: const SliverGridDelegateWithFixedHeight(
-            maxCrossAxisExtent: 200, itemHeight: 48),
+        },
       ),
     );
 

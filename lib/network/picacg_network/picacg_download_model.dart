@@ -68,10 +68,11 @@ class DownloadedComic extends DownloadedItem {
   List<String> get tags => comicItem.tags;
 }
 
-/// Refreshes chapter labels only while every downloaded position still has
-/// the same non-empty label. PICACG does not expose stable chapter IDs here.
+/// Keeps downloaded positions tied to their known IDs, or to legacy labels
+/// without inventing identities for existing files.
 DownloadedComic refreshPicacgDownloadedChapters(
-    DownloadedComic item, List<String> latestChapters) {
+    DownloadedComic item, List<String> latestChapters,
+    {List<String>? chapterIds}) {
   if (latestChapters.isEmpty) {
     throw StateError('漫画源没有返回章节信息');
   }
@@ -81,21 +82,38 @@ DownloadedComic refreshPicacgDownloadedChapters(
     throw StateError('章节信息不完整，已保留旧下载章节');
   }
 
+  final refreshedComic = ComicItem.fromJson(item.comicItem.toJson())
+    ..eps = List<String>.of(latestChapters)
+    ..chapterIds = chapterIds;
+  final latestIds = refreshedComic.chapterIdsFor(latestChapters);
+  if (chapterIds != null && latestIds == null) {
+    throw StateError('章节身份不完整，已保留旧下载章节');
+  }
+  final storedIds = item.comicItem.chapterIdsFor(item.chapters);
   final seenIndexes = <int>{};
   for (final index in item.downloadedChapters) {
     if (index < 0 ||
         index >= item.chapters.length ||
         index >= latestChapters.length ||
         !seenIndexes.add(index) ||
-        item.chapters[index] != latestChapters[index]) {
+        (storedIds != null
+            ? latestIds == null || storedIds[index] != latestIds[index]
+            : item.chapters[index] != latestChapters[index])) {
       throw StateError('章节顺序已变化，已保留旧下载章节');
     }
   }
 
-  if (listEquals(item.chapters, latestChapters)) return item;
+  // A matching label is not proof that a legacy file belongs to a new ID.
+  if (storedIds == null && item.downloadedChapters.isNotEmpty) {
+    refreshedComic.chapterIds = null;
+  }
+  if (listEquals(item.chapters, latestChapters) &&
+      listEquals(item.comicItem.chapterIds, refreshedComic.chapterIds)) {
+    return item;
+  }
 
   return DownloadedComic(
-    item.comicItem,
+    refreshedComic,
     List<String>.of(latestChapters),
     item.size,
     List<int>.of(item.downloadedChapters),
@@ -128,13 +146,61 @@ class PicDownloadingItem extends DownloadingItem {
   @override
   String get title => comic.title;
 
+  Future<DownloadedComic?> _previousDownload() async {
+    final manager = DownloadManager();
+    if (!manager.isExists(id)) return null;
+    final previous = await manager.getComicOrNull(id);
+    if (previous is! DownloadedComic || previous.id != id) {
+      throw StateError('下载记录无效，已保留旧下载章节');
+    }
+    return previous;
+  }
+
   @override
   Future<Map<int, List<String>>> getLinks() async {
     var res = <int, List<String>>{};
-    _eps = (await network.getEps(id)).data;
-    for (var i in _downloadEps) {
-      res[i + 1] = (await network.getComicContent(id, i + 1)).data;
+    final result = await network.getEpisodes(id);
+    if (result.error) throw StateError(result.errorMessageWithoutNull);
+    final episodes = result.data;
+    final names = episodes.map((episode) => episode.title).toList();
+    final ids = picacgChapterIds(episodes);
+    final previousIds = comic.chapterIdsFor(comic.eps);
+    final previousNames = comic.eps.isNotEmpty ? comic.eps : _eps;
+    if (comic.chapterIds != null && previousIds == null) {
+      throw StateError('章节身份不完整，请重新选择下载章节');
     }
+    final selected = <int>{};
+    for (final index in _downloadEps) {
+      if (index < 0 ||
+          index >= names.length ||
+          !selected.add(index) ||
+          (previousIds != null
+              ? ids == null ||
+                  index >= previousIds.length ||
+                  previousIds[index] != ids[index]
+              : previousNames.isNotEmpty &&
+                  (index >= previousNames.length ||
+                      previousNames[index] != names[index]))) {
+        throw StateError('章节顺序已变化，请重新选择下载章节');
+      }
+    }
+    if (selected.isEmpty || names.any((name) => name.trim().isEmpty)) {
+      throw StateError('章节信息不完整，请重新选择下载章节');
+    }
+    final previous = await _previousDownload();
+    if (previous != null) {
+      refreshPicacgDownloadedChapters(previous, names, chapterIds: ids);
+    }
+    for (var i in _downloadEps) {
+      final pages = ids == null
+          ? await network.getComicContent(id, i + 1)
+          : await network.getComicContentForChapter(id, ids[i], i + 1);
+      if (pages.error) throw StateError(pages.errorMessageWithoutNull);
+      res[i + 1] = pages.data;
+    }
+    _eps = names;
+    comic.eps = List.unmodifiable(names);
+    comic.chapterIds = ids;
     return res;
   }
 
@@ -164,17 +230,29 @@ class PicDownloadingItem extends DownloadingItem {
 
   @override
   FutureOr<DownloadedItem> toDownloadedItem() async {
-    var previous = <int>[];
-    if (DownloadManager().isExists(id)) {
-      var comic =
-          (await DownloadManager().getComicOrNull(id))! as DownloadedComic;
-      previous = comic.downloadedEps;
+    final ids = comic.chapterIdsFor(eps);
+    if (comic.id != id ||
+        eps.isEmpty ||
+        eps.any((name) => name.trim().isEmpty) ||
+        comic.chapterIds != null && ids == null ||
+        _downloadEps.isEmpty ||
+        _downloadEps.toSet().length != _downloadEps.length ||
+        _downloadEps.any((index) => index < 0 || index >= eps.length)) {
+      throw StateError('下载章节信息无效，已保留旧下载记录');
     }
-    var downloaded = (_downloadEps + previous).toSet().toList();
+    final previous = await _previousDownload();
+    final checked = previous == null
+        ? null
+        : refreshPicacgDownloadedChapters(previous, eps, chapterIds: ids);
+    final savedComic = ComicItem.fromJson(comic.toJson())
+      ..eps = List<String>.of(eps)
+      ..chapterIds = checked == null ? ids : checked.comicItem.chapterIds;
+    var downloaded =
+        (_downloadEps + (previous?.downloadedEps ?? [])).toSet().toList();
     downloaded.sort();
     return DownloadedComic(
-      comic,
-      eps,
+      savedComic,
+      List<String>.of(eps),
       await getFolderSize(Directory(path)),
       downloaded,
     );

@@ -521,7 +521,10 @@ class FavoriteImageTile extends StatelessWidget {
       case "picacg":
         App.globalTo(() => ComicReadingPage.picacg(
             target, ep, List.from(otherInfo["eps"]), title,
-            initialPage: page));
+            initialPage: page,
+            chapterIds: otherInfo['chapterIds'] == null
+                ? null
+                : List<String>.from(otherInfo['chapterIds'])));
       case "ehentai":
         App.globalTo(
           () => ComicReadingPage.ehentai(

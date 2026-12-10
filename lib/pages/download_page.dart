@@ -64,6 +64,7 @@ extension ReadComic on DownloadedItem {
           comic.eps,
           comic.name,
           initialPage: ep == null ? history.page : 0,
+          chapterIds: comic.comicItem.chapterIdsFor(comic.eps),
         ),
       );
     } else if (comic.type == DownloadType.ehentai) {
@@ -1306,11 +1307,13 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView> {
           return refreshCustomDownloadedChapters(latest, chapters);
         });
       } else if (current is DownloadedComic) {
-        final result = await network.getEps(current.id);
+        final result = await network.getEpisodes(current.id);
         if (!mounted) return;
         if (result.error) throw result.errorMessageWithoutNull;
         refresh((latest) => refreshPicacgDownloadedChapters(
-            latest as DownloadedComic, result.data));
+            latest as DownloadedComic,
+            result.data.map((episode) => episode.title).toList(),
+            chapterIds: picacgChapterIds(result.data)));
       } else if (current is DownloadedJmComic) {
         final result = await JmNetwork().getComicInfo(current.comic.id);
         if (!mounted) return;
