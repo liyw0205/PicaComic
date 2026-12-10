@@ -47,6 +47,7 @@ https://github.com/liyw0205/PicaComic
 - 图库漫画 (`tuku`)
 - 笔趣漫画 (`biqumh`)
 - 漫画搬运 (`antbyw`)
+- 快看漫画 (`kuaikan`，公开可读章节，付费/VIP章节保留限制)
 
 ## 功能
 

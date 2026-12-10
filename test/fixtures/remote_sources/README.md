@@ -9,6 +9,14 @@ an in-memory Dio adapter. The `ikmmh.js` fixture normalizes CRLF to LF and
 strips trailing spaces from one otherwise empty upstream line; its JavaScript
 behavior is unchanged.
 
+`kuaikan.js` is an exact snapshot of source commit
+`c8e98ae970fb75a74401529ac014b39c33660b39`. `test/kuaikan_source_test.dart`
+verifies the restricted Nuxt literal/reference decoder in QuickJS, complete raw
+search/directory/image arrays, public access checks, legacy dated CDN paths,
+invalid responses, image/thumbnail disk caches and offline decoding. The initial
+two rendered images are not treated as a complete chapter. These are synthetic
+host fixtures, not device, paid-account or whole-site availability tests.
+
 CopyManga (`copy_manga`) and the independent `kaobei` candidate have been removed
 from the source repository and these fixtures. A regression test checks that
 neither script is bundled again. AiKanMan (`ikmmh`) remains a legacy fixture,
@@ -36,3 +44,4 @@ SHA-256:
 - `tuku.js`: `ec874dfde514c27e9b0d1e6f074891163bff74ad9468cc61d870d9e4f1beca1e`
 - `biqumh.js`: `134fcbd6ff22c49d8d80c1326a3b9b34b62f5db2781996dc8c47fd414cfc1d64`
 - `antbyw.js`: `874b996ce4223ea3a2d358518f951cd711012eab77da72000073bb3ca934d535`
+- `kuaikan.js`: `c78e23abc99ddf6564bc6af4dac3b794689524fe74b0932c9d709382926d41c9`

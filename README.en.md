@@ -50,6 +50,7 @@ Remote JavaScript sources are loaded from the companion
 - Tuku Manga (`tuku`)
 - Biqu Manga (`biqumh`)
 - Ant Manga (`antbyw`)
+- Kuaikan Manga (`kuaikan`, public chapters only; paid/VIP restrictions retained)
 
 ## Features
 
