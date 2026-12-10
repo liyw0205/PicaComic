@@ -51,6 +51,9 @@ Remote JavaScript sources are loaded from the companion
 - Biqu Manga (`biqumh`)
 - Ant Manga (`antbyw`)
 - Kuaikan Manga (`kuaikan`, public chapters only; paid/VIP restrictions retained)
+- Kaixinkan Manga (`kxmanhua`)
+- Daren Manga (`drmh`)
+- Rourou Manga (`rourou`)
 
 ## Features
 

@@ -17,6 +17,18 @@ invalid responses, image/thumbnail disk caches and offline decoding. The initial
 two rendered images are not treated as a complete chapter. These are synthetic
 host fixtures, not device, paid-account or whole-site availability tests.
 
+`kxmanhua.js`, `drmh.js`, `rourou.js` and the unrecommended `manxiaosi.js`
+candidate are exact snapshots of source commit
+`a20c426e43b7848a2d4a4512235b88ed5e34eed1`. The first three are recommended;
+Manxiaosi still has unresolved live cover/first-image timeouts, despite passing
+synthetic host tests. `test/batch_dom_sources_test.dart` runs all four through
+QuickJS with an in-memory Dio adapter: complete static directories/readers,
+search pages and empty results, original repeated Rourou image references,
+identity/URL/truncation failures, cached-path isolation, image/thumbnail disk
+caches, downloaded metadata round trips and offline decoding. The sites do not
+provide an independent total image count; tests do not claim to detect images
+omitted by the upstream server from an otherwise complete HTML response.
+
 CopyManga (`copy_manga`) and the independent `kaobei` candidate have been removed
 from the source repository and these fixtures. A regression test checks that
 neither script is bundled again. AiKanMan (`ikmmh`) remains a legacy fixture,
@@ -45,3 +57,7 @@ SHA-256:
 - `biqumh.js`: `134fcbd6ff22c49d8d80c1326a3b9b34b62f5db2781996dc8c47fd414cfc1d64`
 - `antbyw.js`: `874b996ce4223ea3a2d358518f951cd711012eab77da72000073bb3ca934d535`
 - `kuaikan.js`: `c78e23abc99ddf6564bc6af4dac3b794689524fe74b0932c9d709382926d41c9`
+- `kxmanhua.js`: `f9aa364548bd0d484a4f62ecc70a094e5d71bd21dffeb5921da4c3028fd4832f`
+- `drmh.js`: `6f86d636f0a0a6fac00bf614fea4ef4bee51e302cb6ee343a45a3035c5a81494`
+- `rourou.js`: `b54ab5a3b07f5130d68801027efc44bef6f05cc89fc733d0700d67b66e49b9d6`
+- `manxiaosi.js`: `94a7b8bc7fb655e8d5dff03dd745326f0b0102a5274860de893a06025e950822`
