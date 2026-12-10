@@ -1,12 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:pica_comic/comic_source/built_in/picacg.dart';
-import 'package:pica_comic/components/select_download_eps.dart';
+import 'package:pica_comic/components/chapter_download_panel.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart';
-import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/category_comics_page.dart';
 import 'package:pica_comic/pages/picacg/comments_page.dart';
@@ -96,7 +96,19 @@ class PicacgComicPage extends BaseComicPage<ComicItem> {
 
   @override
   void download() {
-    _downloadComic(data!, App.globalContext!, data!.eps);
+    final logic =
+        StateController.findOrNull<ComicPageLogic<ComicItem>>(tag: tag);
+    final comic = logic?.data;
+    if (logic == null || logic.isDisposed || comic == null) return;
+    unawaited(_downloadComic(comic, App.globalContext!,
+            isCurrent: () => !logic.isDisposed && identical(logic.data, comic))
+        .catchError((Object error, StackTrace stack) {
+      LogManager.addLog(LogLevel.error, 'UI',
+          'Failed to prepare Picacg download: ${safeNetworkError(error)}\n$stack');
+      if (App.globalContext?.mounted == true) {
+        showToast(message: '无法读取下载状态，请重试'.tl);
+      }
+    }));
   }
 
   @override
@@ -279,39 +291,43 @@ class PicacgComicPage extends BaseComicPage<ComicItem> {
   String get sourceKey => "picacg";
 }
 
-void _downloadComic(
-    ComicItem comic, BuildContext context, List<String> eps) async {
-  for (var i in downloadManager.downloading) {
-    if (i.id == comic.id) {
+Future<void> _downloadComic(ComicItem comic, BuildContext context,
+    {required bool Function() isCurrent}) async {
+  final manager = DownloadManager();
+  final snapshot = ComicItem.fromJson(comic.toJson());
+  final eps = snapshot.eps;
+  final chapterIds = snapshot.chapterIdsFor(eps);
+  for (var i in manager.downloading) {
+    if (i.id == snapshot.id) {
       showToast(message: "下载中".tl);
       return;
     }
   }
-  var downloaded = <int>[];
-  if (DownloadManager().isExists(comic.id)) {
-    var downloadedComic =
-        (await DownloadManager().getComicOrNull(comic.id))! as DownloadedComic;
-    downloaded.addAll(downloadedComic.downloadedEps);
-  }
-  var content = SelectDownloadChapter(
-    eps,
-    (selectedEps) {
-      downloadManager.addPicDownload(comic, selectedEps);
-      App.globalBack();
-      showToast(message: "已加入下载队列".tl);
-    },
-    downloaded,
-  );
-  if (UiMode.m1(App.globalContext!)) {
-    showModalBottomSheet(
-      context: App.globalContext!,
-      builder: (context) => content,
-    );
-  } else {
-    showSideBar(
-      App.globalContext!,
-      content,
-      useSurfaceTintColor: true,
-    );
-  }
+  if (!context.mounted || !isCurrent()) return;
+  await showChapterDownloadPanel(
+      context,
+      ChapterDownloadPanel(
+        chapters: eps,
+        scope: PicacgReadingData(snapshot.title, snapshot.id, eps,
+                chapterIds: chapterIds)
+            .chapterReadScope,
+        downloadId: snapshot.id,
+        isCurrent: () =>
+            context.mounted &&
+            isCurrent() &&
+            comic.id == snapshot.id &&
+            listEquals(comic.eps, eps) &&
+            listEquals(comic.chapterIds, snapshot.chapterIds),
+        loadDownloaded: () async {
+          if (!manager.isExists(snapshot.id)) return [];
+          final stored = await manager.getComicOrNull(snapshot.id);
+          if (stored is! DownloadedComic || stored.id != snapshot.id) {
+            throw StateError('Downloaded comic identity mismatch');
+          }
+          return refreshPicacgDownloadedChapters(stored, eps,
+                  chapterIds: chapterIds)
+              .downloadedEps;
+        },
+        enqueue: (indexes) => manager.addPicDownload(snapshot, indexes),
+      ));
 }

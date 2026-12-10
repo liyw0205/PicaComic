@@ -1343,8 +1343,8 @@ DownloadingItem downloadingItemFromMap(
 
 extension AddDownloadExt on DownloadManager {
   ///添加哔咔漫画下载
-  void addPicDownload(ComicItem comic, List<int> downloadEps) {
-    _enqueue(PicDownloadingItem(
+  bool addPicDownload(ComicItem comic, List<int> downloadEps) {
+    return _enqueue(PicDownloadingItem(
         comic, downloadEps, _onFinish, _onError, _saveInfo, comic.id));
   }
 
@@ -1356,8 +1356,8 @@ extension AddDownloadExt on DownloadManager {
   }
 
   ///添加禁漫下载
-  void addJmDownload(JmComicInfo comic, List<int> downloadEps) {
-    _enqueue(JmDownloadingItem(
+  bool addJmDownload(JmComicInfo comic, List<int> downloadEps) {
+    return _enqueue(JmDownloadingItem(
         comic, downloadEps, _onFinish, _onError, _saveInfo, "jm${comic.id}"));
   }
 
@@ -1384,9 +1384,9 @@ extension AddDownloadExt on DownloadManager {
         video, quality, _onFinish, _onError, _saveInfo));
   }
 
-  void addCustomDownload(ComicInfoData comic, List<int> downloadEps) {
+  bool addCustomDownload(ComicInfoData comic, List<int> downloadEps) {
     var id = generateId(comic.sourceKey, comic.comicId);
-    _enqueue(CustomDownloadingItem(
+    return _enqueue(CustomDownloadingItem(
         comic, downloadEps, _onFinish, _onError, _saveInfo, id));
   }
 

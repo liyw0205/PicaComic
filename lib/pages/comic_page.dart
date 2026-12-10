@@ -7,8 +7,8 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/comment.dart';
 import 'package:pica_comic/components/chapter_read_editor.dart';
+import 'package:pica_comic/components/chapter_download_panel.dart';
 import 'package:pica_comic/components/components.dart';
-import 'package:pica_comic/components/select_download_eps.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/comment_snapshots/adapters.dart';
 import 'package:pica_comic/foundation/comment_snapshots/capture.dart';
@@ -23,6 +23,7 @@ import 'package:pica_comic/foundation/stack.dart' as stack;
 import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/network/custom_download_model.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/favorites/local_favorites.dart';
@@ -91,7 +92,7 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
       LogManager.addLog(LogLevel.error, "UI",
           "Failed to prepare comic download: ${safeNetworkError(error)}\n$stack");
       if (App.globalContext?.mounted == true) {
-        showToast(message: safeNetworkError(error));
+        showToast(message: '无法读取下载状态，请重试'.tl);
       }
     }
   }
@@ -101,7 +102,13 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
         StateController.findOrNull<ComicPageLogic<ComicInfoData>>(tag: tag);
     final comic = pageLogic?.data;
     if (pageLogic == null || pageLogic.isDisposed || comic == null) return;
-    final downloadId = DownloadManager().generateId(sourceKey, id);
+    final manager = DownloadManager();
+    final source = ComicSource.find(sourceKey);
+    if (source == null || comic.sourceKey != sourceKey || comic.comicId != id) {
+      return;
+    }
+    final snapshot = ComicInfoData.fromJson(comic.toJson());
+    final downloadId = manager.generateId(sourceKey, id);
     final eps = comic.chapters?.isNotEmpty == true
         ? comic.chapters!.values.toList()
         : null;
@@ -111,49 +118,51 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
         return;
       }
     }
-    var downloaded = <int>[];
-    if (DownloadManager().isExists(downloadId)) {
-      if (eps == null) {
+    if (eps == null) {
+      if (manager.isExists(downloadId)) {
         showToast(message: "已下载".tl);
         return;
       }
-      final downloadedComic =
-          await DownloadManager().getComicOrNull(downloadId);
-      if (downloadedComic == null) return;
-      downloaded.addAll(downloadedComic.downloadedEps);
-    } else {
-      if (eps == null) {
-        DownloadManager().addCustomDownload(comic, [0]);
+      if (manager.addCustomDownload(snapshot, [0])) {
         App.globalBack();
         showToast(message: "已加入下载队列".tl);
-        return;
       }
+      return;
     }
     if (pageLogic.isDisposed ||
         !identical(pageLogic.data, comic) ||
         App.globalContext?.mounted != true) {
       return;
     }
-    if (UiMode.m1(App.globalContext!)) {
-      showModalBottomSheet(
-          context: App.globalContext!,
-          builder: (context) {
-            return SelectDownloadChapter(eps, (selectedEps) {
-              DownloadManager().addCustomDownload(comic, selectedEps);
-              App.globalBack();
-              showToast(message: "已加入下载队列".tl);
-            }, downloaded);
-          });
-    } else {
-      showSideBar(
-          App.globalContext!,
-          SelectDownloadChapter(eps, (selectedEps) {
-            DownloadManager().addCustomDownload(comic, selectedEps);
-            App.globalBack();
-            showToast(message: "已加入下载队列".tl);
-          }, downloaded),
-          useSurfaceTintColor: true);
-    }
+    final chapters = snapshot.chapters!;
+    await showChapterDownloadPanel(
+        App.globalContext!,
+        ChapterDownloadPanel(
+          chapters: chapters.values.toList(),
+          scope: CustomReadingData(id, snapshot.title, source, chapters)
+              .chapterReadScope,
+          downloadId: downloadId,
+          isCurrent: () =>
+              !pageLogic.isDisposed &&
+              identical(pageLogic.data, comic) &&
+              identical(ComicSource.find(sourceKey), source) &&
+              listEquals(
+                  comic.chapters?.keys.toList(), chapters.keys.toList()) &&
+              listEquals(
+                  comic.chapters?.values.toList(), chapters.values.toList()),
+          loadDownloaded: () async {
+            if (!manager.isExists(downloadId)) return [];
+            final stored = await manager.getComicOrNull(downloadId);
+            if (stored is! CustomDownloadedItem ||
+                stored.sourceKey != sourceKey ||
+                stored.comicId != id) {
+              throw StateError('Downloaded comic identity mismatch');
+            }
+            return refreshCustomDownloadedChapters(stored, chapters)
+                .downloadedEps;
+          },
+          enqueue: (indexes) => manager.addCustomDownload(snapshot, indexes),
+        ));
   }
 
   @override

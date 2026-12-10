@@ -75,6 +75,11 @@ void _checkChapterReadClock(Object? previous) {
 extension ChapterReadStates on LocalFavoritesManager {
   bool get chapterReadStatesAvailable => _isOpen;
 
+  bool Function() captureChapterReadOwner() {
+    final epoch = _chapterReadEpoch;
+    return () => _isOpen && epoch == _chapterReadEpoch;
+  }
+
   Map<int, bool> chapterReadOverrides(ChapterReadScope scope) {
     if (!_isOpen || scope.length == 0) return const {};
     final result = <int, bool>{};

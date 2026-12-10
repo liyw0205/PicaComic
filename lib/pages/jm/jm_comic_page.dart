@@ -1,10 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/jm.dart';
 import 'package:pica_comic/components/components.dart';
-import 'package:pica_comic/components/select_download_eps.dart';
+import 'package:pica_comic/components/chapter_download_panel.dart';
 import 'package:pica_comic/network/jm_network/jm_download.dart';
 import 'package:pica_comic/network/jm_network/jm_image.dart';
 import 'package:pica_comic/network/res.dart';
@@ -18,7 +19,6 @@ import '../../foundation/app.dart';
 import '../../foundation/history.dart';
 import '../../foundation/local_favorites.dart';
 import '../../foundation/log.dart';
-import '../../foundation/ui_mode.dart';
 import '../../network/download.dart';
 import '../../network/jm_network/jm_models.dart';
 import '../../network/jm_network/jm_network.dart';
@@ -103,7 +103,14 @@ class JmComicPage extends BaseComicPage<JmComicInfo> {
   String get cover => getJmCoverUrl(id);
 
   @override
-  void download() => downloadComic(data!, App.globalContext!);
+  void download() {
+    final logic =
+        StateController.findOrNull<ComicPageLogic<JmComicInfo>>(tag: tag);
+    final comic = logic?.data;
+    if (logic == null || logic.isDisposed || comic == null) return;
+    downloadComic(comic, App.globalContext!,
+        isCurrent: () => !logic.isDisposed && identical(logic.data, comic));
+  }
 
   String _getEpName(int index) {
     final epName = data!.epNames.elementAtOrNull(index);
@@ -233,13 +240,23 @@ class JmComicPage extends BaseComicPage<JmComicInfo> {
   String get sourceKey => "jm";
 }
 
-void downloadComic(JmComicInfo comic, BuildContext context) {
-  unawaited(_downloadComic(comic, context));
+void downloadComic(JmComicInfo comic, BuildContext context,
+    {bool Function()? isCurrent}) {
+  unawaited(_downloadComic(comic, context, isCurrent: isCurrent)
+      .catchError((Object error, StackTrace stack) {
+    LogManager.addLog(LogLevel.error, 'UI',
+        'Failed to prepare JM download: ${safeNetworkError(error)}\n$stack');
+    if (context.mounted) showToast(message: '无法读取下载状态，请重试'.tl);
+  }));
 }
 
-Future<void> _downloadComic(JmComicInfo comic, BuildContext context) async {
-  for (var i in downloadManager.downloading) {
-    if (i.id == comic.id) {
+Future<void> _downloadComic(JmComicInfo comic, BuildContext context,
+    {bool Function()? isCurrent}) async {
+  final manager = DownloadManager();
+  final snapshot = JmComicInfo.fromMap(comic.toJson());
+  final downloadId = 'jm${snapshot.id}';
+  for (var i in manager.downloading) {
+    if (i.id == downloadId) {
       showToast(message: "下载中".tl);
       return;
     }
@@ -253,43 +270,38 @@ Future<void> _downloadComic(JmComicInfo comic, BuildContext context) async {
         (index) => "第 @c 章".tlParams({"c": (index + 1).toString()}));
   }
 
-  var downloaded = <int>[];
-  if (DownloadManager().isExists("jm${comic.id}")) {
-    try {
-      final downloadedComic =
-          await DownloadManager().getComicOrNull("jm${comic.id}");
-      if (downloadedComic is! DownloadedJmComic) return;
-      downloaded.addAll(downloadedComic.downloadedEps);
-    } catch (error, stack) {
-      LogManager.addLog(LogLevel.error, "UI",
-          "Failed to load JM download state: ${safeNetworkError(error)}\n$stack");
-      if (context.mounted) {
-        showToast(message: safeNetworkError(error));
-      }
-      return;
-    }
-  }
-
-  if (!context.mounted || App.globalContext?.mounted != true) return;
-
-  if (UiMode.m1(App.globalContext!)) {
-    showModalBottomSheet(
-        context: App.globalContext!,
-        builder: (context) {
-          return SelectDownloadChapter(eps, (selectedEps) {
-            downloadManager.addJmDownload(comic, selectedEps);
-            App.globalBack();
-            showToast(message: "已加入下载队列".tl);
-          }, downloaded);
-        });
-  } else {
-    showSideBar(
-        App.globalContext!,
-        SelectDownloadChapter(eps, (selectedEps) {
-          downloadManager.addJmDownload(comic, selectedEps);
-          App.globalBack();
-          showToast(message: "已加入下载队列".tl);
-        }, downloaded),
-        useSurfaceTintColor: true);
-  }
+  refreshJmDownloadedChapters(DownloadedJmComic(snapshot, null, []), snapshot);
+  if (!context.mounted || isCurrent?.call() == false) return;
+  await showChapterDownloadPanel(
+      context,
+      ChapterDownloadPanel(
+        chapters: eps,
+        scope: JmReadingData(
+                snapshot.name,
+                snapshot.id,
+                snapshot.series.isEmpty
+                    ? [snapshot.id]
+                    : snapshot.series.values.toList(),
+                snapshot.epNames)
+            .chapterReadScope,
+        downloadId: downloadId,
+        isCurrent: () =>
+            context.mounted &&
+            isCurrent?.call() != false &&
+            comic.id == snapshot.id &&
+            listEquals(
+                comic.series.keys.toList(), snapshot.series.keys.toList()) &&
+            listEquals(comic.series.values.toList(),
+                snapshot.series.values.toList()) &&
+            listEquals(comic.epNames, snapshot.epNames),
+        loadDownloaded: () async {
+          if (!manager.isExists(downloadId)) return [];
+          final stored = await manager.getComicOrNull(downloadId);
+          if (stored is! DownloadedJmComic) {
+            throw StateError('Downloaded comic identity mismatch');
+          }
+          return refreshJmDownloadedChapters(stored, snapshot).downloadedEps;
+        },
+        enqueue: (indexes) => manager.addJmDownload(snapshot, indexes),
+      ));
 }

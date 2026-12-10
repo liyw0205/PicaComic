@@ -7,11 +7,15 @@ class SelectDownloadChapter extends StatefulWidget {
       {Key? key,
       this.title = '下载漫画',
       this.allLabel = '下载全部',
-      this.selectedLabel = '下载选择'})
+      this.selectedLabel = '下载选择',
+      this.readEps,
+      this.finishUnreadSelect})
       : super(key: key);
   final List<String> eps;
   final void Function(List<int>) finishSelect;
   final List<int> downloadedEps;
+  final List<int>? readEps;
+  final void Function(List<int>)? finishUnreadSelect;
   final String title, allLabel, selectedLabel;
 
   @override
@@ -23,6 +27,12 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
   Set<int> _downloaded = const {};
   Set<int> _available = const {};
   final _selected = <int>{};
+  bool _unreadSelection = false;
+
+  bool get _hasUnread =>
+      widget.readEps != null && widget.finishUnreadSelect != null;
+  Set<int> get _unread =>
+      _available.difference(widget.readEps?.toSet() ?? const <int>{});
 
   @override
   void initState() {
@@ -38,7 +48,10 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
 
   void _updateChapters() {
     // Snapshot the names so in-place edits cannot reuse positional selections.
-    if (!listEquals(_chapters, widget.eps)) _selected.clear();
+    if (!listEquals(_chapters, widget.eps)) {
+      _selected.clear();
+      _unreadSelection = false;
+    }
     _chapters = List.of(widget.eps);
     _downloaded = widget.downloadedEps.toSet();
     _available = {
@@ -46,11 +59,24 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
         if (!_downloaded.contains(i)) i,
     };
     _selected.retainAll(_available);
+    if (_unreadSelection) {
+      if (_hasUnread) {
+        _selected.retainAll(_unread);
+      } else {
+        _selected.clear();
+        _unreadSelection = false;
+      }
+    }
   }
 
-  void _submit(Set<int> indexes) {
+  void _submit(Set<int> indexes, {bool unread = false}) {
     final selection = indexes.intersection(_available).toList()..sort();
-    if (selection.isNotEmpty) widget.finishSelect(selection);
+    if (selection.isEmpty) return;
+    if (unread && _hasUnread) {
+      widget.finishUnreadSelect!(selection);
+    } else {
+      widget.finishSelect(selection);
+    }
   }
 
   @override
@@ -64,6 +90,7 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
                 _available.isEmpty || _selected.length == _available.length
                     ? null
                     : () => setState(() {
+                          _unreadSelection = false;
                           _selected
                             ..clear()
                             ..addAll(_available);
@@ -73,8 +100,12 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
           IconButton(
             tooltip: '清空选择'.tl,
             constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-            onPressed:
-                _selected.isEmpty ? null : () => setState(_selected.clear),
+            onPressed: _selected.isEmpty
+                ? null
+                : () => setState(() {
+                      _unreadSelection = false;
+                      _selected.clear();
+                    }),
             icon: const Icon(Icons.deselect),
           ),
           IconButton(
@@ -83,6 +114,7 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
             onPressed: _available.isEmpty
                 ? null
                 : () => setState(() {
+                      _unreadSelection = false;
                       final inverse = _available.difference(_selected);
                       _selected
                         ..clear()
@@ -90,6 +122,20 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
                     }),
             icon: const Icon(Icons.swap_horiz),
           ),
+          if (_hasUnread)
+            IconButton(
+              tooltip: '选择未读'.tl,
+              constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+              onPressed: _unread.isEmpty
+                  ? null
+                  : () => setState(() {
+                        _unreadSelection = true;
+                        _selected
+                          ..clear()
+                          ..addAll(_unread);
+                      }),
+              icon: const Icon(Icons.markunread_outlined),
+            ),
         ]);
         final actionStyle = FilledButton.styleFrom(
             minimumSize: const Size(0, 48),
@@ -108,8 +154,9 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
             Expanded(
                 child: FilledButton.tonal(
                     style: actionStyle,
-                    onPressed:
-                        _selected.isEmpty ? null : () => _submit(_selected),
+                    onPressed: _selected.isEmpty
+                        ? null
+                        : () => _submit(_selected, unread: _unreadSelection),
                     child: Text(widget.selectedLabel.tl,
                         textAlign: TextAlign.center))),
           ]),
@@ -161,6 +208,7 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
                     onTap: _downloaded.contains(i)
                         ? null
                         : () => setState(() {
+                              _unreadSelection = false;
                               if (!_selected.remove(i)) _selected.add(i);
                             }),
                     child: AnimatedContainer(

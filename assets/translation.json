@@ -1,5 +1,10 @@
 {
   "zh_TW": {
+    "选择未读": "選擇未讀",
+    "重新读取": "重新讀取",
+    "章节或存储状态已变化，请重新打开": "章節或儲存狀態已變更，請重新開啟",
+    "没有可下载的所选章节": "所選章節皆無法下載",
+    "无法读取下载状态，请重试": "無法讀取下載狀態，請重試",
     "应用文件": "應用檔案",
     "统计详情": "統計詳情",
     "路径已复制": "路徑已複製",
@@ -857,6 +862,11 @@
     "请勿反馈相关问题": "請勿回饋相關問題"
   },
   "en_US": {
+    "选择未读": "Select unread",
+    "重新读取": "Reload",
+    "章节或存储状态已变化，请重新打开": "Chapters or storage changed. Please reopen.",
+    "没有可下载的所选章节": "No selected chapters are available to download",
+    "无法读取下载状态，请重试": "Could not read download status. Please retry.",
     "应用文件": "App files",
     "统计详情": "Scan details",
     "路径已复制": "Path copied",
