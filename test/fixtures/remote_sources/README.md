@@ -1,7 +1,9 @@
 # Remote Source Fixtures
 
 These JavaScript files are normalized snapshots of `liyw0205/pica_configs` at commit
-`560c9a42233d7e3fdb6c17a2620d786a5807a22a`. The test loads each script with
+`560c9a42233d7e3fdb6c17a2620d786a5807a22a` for the existing seven snapshots.
+The three added scripts (`tuku`, `biqumh`, `antbyw`) are exact snapshots of the
+source commit `66ffe8e9efb0d644f628a3de724a1eedba498f21`. The tests load each script with
 `ComicSourceParser` and executes it through QuickJS; HTTP calls are handled by
 an in-memory Dio adapter. The `ikmmh.js` fixture normalizes CRLF to LF and
 strips trailing spaces from one otherwise empty upstream line; its JavaScript
@@ -16,6 +18,12 @@ The copied MIT license is retained in `LICENSE`. Refresh the script snapshots,
 the versions and required request paths in `test/remote_source_fixture_test.dart`
 when updating the pinned source commit.
 
+`test/new_manga_sources_test.dart` exercises the three added scripts through
+QuickJS, including raw directories, search aliases, same-chapter pagination,
+identity and completeness failures, thumbnail/image disk caches, downloaded
+metadata round trips and offline decoding. These are synthetic host fixtures,
+not device or whole-site availability tests.
+
 SHA-256:
 
 - `baozi.js`: `cbbacf504068a2805fca41b06c8c49491d9eae137a86bf581b7711d28d616ae6`
@@ -25,3 +33,6 @@ SHA-256:
 - `xinmanhua.js`: `764b4ff0b8e02467ab1d6741c1c1ca9ff2bb14e252037eab248b1ee54780a316`
 - `ikmmh.js`: `6df2c642fc84e0e32aacc71437c63e8e9b2122c40f5b4c3a5d0af4aed38ab502`
 - `komiic.js`: `5be1957ab5c0b6208c649467c320553b41b651ed18e02faabaf64764fddee5cb`
+- `tuku.js`: `ec874dfde514c27e9b0d1e6f074891163bff74ad9468cc61d870d9e4f1beca1e`
+- `biqumh.js`: `134fcbd6ff22c49d8d80c1326a3b9b34b62f5db2781996dc8c47fd414cfc1d64`
+- `antbyw.js`: `874b996ce4223ea3a2d358518f951cd711012eab77da72000073bb3ca934d535`

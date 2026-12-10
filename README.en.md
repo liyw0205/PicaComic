@@ -47,6 +47,9 @@ Remote JavaScript sources are loaded from the companion
 - ManKeZhan (`mkzhan`)
 - Dongman (`dongman`)
 - Xinmanhua (`xinmanhua`)
+- Tuku Manga (`tuku`)
+- Biqu Manga (`biqumh`)
+- Ant Manga (`antbyw`)
 
 ## Features
 

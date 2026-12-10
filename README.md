@@ -44,6 +44,9 @@ https://github.com/liyw0205/PicaComic
 - 漫客栈 (`mkzhan`)
 - 咚漫 (`dongman`)
 - 新人漫画 (`xinmanhua`)
+- 图库漫画 (`tuku`)
+- 笔趣漫画 (`biqumh`)
+- 漫画搬运 (`antbyw`)
 
 ## 功能
 
