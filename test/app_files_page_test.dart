@@ -15,6 +15,23 @@ import 'package:pica_comic/tools/translations.dart';
 
 import 'app_files_browser_test.dart' show DelayedSession;
 
+class _SettingsLastSession extends AppFilesSession {
+  _SettingsLastSession(super.location, {super.query});
+
+  @override
+  Future<AppFilesPage> nextPage() async {
+    final page = await super.nextPage();
+    return AppFilesPage(
+        entries: [
+          ...page.entries.where((entry) => entry.name != 'settings'),
+          ...page.entries.where((entry) => entry.name == 'settings'),
+        ],
+        scannedEntries: page.scannedEntries,
+        totalScannedEntries: page.totalScannedEntries,
+        hasMore: page.hasMore);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory fixture, data, cache;
@@ -221,17 +238,35 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      await tester.runAsync(
-          () => File('${data.path}/${'long-name-' * 20}').writeAsBytes([1]));
-      final browser = AppFilesBrowser();
+      await tester.runAsync(() async {
+        await File('${data.path}/${'long-name-' * 20}').writeAsBytes([1]);
+        for (var i = 0; i < 8; i++) {
+          await File('${data.path}/extra-$i').writeAsBytes([1]);
+        }
+      });
+      // Directory order is unspecified; keep the target beyond the viewport.
+      final browser = AppFilesBrowser(
+          sessionFactory: (location, query) =>
+              _SettingsLastSession(location, query: query));
       final capture = GlobalKey();
       await mount(tester, browser, scale: 2, capture: capture);
       expect(tester.takeException(), isNull);
+      expect(browser.failure, isNull);
+      expect(browser.page!.entries.last.name, 'settings');
+      final scrollable = find.descendant(
+          of: find.byType(ListView), matching: find.byType(Scrollable));
+      await tester.scrollUntilVisible(find.text('settings'), 150,
+          scrollable: scrollable);
       await tester.tap(find.text('settings'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       await tester.tap(find.text('关闭'));
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('long-name-' * 20), -150,
+          scrollable: scrollable);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('long-name-' * 20).hitTestable(), findsOneWidget);
       if (Platform.environment['PICA_APP_FILES_SCREENSHOTS'] == '1') {
         final boundary =
             capture.currentContext!.findRenderObject() as RenderRepaintBoundary;
