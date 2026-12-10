@@ -51,6 +51,8 @@ https://github.com/liyw0205/PicaComic
 - 开心看漫画 (`kxmanhua`)
 - 大人漫画 (`drmh`)
 - 肉肉漫画 (`rourou`)
+- W漫画 (`wmanhua`)
+- 阿吧漫画 (`abamh`，当前站点搜索为单页)
 
 ## 功能
 

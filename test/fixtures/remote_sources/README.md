@@ -29,6 +29,26 @@ caches, downloaded metadata round trips and offline decoding. The sites do not
 provide an independent total image count; tests do not claim to detect images
 omitted by the upstream server from an otherwise complete HTML response.
 
+`wmanhua.js` and `abamh.js` are exact snapshots of source commit
+`1066a6fdf889eec777c7ee9508ea22b76f7b952f`. Both are recommended.
+`test/batch_migrated_sources_test.dart` executes them in real QuickJS with Dio:
+W's full POST directory and restricted image literals; Abamh's current R2 cover
+mapping, constrained inner bridge targets and complete same-chapter pagination;
+identity/count/type/truncation/permission failures, duplicate chapter names,
+no execution of site scripts, image caches, downloaded metadata and offline decode.
+
+`batch_migrated_live.json` contains 16 sanitized browser responses captured on
+2026-12-11. Only the relevant DOM containers and public W directory metadata are
+retained; comic titles are normalized, unrelated text and event attributes are
+removed, and only W's two image literal assignments remain as inert script data.
+It contains no account credentials or temporary reader tokens. The same QuickJS
+suite replays the observed W 14-chapter/66-image and Abamh 21-chapter/64-image
+flows, including search pages and empty results. Browser CDN image decoding is
+verified separately, not simulated by these fixtures. Abamh's search is actually
+single-page, and its upstream HTML has no independent total chapter/image count.
+Yongyuan is not recommended: its normal image API works, but live image requests
+return WAF 403. Passing a synthetic API test would not remove that limitation.
+
 CopyManga (`copy_manga`) and the independent `kaobei` candidate have been removed
 from the source repository and these fixtures. A regression test checks that
 neither script is bundled again. AiKanMan (`ikmmh`) remains a legacy fixture,
@@ -61,3 +81,6 @@ SHA-256:
 - `drmh.js`: `6f86d636f0a0a6fac00bf614fea4ef4bee51e302cb6ee343a45a3035c5a81494`
 - `rourou.js`: `b54ab5a3b07f5130d68801027efc44bef6f05cc89fc733d0700d67b66e49b9d6`
 - `manxiaosi.js`: `94a7b8bc7fb655e8d5dff03dd745326f0b0102a5274860de893a06025e950822`
+- `wmanhua.js`: `053f77791ea2ed8b2f56def2446f1a36268670fdbf54042b13b23c3769feec94`
+- `abamh.js`: `4b30d456bd3e4759278e2275b9972ec6a9c395d669956a90bc84c3463c214456`
+- `batch_migrated_live.json`: `4bc1c75fdbb0e0e93ffd5b5e2dd0e1b34b147f89202ec25c5bdfb61c24a37bcb`
