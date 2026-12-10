@@ -79,15 +79,16 @@ class NhentaiCommentsPageLogic extends StateController {
 }
 
 class NhentaiCommentsPage extends StatelessWidget {
-  const NhentaiCommentsPage(this.id, {super.key});
+  const NhentaiCommentsPage(this.id, {super.key, this.loader});
 
   final String id;
+  final NhentaiCommentsLoader? loader;
 
   @override
   Widget build(BuildContext context) {
     return StateBuilder<NhentaiCommentsPageLogic>(
       key: ValueKey(id),
-      init: NhentaiCommentsPageLogic(id),
+      init: NhentaiCommentsPageLogic(id, loader: loader),
       builder: (logic) {
         logic._snapshots.bindRoute(ModalRoute.of(context));
         if (logic.loading) {
@@ -121,53 +122,6 @@ class NhentaiCommentsPage extends StatelessWidget {
                           top: MediaQuery.of(context).padding.bottom))
                 ],
               )),
-              Container(
-                decoration: BoxDecoration(
-                    color:
-                        Theme.of(context).colorScheme.surfaceTint.withAlpha(0),
-                    borderRadius:
-                        const BorderRadius.vertical(top: Radius.circular(16))),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 5, 10, 5),
-                  child: Container(
-                    decoration: BoxDecoration(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .surfaceContainerHighest
-                            .withAlpha(160),
-                        borderRadius:
-                            const BorderRadius.all(Radius.circular(30))),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
-                            child: TextField(
-                              enabled: false,
-                              decoration: InputDecoration(
-                                border: InputBorder.none,
-                                isCollapsed: true,
-                                hintText: "评论".tl,
-                              ),
-                              minLines: 1,
-                              maxLines: 5,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                            onPressed: () {
-                              // TODO: comment submission is not implemented.
-                              showToast(message: "未完成");
-                            },
-                            icon: Icon(
-                              Icons.send,
-                              color: Theme.of(context).colorScheme.secondary,
-                            ))
-                      ],
-                    ),
-                  ),
-                ),
-              ),
             ],
           );
         }
