@@ -40,19 +40,15 @@ https://github.com/liyw0205/PicaComic
 
 - 包子漫画 (`baozi`)
 - Komiic (`Komiic`)
-- 再漫画 (`zaimanhua`)
-- 漫客栈 (`mkzhan`)
-- 咚漫 (`dongman`)
-- 新人漫画 (`xinmanhua`)
 - 图库漫画 (`tuku`)
-- 笔趣漫画 (`biqumh`)
 - 漫画搬运 (`antbyw`)
-- 快看漫画 (`kuaikan`，公开可读章节，付费/VIP章节保留限制)
 - 开心看漫画 (`kxmanhua`)
 - 大人漫画 (`drmh`)
 - 肉肉漫画 (`rourou`)
 - W漫画 (`wmanhua`)
 - 阿吧漫画 (`abamh`，当前站点搜索为单页)
+
+当前远程推荐源共9个。再漫画、新人漫画、笔趣漫画、快看漫画、漫客栈、咚漫已按要求移除，不再提供脚本安装或更新；用户已安装的源、收藏、历史及下载不会自动删除。
 
 ## 功能
 

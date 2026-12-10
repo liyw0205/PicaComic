@@ -194,6 +194,32 @@ void main() {
     expect(manager.generateId(sourceKey, comicId), matchingId);
   });
 
+  for (final key in [
+    'zaimanhua',
+    'xinmanhua',
+    'biqumh',
+    'kuaikan',
+    'mkzhan',
+    'dongman'
+  ]) {
+    test('$key preserves local downloads and metadata after source removal',
+        () async {
+      final item = download(key: key);
+      await seed([item]);
+      expect(ComicSource.find(key), isNull);
+      final comic = favorite(key: key);
+      expect(comic.available, isFalse);
+      expect(comic.toDownloadId(), item.id);
+      expect(manager.isExists(item.id), isTrue);
+      final restored = CustomDownloadedItem.fromJson(
+          jsonDecode(jsonEncode(item.toJson())) as Map<String, dynamic>);
+      expect(restored.sourceKey, key);
+      expect(restored.comicId, comicId);
+      expect(restored.chapters, chapters);
+      expect(restored.downloadedEps, [0, 1]);
+    });
+  }
+
   test('installed sources retain their brief ID normalization', () async {
     await seed([download(id: '$sourceKey-42')]);
     ComicSource.sources = [

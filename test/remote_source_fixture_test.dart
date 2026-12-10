@@ -1,12 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
-import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_qjs/flutter_qjs.dart';
-import 'package:image/image.dart' as img;
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/comic_source/contract.dart';
 import 'package:pica_comic/foundation/app.dart';
@@ -84,13 +81,11 @@ class _FixtureAdapter implements HttpClientAdapter {
   final requests = <String>[];
   final unmatched = <String>[];
   String baoziMode = 'normal';
-  String newMode = 'normal';
 
   void reset() {
     requests.clear();
     unmatched.clear();
     baoziMode = 'normal';
-    newMode = 'normal';
   }
 
   @override
@@ -105,10 +100,6 @@ class _FixtureAdapter implements HttpClientAdapter {
       'www.twmanga.com' => _baozi(options),
       'komiic.com' => _komiic(operation),
       'ymcdnyfqdapp.ikmmh.com' => _ikmmh(options),
-      'v4api.zaimanhua.com' => _zai(options),
-      'comic.mkzcdn.com' => _mkz(options),
-      'www.dongmanmanhua.cn' => _dongman(options),
-      'xapi.xinmanhua.net' => _xin(options),
       _ => null,
     };
     if (body == null) {
@@ -219,112 +210,6 @@ class _FixtureAdapter implements HttpClientAdapter {
           '<amp-img class="comic-contain__item" data-src="https://fixture.test/baozi-$i.jpg"></amp-img>',
       ].join();
 
-  String _zai(RequestOptions options) {
-    if (newMode == 'bad') return '{broken';
-    final comic = {
-      'id': 101,
-      'comic_py': 'fixture-comic',
-      'title': 'Fixture comic',
-      'cover': 'https://fixture.test/zai.jpg',
-    };
-    Object data;
-    if (options.uri.path.endsWith('/comic/detail')) {
-      data = {
-        'comicInfo': {
-          ...comic,
-          'canRead': newMode != 'unavailable',
-          'chapterList': [
-            {
-              'data': [
-                {
-                  'chapter_id': 12,
-                  'chapter_title': 'Paid',
-                  'chapter_order': 2,
-                  'is_fee': true
-                },
-                {
-                  'chapter_id': 11,
-                  'chapter_title': 'Chapter 1',
-                  'chapter_order': 1,
-                  'is_fee': '0'
-                },
-              ],
-            },
-          ],
-        },
-      };
-    } else if (options.uri.path.endsWith('/chapter/detail')) {
-      data = {
-        'chapterInfo': {
-          'comic_id': newMode == 'mismatch' ? 999 : 101,
-          'chapter_id': 11,
-          'page_url':
-              newMode == 'missing' ? [] : ['https://fixture.test/zai-1.jpg'],
-        },
-      };
-    } else if (options.uri.path.contains('/rank/')) {
-      data = [comic];
-    } else {
-      data = {
-        'list': options.uri.queryParameters['page'] == '2' ? [] : [comic],
-        'total': 1
-      };
-    }
-    return _json({'errno': newMode == 'business' ? 1 : 0, 'data': data});
-  }
-
-  String _mkz(RequestOptions options) {
-    if (newMode == 'bad') return '{broken';
-    final comic = {
-      'comic_id': '101',
-      'title': 'Fixture comic',
-      'cover': 'http://oss.mkzcdn.com/cover.jpg'
-    };
-    Object data;
-    if (options.uri.path == '/comic/info/') {
-      data = {...comic, 'comic_id': newMode == 'mismatch' ? '999' : '101'};
-    } else if (options.uri.path == '/chapter/v1/') {
-      data = [
-        {
-          'chapter_id': '11',
-          'title': 'Chapter 1',
-          'sort': '1',
-          'is_vip': '0',
-          'is_video': '0',
-          'price': '0'
-        },
-        {
-          'chapter_id': '12',
-          'title': 'Chapter 1 lower',
-          'sort': '1',
-          'is_vip': '1',
-          'is_video': '0',
-          'price': '1'
-        },
-        {'chapter_id': '13', 'title': 'Video', 'is_vip': '0', 'is_video': '1'},
-      ];
-    } else if (options.uri.path == '/chapter/content/') {
-      data = newMode == 'missing'
-          ? []
-          : [
-              {'image': 'http://oss.mkzcdn.com/page.jpg'}
-            ];
-    } else {
-      data = {
-        'list': options.uri.queryParameters['page_num'] == '2' ? [] : [comic],
-        'count': 1
-      };
-    }
-    return _json({
-      'code': newMode == 'business'
-          ? '500'
-          : newMode == 'empty'
-              ? '199'
-              : '200',
-      'data': data
-    });
-  }
-
   Map<String, dynamic> _komiicComic() => <String, dynamic>{
         'id': 'fixture-comic',
         'title': 'Fixture comic',
@@ -419,122 +304,6 @@ class _FixtureAdapter implements HttpClientAdapter {
     return data == null ? null : _json({'data': data});
   }
 
-  String _dongman(RequestOptions options) {
-    if (newMode == 'bad') return '<html>Invalid response</html>';
-    const card =
-        '<a class="card_item daily_card_item" href="/episodeList?titleNo=101">'
-        '<img src="https://cdn.dongmanmanhua.cn/cover.jpg">'
-        '<p class="subj">Fixture comic</p></a>';
-    if (options.uri.path == '/dailySchedule') {
-      return '<ul class="daily_card">$card</ul>';
-    }
-    if (options.uri.path == '/search') {
-      return '<ul class="card_lst">${options.uri.queryParameters['page'] == '2' ? '' : card}</ul>'
-          '<script>createPagination({recordCount: 1, currentPage: 1});</script>';
-    }
-    if (options.uri.path.contains('/viewer')) {
-      return newMode == 'missing'
-          ? '<html>Access required</html>'
-          : '<div id="_imageList"><img data-url="https://cdn.dongmanmanhua.cn/page.jpg"></div>';
-    }
-    final page2 = options.uri.queryParameters['page'] == '2';
-    if (page2 && newMode == 'directory-failure') {
-      throw StateError('Directory page failure');
-    }
-    final episode = page2 && newMode != 'repeat-directory' ? '11' : '12';
-    final href = newMode == 'mismatch'
-        ? '//other.test/LOVE/fixture/viewer?title_no=101&amp;episode_no=$episode'
-        : '//www.dongmanmanhua.cn/LOVE/fixture/viewer?title_no=101&amp;episode_no=$episode';
-    return '<meta property="og:url" content="http://www.dongmanmanhua.cn/LOVE/fixture/list?title_no=101">'
-        '<meta property="og:image" content="http://cdn-sns.dongmanmanhua.cn/cover.jpg">'
-        '<h1 class="subj">Fixture comic</h1><p class="summary">Description</p>'
-        '<ul id="_listUl"><li data-episode-no="$episode"><a href="$href"><span class="subj">Chapter $episode</span></a></li></ul>'
-        '${page2 ? '' : '<div class="paginate"><a href="/LOVE/fixture/list?title_no=101&amp;page=2">2</a></div>'}';
-  }
-
-  String _xin(RequestOptions options) {
-    if (newMode == 'bad') return '{broken';
-    final attributes = {
-      'wid': '101',
-      'title': 'Fixture comic',
-      'logo_detail': 'http://works.xinmanhua.net/cover.jpg',
-      'chapter_count': 2,
-      'isonline': 1,
-    };
-    final comic = {
-      'type': 'worksinfos',
-      'id': 'different-database-id',
-      'attributes': attributes
-    };
-    if (options.uri.path.startsWith('/worksinfos/')) {
-      return _json({
-        'data': {
-          ...comic,
-          'relationships': {
-            'chapters': {
-              'data': [
-                {'type': 'chapters', 'id': '11'},
-                {'type': 'chapters', 'id': '12'}
-              ]
-            }
-          }
-        },
-        'included': [
-          {
-            'type': 'digests',
-            'id': '11',
-            'attributes': {'title': 'Not a chapter'}
-          },
-          for (final ep in ['11', '12'])
-            {
-              'type': 'chapters',
-              'id': ep,
-              'attributes': {
-                'wid': newMode == 'mismatch' ? '999' : '101',
-                'title': 'Chapter $ep',
-                'pages': newMode.startsWith('image-pages') ? 2 : 1,
-                'ischarge': ep == '12' ? 1 : 0,
-              }
-            }
-        ]
-      });
-    }
-    if (options.uri.path.contains('/qualitywebs')) {
-      final page = int.parse(options.uri.queryParameters['page'] ?? '1');
-      if (page == 2 && newMode == 'image-pages-failure') {
-        throw StateError('Image page failure');
-      }
-      return _json({
-        'data': newMode == 'missing'
-            ? []
-            : [
-                {
-                  'type': 'qualitywebs',
-                  'id': '1',
-                  'attributes': {
-                    'wid': newMode == 'image-mismatch' ? '999' : '101',
-                    'chapid': 11,
-                    'pageid': page,
-                    'url': 'http://works.xinmanhua.net/101/1/w/$page.jpg'
-                  }
-                }
-              ],
-        'meta': {
-          'pagination': {
-            'total_pages': newMode.startsWith('image-pages') ? 2 : 1,
-            'current_page': page
-          }
-        }
-      });
-    }
-    return _json({
-      'data': options.uri.queryParameters['page'] == '2' ? [] : [comic],
-      'meta': {
-        'pagination': {'total_pages': 1}
-      }
-    });
-  }
-
   String _ikmmhHomeCard() => '''
 <li>
   <a href="/book/fixture-comic/"><h4>Fixture comic</h4><img data-src="https://fixture.test/ikmmh-cover.jpg"></a>
@@ -596,8 +365,17 @@ class _FixtureAdapter implements HttpClientAdapter {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('removed CopyManga scripts are not bundled as fixtures', () {
-    for (final file in ['copy_manga.js', 'kaobei.js']) {
+  test('removed source scripts are not bundled as fixtures', () {
+    for (final file in [
+      'copy_manga.js',
+      'kaobei.js',
+      'zaimanhua.js',
+      'xinmanhua.js',
+      'biqumh.js',
+      'kuaikan.js',
+      'mkzhan.js',
+      'dongman.js'
+    ]) {
       expect(File('test/fixtures/remote_sources/$file').existsSync(), isFalse,
           reason: file);
     }
@@ -695,173 +473,6 @@ void main() {
           adapter.requests
               .any((r) => r.contains('other.test') || r.contains('0_1_2')),
           isFalse);
-    });
-  }
-
-  for (final entry in [
-    ('zaimanhua.js', 'fixture-comic', '11'),
-    ('mkzhan.js', '101', '11'),
-    ('dongman.js', '101', '11'),
-    ('xinmanhua.js', '101', '11'),
-  ]) {
-    test('${entry.$1} satisfies search/detail/reading/explore in QuickJS',
-        () async {
-      adapter.reset();
-      final source = await loadRule(entry.$1);
-      final report = await ComicSourceContract.verify(
-          source: source,
-          comicId: entry.$2,
-          episode: entry.$3,
-          searchKeyword: 'fixture',
-          maxPages: 2);
-      expect(report.isValid, isTrue, reason: report.violations.join('\n'));
-      final explore = source.explorePages.single;
-      final home = explore.loadMultiPart != null
-          ? await explore.loadMultiPart!()
-          : await explore.loadPage!(1);
-      expect(home.success, isTrue, reason: home.errorMessage);
-      expect(home.dataOrNull, isNotEmpty);
-      final detail = await source.loadComicInfo!(entry.$2);
-      expect(detail.data.chapters!.keys.first, '11');
-      final images = await source.loadComicPages!(entry.$2, '11');
-      if (entry.$1 == 'mkzhan.js') {
-        expect(detail.data.chapters, hasLength(3));
-        expect(images.dataOrNull, ['https://oss.mkzcdn.com/page.jpg']);
-        expect((await source.loadComicPages!(entry.$2, '12')).error, isTrue);
-        expect((await source.loadComicPages!(entry.$2, '13')).error, isTrue);
-      }
-      if (entry.$1 == 'zaimanhua.js') {
-        expect((await source.loadComicPages!(entry.$2, '12')).error, isTrue);
-      }
-      if (entry.$1 == 'dongman.js') {
-        expect(detail.data.chapters!.keys, ['11', '12']);
-        expect(adapter.requests,
-            contains('GET www.dongmanmanhua.cn/LOVE/fixture/list'));
-      }
-      if (entry.$1 == 'xinmanhua.js') {
-        expect(detail.data.chapters, hasLength(2));
-        expect(detail.data.chapters!['11'], 'Chapter 11');
-        expect((await source.loadComicPages!(entry.$2, '12')).error, isTrue);
-        expect(adapter.requests,
-            contains('POST xapi.xinmanhua.net/search/selfdefine'));
-      }
-      expect(source.account, isNull);
-      expect(adapter.unmatched, isEmpty);
-    });
-
-    test('${entry.$1} exposes malformed responses and missing images',
-        () async {
-      adapter.reset();
-      final source = await loadRule(entry.$1);
-      adapter.newMode = 'bad';
-      expect((await source.loadComicInfo!(entry.$2)).error, isTrue);
-      adapter.newMode = 'normal';
-      expect((await source.loadComicInfo!(entry.$2)).success, isTrue);
-      adapter.newMode = 'missing';
-      expect((await source.loadComicPages!(entry.$2, entry.$3)).error, isTrue);
-    });
-  }
-
-  test(
-      'new APIs distinguish business errors, unavailable works and empty search',
-      () async {
-    adapter.reset();
-    final zai = await loadRule('zaimanhua.js');
-    adapter.newMode = 'unavailable';
-    expect((await zai.loadComicInfo!('fixture-comic')).error, isTrue);
-    adapter.newMode = 'business';
-    expect((await zai.loadComicInfo!('fixture-comic')).error, isTrue);
-    adapter.newMode = 'normal';
-    await zai.loadComicInfo!('fixture-comic');
-    adapter.newMode = 'mismatch';
-    expect((await zai.loadComicPages!('fixture-comic', '11')).error, isTrue);
-    final mkz = await loadRule('mkzhan.js');
-    expect((await mkz.loadComicInfo!('101')).error, isTrue);
-    adapter.newMode = 'empty';
-    final search = await JsEngine()
-        .runCode('ComicSource.sources.mkzhan.search.load("none", [], 1)');
-    expect((search as Map)['comics'], isEmpty);
-    adapter.newMode = 'business';
-    expect((await mkz.loadComicInfo!('101')).error, isTrue);
-  });
-
-  test('third-batch sources reject mismatched directory and image identities',
-      () async {
-    for (final file in ['dongman.js', 'xinmanhua.js']) {
-      adapter.reset();
-      final source = await loadRule(file);
-      adapter.newMode = 'mismatch';
-      expect((await source.loadComicInfo!('101')).error, isTrue);
-      adapter.newMode = 'normal';
-      expect((await source.loadComicInfo!('101')).success, isTrue);
-      if (file == 'xinmanhua.js') {
-        adapter.newMode = 'image-mismatch';
-        expect((await source.loadComicPages!('101', '11')).error, isTrue);
-      }
-      expect(adapter.unmatched, isEmpty);
-    }
-  });
-
-  test('Xinmanhua removes only its verified 80-byte JPEG wrapper', () async {
-    final source = await loadRule('xinmanhua.js');
-    final header = ascii.encode('http://www.xinmanhua.net');
-    final jpeg = img.encodeJpg(img.Image(width: 8, height: 6));
-    final wrapped = [...header, ...List.filled(80 - header.length, 0), ...jpeg];
-    final config = await source.getImageLoadingConfig!(
-        'http://works.xinmanhua.net/1.jpg', '101', '11');
-    final callback = config['onResponse'] as JSInvokable;
-    addTearDown(callback.free);
-    Future<Object?> transform(List<int> bytes) async =>
-        callback([Uint8List.fromList(bytes)]);
-    final decoded = await transform(wrapped);
-    expect(decoded, isA<Uint8List>());
-    expect(decoded, jpeg);
-    expect(await transform(jpeg), jpeg);
-    final codec = await ui.instantiateImageCodec(decoded as Uint8List);
-    final frame = await codec.getNextFrame();
-    expect(frame.image.width, 8);
-    expect(frame.image.height, 6);
-    frame.image.dispose();
-    codec.dispose();
-    await expectLater(transform([1, 2, 3]), throwsA(anything));
-    await expectLater(
-        transform([...header, ...List.filled(80, 0)]), throwsA(anything));
-  });
-
-  test('Dongman search uses raw pagination data, not JS-rendered anchors',
-      () async {
-    adapter.reset();
-    final source = await loadRule('dongman.js');
-    final page = await source.searchPageData!.loadPage!('fixture', 1, []);
-    expect(page.success, isTrue, reason: page.errorMessage);
-    expect(page.subData, 1);
-  });
-
-  for (final mode in ['repeat-directory', 'directory-failure']) {
-    test('Dongman rejects $mode without a partial directory', () async {
-      adapter.reset();
-      adapter.newMode = mode;
-      final source = await loadRule('dongman.js');
-      expect((await source.loadComicInfo!('101')).error, isTrue);
-    });
-  }
-
-  for (final mode in ['image-pages', 'image-pages-failure']) {
-    test('Xinmanhua handles $mode without partial chapter images', () async {
-      adapter.reset();
-      adapter.newMode = mode;
-      final source = await loadRule('xinmanhua.js');
-      final pages = await source.loadComicPages!('101', '11');
-      if (mode == 'image-pages') {
-        expect(pages.success, isTrue, reason: pages.errorMessage);
-        expect(pages.dataOrNull, [
-          'http://works.xinmanhua.net/101/1/w/1.jpg',
-          'http://works.xinmanhua.net/101/1/w/2.jpg'
-        ]);
-      } else {
-        expect(pages.error, isTrue);
-        expect(pages.dataOrNull, isNull);
-      }
     });
   }
 

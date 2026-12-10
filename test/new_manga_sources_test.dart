@@ -32,13 +32,6 @@ class _SourceAdapter implements HttpClientAdapter {
         'content-type': ['image/png']
       });
     }
-    if (['s2.baozimh.com', 'static-tw.baozimh.com', 'oss.mkzcdn.com']
-        .contains(options.uri.host)) {
-      expect(options.headers['Referer'], 'https://www.biqumh.com/');
-      return ResponseBody.fromBytes(png, 200, headers: {
-        'content-type': ['image/png']
-      });
-    }
     if (options.uri.host == 'imgmhc.antbyw.com') {
       expect(options.headers['Referer'], 'https://www.antbyw.com/');
       return ResponseBody.fromBytes(png, 200, headers: {
@@ -51,72 +44,12 @@ class _SourceAdapter implements HttpClientAdapter {
     }
     final body = switch (options.uri.host) {
       'www.tuku.cc' => _tuku(options.uri),
-      'www.biqumh.com' => _biqumh(options),
       'www.antbyw.com' => _antbyw(options.uri),
       _ => throw StateError('Unexpected request: ${options.uri}'),
     };
     return ResponseBody.fromString(body, 200, headers: {
       'content-type': ['text/html']
     });
-  }
-
-  String _biqumh(RequestOptions options) {
-    final uri = options.uri;
-    if (uri.path == '/') {
-      return '<a href="/index.php/comic/fixture"><img alt="Fixture comic" data-src="http://oss.mkzcdn.com/cover.jpg" src="data:image/gif;base64,placeholder"></a>';
-    }
-    if (uri.path == '/index.php/api/data/comic') {
-      expect(options.headers['Referer'], contains('/index.php/search?key='));
-      final page = int.parse(uri.queryParameters['page']!);
-      return jsonEncode({
-        'code': mode == 'business-error' ? -1 : 1,
-        'data': page > 2 || uri.queryParameters['key'] == 'none'
-            ? []
-            : [
-                if (mode == 'overlap-page' && page == 2)
-                  {
-                    'name': 'Alias',
-                    'url': '/index.php/comic/fixture',
-                    'pic': 'https://static-tw.baozimh.com/cover.jpg'
-                  },
-                {
-                  'name': 'Fixture comic',
-                  'url': '/index.php/comic/fixture${page == 1 ? '' : '2'}',
-                  'pic': 'https://static-tw.baozimh.com/cover.jpg'
-                },
-                {
-                  'name': 'Fixture comic',
-                  'url': '/index.php/comic/fixture${page == 1 ? '' : '2'}',
-                  'pic': 'https://static-tw.baozimh.com/cover.jpg'
-                }
-              ]
-      });
-    }
-    if (uri.path == '/index.php/comic/fixture') {
-      final chapters =
-          mode == 'duplicate-chapter' ? ['90', '90'] : ['90', '11'];
-      return '''
-<div class="comic-info-box"><div class="box-back" style="background-image: url('https://static-tw.baozimh.com/cover.jpg')"></div>
-<div class="comic-info"><h1 class="comic-name">Fixture comic</h1><div class="au-name">Author</div></div></div>
-<span class="comic-intro">Description</span><div class="catalog-list">
-${chapters.map((ep) => '<li class="chapter-item"><a href="/index.php/chapter/$ep">Chapter $ep</a>${mode == 'paid' ? '<i class="i-dt-lock"></i>' : ''}</li>').join()}</div>
-<a class="start-read" href="/index.php/chapter/90">Duplicate start link</a>''';
-    }
-    if (uri.path == '/index.php/chapter/11') {
-      final id = mode == 'wrong-reader' ? 'other' : 'fixture';
-      final count = mode == 'missing-image' ? 19 : 20;
-      return '''<a class="back-btn" href="/index.php/comic/$id">Exit</a><span class="comic-a">20</span>
-<ul class="comic-list">${List.generate(count, (i) {
-        final index = mode == 'wrong-index' && i == 5 ? 8 : i + 1;
-        final imageIndex = mode == 'duplicate-image' ? 1 : i + 1;
-        final src = mode == 'placeholder'
-            ? 'data:image/gif;base64,placeholder'
-            : 'https://s2.baozimh.com/$imageIndex.jpg';
-        return '<li class="comic-page" data-index="$index"><img src="$src"></li>';
-      }).join()}</ul><img src="https://static-tw.baozimh.com/gift.jpg"><a href="/index.php/chapter/90">Next chapter</a>
-<script>comic.read(101, ${mode == 'wrong-episode' ? 90 : 11}, ${mode == 'reader-paid' ? 1 : 0}, 0);</script>''';
-    }
-    throw StateError('Unexpected Biqumh path: $uri');
   }
 
   String _antbyw(Uri uri) {
@@ -360,80 +293,6 @@ void main() {
     expect(ImageManager.haveTask, isFalse);
   });
 
-  test('Biqumh uses paged API and reverses only the real catalog in QuickJS',
-      () async {
-    final source = await load('biqumh.js');
-    final report = await ComicSourceContract.verify(
-        source: source,
-        comicId: 'fixture',
-        episode: '11',
-        searchKeyword: 'fixture',
-        maxPages: 2);
-    expect(report.isValid, isTrue, reason: report.violations.join('\n'));
-    final info = (await source.loadComicInfo!('fixture')).data;
-    expect(info.chapters!.keys, ['11', '90']);
-    expect(info.cover, 'https://static-tw.baozimh.com/cover.jpg');
-    expect(info.chaptersComplete, isTrue);
-    final pages = await source.loadComicPages!('fixture', '11');
-    expect(pages.dataOrNull,
-        [for (var i = 1; i <= 20; i++) 'https://s2.baozimh.com/$i.jpg']);
-    expect(adapter.requests.any((uri) => uri.path == '/index.php/chapter/90'),
-        isFalse);
-    final home = await source.explorePages.single.loadMultiPart!();
-    expect(home.success, isTrue, reason: home.errorMessage);
-    expect(source.account, isNull);
-    final search = await source.searchPageData!.loadPage!('fixture', 1, []);
-    final next = await source.searchPageData!.loadPage!('fixture', 2, []);
-    expect(search.data, hasLength(1));
-    expect(next.data.single.id, 'fixture2');
-    final empty = await source.searchPageData!.loadPage!('none', 1, []);
-    expect(empty.success, isTrue);
-    expect(empty.data, isEmpty);
-  });
-
-  for (final mode in [
-    'wrong-reader',
-    'wrong-episode',
-    'reader-paid',
-    'missing-image',
-    'wrong-index',
-    'duplicate-image',
-    'placeholder'
-  ]) {
-    test('Biqumh rejects $mode without returning partial pages', () async {
-      final source = await load('biqumh.js');
-      await source.loadComicInfo!('fixture');
-      adapter.mode = mode;
-      final result = await source.loadComicPages!('fixture', '11');
-      expect(result.error, isTrue);
-      expect(result.dataOrNull, isNull);
-    });
-  }
-
-  test('Biqumh rejects paid, unknown and duplicate chapters', () async {
-    final source = await load('biqumh.js');
-    adapter.mode = 'duplicate-chapter';
-    expect((await source.loadComicInfo!('fixture')).error, isTrue);
-    adapter.mode = 'paid';
-    expect((await source.loadComicPages!('fixture', '11')).error, isTrue);
-    expect((await source.loadComicPages!('fixture', '999')).error, isTrue);
-    expect(adapter.requests.any((uri) => uri.path == '/index.php/chapter/11'),
-        isFalse);
-    adapter.mode = 'business-error';
-    expect((await source.searchPageData!.loadPage!('fixture', 1, [])).error,
-        isTrue);
-  });
-
-  test('Biqumh deduplicates aliases across sequential search pages', () async {
-    final source = await load('biqumh.js');
-    adapter.mode = 'overlap-page';
-    await source.searchPageData!.loadPage!('fixture', 1, []);
-    final page = await source.searchPageData!.loadPage!('fixture', 2, []);
-    expect(page.data.map((c) => c.id), ['fixture2']);
-    final retry = await source.searchPageData!.loadPage!('fixture', 1, []);
-    expect(retry.data.map((c) => c.id), ['fixture']);
-  });
-
   test('Antbyw preserves sections and merges all 11 pages/54 images in QuickJS',
       () async {
     final source = await load('antbyw.js');
@@ -511,7 +370,6 @@ void main() {
 
   for (final entry in [
     ('tuku.js', '101', '1000'),
-    ('biqumh.js', 'fixture', '11'),
     ('antbyw.js', '101', '11')
   ]) {
     test(
