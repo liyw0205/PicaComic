@@ -61,6 +61,36 @@ class CookieJarSql {
     });
   }
 
+  /// Publishes verified browser cookies without leaving old named partitions
+  /// or allowing an in-flight response to restore a stale copy.
+  void saveVerifiedCookies(Uri uri, Iterable<Cookie> cookies,
+      {Set<String> replaceNames = const {}}) {
+    final domains = _getAcceptedDomains(uri.host);
+    final pending = cookies.toList(growable: false);
+    if (pending.any((cookie) =>
+        !domains.contains(_normalizeDomain(cookie.domain ?? uri.host)))) {
+      throw ArgumentError('Cookies must belong to the verified URI');
+    }
+    if (replaceNames.any((name) => !pending
+        .any((cookie) => cookie.name == name && cookie.value.isNotEmpty))) {
+      throw ArgumentError('Named replacements must include a nonempty cookie');
+    }
+    _transaction(() {
+      for (final domain in domains) {
+        for (final name in replaceNames) {
+          _db.execute('DELETE FROM cookies WHERE domain = ? AND name = ?;',
+              [domain, name]);
+        }
+      }
+      for (final cookie in pending) {
+        _writeCookie(cookie, defaultDomain: uri.host);
+      }
+    });
+    for (final domain in domains) {
+      _responseGenerations[domain] = (_responseGenerations[domain] ?? 0) + 1;
+    }
+  }
+
   List<Cookie> loadCookiesForDomains(Iterable<String> domains) => [
         for (final domain
             in domains.map(_normalizeDomain).whereType<String>().toSet())

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -6,7 +8,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/network_logging.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _JsonAdapter implements HttpClientAdapter {
   _JsonAdapter(this.statusCode, this.body);
@@ -32,14 +36,17 @@ class _JsonAdapter implements HttpClientAdapter {
 }
 
 class _ResponseAdapter implements HttpClientAdapter {
-  _ResponseAdapter({required this.headers});
+  _ResponseAdapter(
+      {required this.headers, this.body = 'blocked', this.statusCode = 403});
 
   final Map<String, List<String>> headers;
+  final String body;
+  final int statusCode;
 
   @override
   Future<ResponseBody> fetch(RequestOptions options,
       Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
-    return ResponseBody.fromString('blocked', 403, headers: headers);
+    return ResponseBody.fromString(body, statusCode, headers: headers);
   }
 
   @override
@@ -47,6 +54,8 @@ class _ResponseAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   test('URLs remove credentials and redact secret parameters', () {
     final url = safeNetworkUrl(
         'https://user:password@example.org/path?access_token=private&rkey=private&imgkey=private&showkey=private&mpvkey=private&image_key=private&x-key=private&file_id=private&sid=private&jwt=private&code=private&state=private&nonce=private&csrf_token=private&page=2#private');
@@ -203,6 +212,184 @@ void main() {
     );
   });
 
+  test('configured Cloudflare hosts recognize challenge HTML without header',
+      () async {
+    final dio = Dio(BaseOptions(responseType: ResponseType.plain))
+      ..httpClientAdapter = _ResponseAdapter(
+        headers: const {},
+        body:
+            '<script src="/cdn-cgi/challenge-platform/h/g/orchestrate.js"></script>',
+      )
+      ..interceptors
+          .add(CloudflareInterceptor(challengeHosts: const {'missav.ai'}));
+    addTearDown(() => dio.close(force: true));
+
+    await expectLater(
+      dio.get<String>('https://www.missav.ai/ja/new-releases?page=1'),
+      throwsA(isA<CloudflareException>().having(
+        (error) => error.url,
+        'url',
+        'https://www.missav.ai/ja/new-releases?page=1',
+      )),
+    );
+  });
+
+  test('ordinary 403 responses from configured hosts remain Dio errors',
+      () async {
+    final dio = Dio()
+      ..httpClientAdapter = _ResponseAdapter(headers: const {})
+      ..interceptors
+          .add(CloudflareInterceptor(challengeHosts: const {'missav.ai'}));
+    addTearDown(() => dio.close(force: true));
+
+    await expectLater(
+      dio.get<void>('https://missav.ai/ja/new-releases'),
+      throwsA(isA<DioException>().having(
+        (error) => error,
+        'not Cloudflare challenge',
+        isNot(isA<CloudflareException>()),
+      )),
+    );
+  });
+
+  test('accepted status responses still expose a Cloudflare challenge',
+      () async {
+    final dio = Dio(BaseOptions(
+      responseType: ResponseType.plain,
+      validateStatus: (_) => true,
+    ))
+      ..httpClientAdapter = _ResponseAdapter(
+        headers: const {},
+        body: '<script>window._cf_chl_opt = {};</script>',
+      )
+      ..interceptors
+          .add(CloudflareInterceptor(challengeHosts: const {'missav.ai'}));
+    addTearDown(() => dio.close(force: true));
+    await expectLater(dio.get<String>('https://missav.ai/ja/new-releases'),
+        throwsA(isA<CloudflareException>()));
+  });
+
+  test('successful pages with background Cloudflare JS are not challenges',
+      () async {
+    final dio = Dio(BaseOptions(responseType: ResponseType.plain))
+      ..httpClientAdapter = _ResponseAdapter(
+        statusCode: 200,
+        headers: const {},
+        body: '<title>MissAV</title>'
+            '<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js">'
+            '</script>',
+      )
+      ..interceptors
+          .add(CloudflareInterceptor(challengeHosts: const {'missav.ai'}));
+    addTearDown(() => dio.close(force: true));
+    expect((await dio.get<String>('https://missav.ai/')).statusCode, 200);
+  });
+
+  test('200 and 503 standalone challenge pages are recognized', () async {
+    for (final status in [200, 503]) {
+      final dio = Dio(BaseOptions(responseType: ResponseType.plain))
+        ..httpClientAdapter = _ResponseAdapter(
+          statusCode: status,
+          headers: const {},
+          body: '<title>Just a moment...</title>'
+              '<script>window._cf_chl_opt = {};</script>',
+        )
+        ..interceptors
+            .add(CloudflareInterceptor(challengeHosts: const {'missav.ai'}));
+      addTearDown(() => dio.close(force: true));
+      await expectLater(dio.get<String>('https://missav.ai/ja/new-releases'),
+          throwsA(isA<CloudflareException>()));
+    }
+  });
+
+  test('challenge HTML fallback does not match lookalike hosts', () async {
+    for (final host in [
+      'other.test',
+      'missav.ai.other.test',
+      'evilmissav.ai'
+    ]) {
+      final dio = Dio(BaseOptions(responseType: ResponseType.plain))
+        ..httpClientAdapter = _ResponseAdapter(
+          headers: const {},
+          body: '<script>window._cf_chl_opt = {};</script>',
+        )
+        ..interceptors
+            .add(CloudflareInterceptor(challengeHosts: const {'missav.ai'}));
+      addTearDown(() => dio.close(force: true));
+      await expectLater(
+        dio.get<String>('https://$host/'),
+        throwsA(isA<DioException>().having((error) => error, 'not challenge',
+            isNot(isA<CloudflareException>()))),
+      );
+    }
+  });
+
+  test('clearance reuses its own origin UA without duplicate headers',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'cloudflare.userAgent.https://missav.ai': 'verified-missav-agent',
+      'cloudflare.userAgent.https://other.test': 'other-agent',
+    });
+    final dio = Dio(BaseOptions(headers: {
+      'Cookie': 'cf_clearance=fixture',
+      'User-Agent': 'original-agent',
+    }))
+      ..httpClientAdapter = _ResponseAdapter(headers: const {}, statusCode: 200)
+      ..interceptors.add(CloudflareInterceptor());
+    addTearDown(() => dio.close(force: true));
+    final headers =
+        (await dio.get<String>('https://missav.ai/')).requestOptions.headers;
+    final agents = headers.entries
+        .where((entry) => entry.key.toLowerCase() == 'user-agent');
+    expect(agents.single.value, 'verified-missav-agent');
+  });
+
+  test('cookie values mentioning clearance do not override the request UA',
+      () async {
+    final dio = Dio(BaseOptions(headers: {
+      'Cookie': 'session=cf_clearance=fixture',
+      'User-Agent': 'original-agent',
+    }))
+      ..httpClientAdapter = _ResponseAdapter(headers: const {}, statusCode: 200)
+      ..interceptors.add(CloudflareInterceptor());
+    addTearDown(() => dio.close(force: true));
+    expect(
+        (await dio.get<String>('https://missav.ai/'))
+            .requestOptions
+            .headers['User-Agent'],
+        'original-agent');
+  });
+
+  test('concurrent Cloudflare prompts share one verification flow', () async {
+    final coordinator = CloudflareVerificationCoordinator();
+    final completion = Completer<bool>();
+    var starts = 0;
+    final uri = Uri.parse('https://missav.ai/ja/new-releases?page=1');
+
+    final first = coordinator.run(uri, () {
+      starts++;
+      return completion.future;
+    });
+    final second = coordinator.run(uri, () async {
+      starts++;
+      return true;
+    });
+
+    expect(starts, 1);
+    completion.complete(true);
+    expect(await first, isTrue);
+    expect(await second, isTrue);
+
+    expect(
+      await coordinator.run(uri, () async {
+        starts++;
+        return false;
+      }),
+      isFalse,
+    );
+    expect(starts, 2);
+  });
+
   test('Cloudflare completion is delivered only once', () {
     final gate = CloudflareCompletionGate();
 
@@ -210,12 +397,48 @@ void main() {
     expect(gate.tryComplete(), isFalse);
   });
 
+  test('duplicate verification clicks retry each affected loader only once',
+      () async {
+    final coordinator = CloudflareVerificationCoordinator();
+    final completion = Completer<bool>();
+    var firstRetries = 0;
+    var secondRetries = 0;
+    void firstRetry() => firstRetries++;
+    void secondRetry() => secondRetries++;
+    final uri = Uri.parse('https://missav.ai/');
+    final first =
+        coordinator.run(uri, () => completion.future, onVerified: firstRetry);
+    final duplicate =
+        coordinator.run(uri, () async => false, onVerified: firstRetry);
+    final other =
+        coordinator.run(uri, () async => false, onVerified: secondRetry);
+    completion.complete(true);
+    expect(await Future.wait([first, duplicate, other]), [true, true, true]);
+    expect(firstRetries, 1);
+    expect(secondRetries, 1);
+  });
+
+  test('cancelled and failed verification flows release the coordinator',
+      () async {
+    final coordinator = CloudflareVerificationCoordinator();
+    final uri = Uri.parse('https://missav.ai/');
+    expect(
+        await coordinator.run(uri, () async => false,
+            onVerified: () => fail('retried a cancelled challenge')),
+        isFalse);
+    await expectLater(
+        coordinator.run(uri, () => throw StateError('not available')),
+        throwsStateError);
+    expect(await coordinator.run(uri, () async => true), isTrue);
+  });
+
   test('Cloudflare cookies are not accepted before clearance is issued',
       () async {
     var challengeChecks = 0;
 
     final cookies = await verifiedCloudflareCookies(
-      readCookies: () async => {'session': 'fixture'},
+      uri: Uri.parse('https://missav.ai/'),
+      readCookies: () async => [Cookie('session', 'fixture')],
       isVerifiedPage: () async {
         challengeChecks++;
         return true;
@@ -228,7 +451,8 @@ void main() {
 
   test('Cloudflare rejects empty clearance cookies', () async {
     final cookies = await verifiedCloudflareCookies(
-      readCookies: () async => {'cf_clearance': ' '},
+      uri: Uri.parse('https://missav.ai/'),
+      readCookies: () async => [Cookie('cf_clearance', '')],
       isVerifiedPage: () async => true,
     );
 
@@ -238,10 +462,11 @@ void main() {
   test('Cloudflare clearance is not accepted while challenge is still active',
       () async {
     final cookies = await verifiedCloudflareCookies(
-      readCookies: () async => {
-        'cf_clearance': 'fixture-clearance',
-        'session': 'fixture-session',
-      },
+      uri: Uri.parse('https://missav.ai/'),
+      readCookies: () async => [
+        Cookie('cf_clearance', 'fixture-clearance'),
+        Cookie('session', 'fixture-session'),
+      ],
       isVerifiedPage: () async => false,
     );
 
@@ -251,17 +476,86 @@ void main() {
   test('Cloudflare cookies are accepted only after challenge page exits',
       () async {
     final cookies = await verifiedCloudflareCookies(
-      readCookies: () async => {
-        'cf_clearance': 'fixture-clearance',
-        'session': 'fixture-session',
-      },
+      uri: Uri.parse('https://missav.ai/'),
+      readCookies: () async => [
+        Cookie('cf_clearance', 'fixture-clearance'),
+        Cookie('session', 'fixture-session'),
+      ],
       isVerifiedPage: () async => true,
     );
 
-    expect(cookies, {
+    expect({
+      for (final cookie in cookies!) cookie.name: cookie.value
+    }, {
       'cf_clearance': 'fixture-clearance',
       'session': 'fixture-session',
     });
+  });
+
+  test('expired, foreign and path-mismatched clearance is not verified',
+      () async {
+    for (final clearance in [
+      Cookie('cf_clearance', 'expired')
+        ..expires = DateTime.now().subtract(const Duration(seconds: 1)),
+      Cookie('cf_clearance', 'foreign')..domain = '.other.test',
+      Cookie('cf_clearance', 'wrong-path')..path = '/account',
+    ]) {
+      final cookies = await verifiedCloudflareCookies(
+        uri: Uri.parse('https://missav.ai/ja/new-releases'),
+        readCookies: () async => [clearance],
+        isVerifiedPage: () async => fail('checked invalid clearance'),
+      );
+      expect(cookies, isNull);
+    }
+  });
+
+  test('verified cookie metadata and existing login survive jar reopen',
+      () async {
+    final root = await Directory.systemTemp.createTemp('cloudflare-cookies-');
+    addTearDown(() => root.delete(recursive: true));
+    final path = '${root.path}/cookies.db';
+    final uri = Uri.parse('https://missav.ai/ja/new-releases');
+    final clearance = Cookie('cf_clearance', 'fixture-clearance')
+      ..domain = '.missav.ai'
+      ..path = '/'
+      ..expires = DateTime.now().add(const Duration(hours: 2))
+      ..secure = true
+      ..httpOnly = true;
+    final verified = await verifiedCloudflareCookies(
+      uri: uri,
+      readCookies: () async => [clearance],
+      isVerifiedPage: () async => true,
+    );
+    final jar = CookieJarSql(path);
+    try {
+      jar.saveCookies([Cookie('login', 'kept')], defaultDomain: uri.host);
+      jar.saveCookies([Cookie('cf_clearance', 'stale')],
+          defaultDomain: uri.host);
+      final oldResponseGuard = jar.responseCookieGuard(uri);
+      jar.saveVerifiedCookies(uri, verified!,
+          replaceNames: const {'cf_clearance'});
+      expect(oldResponseGuard(), isFalse);
+    } finally {
+      jar.dispose();
+    }
+    final reopened = CookieJarSql(path);
+    addTearDown(reopened.dispose);
+    expect(reopened.containsCookie(clearance), isTrue);
+    expect(reopened.loadForRequestCookieHeader(uri), contains('login=kept'));
+    expect(reopened.loadForRequestCookieHeader(uri),
+        contains('cf_clearance=fixture-clearance'));
+    expect(
+        reopened
+            .loadForRequest(uri)
+            .where((cookie) => cookie.name == 'cf_clearance'),
+        hasLength(1));
+    expect(
+        reopened
+            .loadForRequest(Uri.parse('http://missav.ai/'))
+            .where((cookie) => cookie.name == 'cf_clearance'),
+        isEmpty);
+    expect(reopened.loadForRequest(Uri.parse('https://missav.ai.other.test/')),
+        isEmpty);
   });
 
   test('ordinary 403 responses remain Dio errors', () async {

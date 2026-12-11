@@ -50,6 +50,21 @@ extension WebviewExtension on InAppWebViewController {
     return res;
   }
 
+  Future<List<io.Cookie>> getHttpCookies(String url) async {
+    final uri = Uri.parse(_normalizeCookieUrl(url));
+    return [
+      for (final cookie in await getCookieList(url))
+        io.Cookie(cookie.name, cookie.value.toString())
+          ..domain = cookie.domain
+          ..path = cookie.path ?? '/'
+          ..expires = cookie.isSessionOnly == true || cookie.expiresDate == null
+              ? null
+              : DateTime.fromMillisecondsSinceEpoch(cookie.expiresDate!)
+          ..secure = cookie.isSecure ?? uri.scheme == 'https'
+          ..httpOnly = cookie.isHttpOnly ?? false,
+    ];
+  }
+
   Future<String?> getUA() async {
     var res = await evaluateJavascript(source: "navigator.userAgent");
     if (res is String) {

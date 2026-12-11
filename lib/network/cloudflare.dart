@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:io' as io;
 
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart'
+    show InAppWebViewController;
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
@@ -11,8 +12,12 @@ import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../components/components.dart';
+import 'cloudflare_session.dart';
+
+export 'cloudflare_session.dart';
 
 class CloudflareException implements DioException {
   final String url;
@@ -60,41 +65,49 @@ class CloudflareException implements DioException {
   DioExceptionType get type => DioExceptionType.badResponse;
 }
 
-@visibleForTesting
-class CloudflareCompletionGate {
-  bool _completed = false;
+final _cloudflareVerificationCoordinator = CloudflareVerificationCoordinator();
 
-  bool tryComplete() {
-    if (_completed) return false;
-    _completed = true;
-    return true;
-  }
-}
-
-@visibleForTesting
-Future<Map<String, String>?> verifiedCloudflareCookies({
-  required Future<Map<String, String>> Function() readCookies,
-  required Future<bool> Function() isVerifiedPage,
-}) async {
-  final cookies = await readCookies();
-  if (cookies['cf_clearance']?.trim().isNotEmpty != true) return null;
-  if (!await isVerifiedPage()) return null;
-  return cookies;
-}
+String _userAgentKey(Uri uri) => 'cloudflare.userAgent.${uri.origin}';
 
 class CloudflareInterceptor extends Interceptor {
+  CloudflareInterceptor({this.challengeHosts = const {}, this.userAgent});
+
+  final Set<String> challengeHosts;
+  final String? userAgent;
+
   @override
-  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    if (options.headers['cookie'].toString().contains('cf_clearance')) {
-      options.headers['user-agent'] = appdata.implicitData[3];
+  void onRequest(
+      RequestOptions options, RequestInterceptorHandler handler) async {
+    final cookie = options.headers.entries
+        .where((entry) => entry.key.toLowerCase() == 'cookie')
+        .map((entry) => entry.value.toString())
+        .join('; ');
+    if (RegExp(r'(?:^|;\s*)cf_clearance=[^;\s]+').hasMatch(cookie)) {
+      String? userAgent;
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        userAgent = preferences.getString(_userAgentKey(options.uri));
+      } catch (error) {
+        Log.warning('Cloudflare',
+            'Could not read saved browser UA: ${safeNetworkError(error)}');
+      }
+      userAgent ??= this.userAgent;
+      userAgent ??=
+          appdata.implicitData.length > 3 ? appdata.implicitData[3] : null;
+      if (userAgent?.trim().isNotEmpty == true) {
+        options.headers
+            .removeWhere((key, _) => key.toLowerCase() == 'user-agent');
+        options.headers['User-Agent'] = userAgent!.trim();
+      }
     }
     handler.next(options);
   }
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
-    if (err.response?.statusCode == 403) {
-      handler.next(_check(err.response!) ?? err);
+    final response = err.response;
+    if (response != null) {
+      handler.next(_check(response) ?? err);
     } else {
       handler.next(err);
     }
@@ -102,48 +115,69 @@ class CloudflareInterceptor extends Interceptor {
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
-    if (response.statusCode == 403) {
-      var err = _check(response);
-      if (err != null) {
-        handler.reject(err);
-        return;
-      }
+    final err = _check(response);
+    if (err != null) {
+      handler.reject(err);
+      return;
     }
     handler.next(response);
   }
 
   CloudflareException? _check(Response response) {
-    if (response.headers['cf-mitigated']?.firstOrNull == "challenge") {
-      return CloudflareException(response.requestOptions.uri.toString());
+    if (response.headers['cf-mitigated']?.firstOrNull?.toLowerCase() ==
+            'challenge' ||
+        (_isConfiguredHost(response.realUri.host) &&
+            isCloudflareChallengePage(response.data, response.statusCode))) {
+      return CloudflareException(response.realUri.toString());
     }
     return null;
   }
+
+  bool _isConfiguredHost(String host) => challengeHosts.any((candidate) {
+        final domain = candidate.toLowerCase();
+        final value = host.toLowerCase();
+        return value == domain || value.endsWith('.$domain');
+      });
 }
 
 Future<void> passCloudflare(
     CloudflareException e, void Function() onFinished) async {
-  final url = e.url;
-  final uri = Uri.parse(url);
+  final uri = Uri.parse(e.url);
+  try {
+    await _cloudflareVerificationCoordinator.run(
+      uri,
+      () => _passCloudflareOnce(uri),
+      onVerified: onFinished,
+    );
+  } catch (error) {
+    Log.warning(
+        'Cloudflare', 'Verification failed: ${safeNetworkError(error)}');
+  }
+}
+
+Future<bool> _passCloudflareOnce(Uri uri) async {
+  final url = uri.toString();
   final verifiedPageScript = 'location.origin === ${jsonEncode(uri.origin)} && '
-      "document.readyState !== 'loading' && typeof window._cf_chl_opt === 'undefined'";
+      "document.readyState === 'complete' && "
+      "typeof window._cf_chl_opt === 'undefined' && "
+      "!/^Just a moment/i.test(document.title) && "
+      "!document.querySelector('#challenge-form, #challenge-running, "
+      "#cf-browser-verification')";
   final completionGate = CloudflareCompletionGate();
   var sessionSyncInProgress = false;
+  var verified = false;
+  Timer? sessionPoll;
 
-  void saveCookies(Map<String, String> cookies) {
-    var domain = uri.host;
-    var splits = domain.split('.');
-    if (splits.length > 1) {
-      domain = ".${splits[splits.length - 2]}.${splits[splits.length - 1]}";
-    }
-    SingleInstanceCookieJar.instance!.saveFromResponse(
-      uri,
-      List<io.Cookie>.generate(cookies.length, (index) {
-        var cookie = io.Cookie(
-            cookies.keys.elementAt(index), cookies.values.elementAt(index));
-        cookie.domain = domain;
-        return cookie;
-      }),
-    );
+  void cancelSession() {
+    completionGate.tryComplete();
+    sessionPoll?.cancel();
+  }
+
+  bool saveCookies(List<io.Cookie> cookies) {
+    final jar = SingleInstanceCookieJar.instance;
+    if (jar == null) return false;
+    jar.saveVerifiedCookies(uri, cookies, replaceNames: const {'cf_clearance'});
+    return true;
   }
 
   void logSyncFailure(Object error) {
@@ -152,25 +186,39 @@ Future<void> passCloudflare(
   }
 
   Future<void> syncSession({
-    required Future<Map<String, String>> Function() readCookies,
+    required Future<List<io.Cookie>> Function() readCookies,
     required Future<bool> Function() isVerifiedPage,
     required Future<String?> Function() readUserAgent,
     required void Function() close,
   }) async {
-    if (completionGate._completed || sessionSyncInProgress) return;
+    if (completionGate.completed || sessionSyncInProgress) return;
     sessionSyncInProgress = true;
     try {
       final cookies = await verifiedCloudflareCookies(
+        uri: uri,
         readCookies: readCookies,
         isVerifiedPage: isVerifiedPage,
       );
-      if (cookies == null || completionGate._completed) return;
+      if (cookies == null || completionGate.completed) return;
       final ua = await readUserAgent();
-      if (ua == null || ua.isEmpty || completionGate._completed) return;
+      if (ua == null || ua.trim().isEmpty || completionGate.completed) return;
 
-      saveCookies(cookies);
-      appdata.implicitData[3] = ua;
-      unawaited(appdata.writeImplicitData().catchError(logSyncFailure));
+      final preferences = await SharedPreferences.getInstance();
+      if (completionGate.completed) return;
+
+      if (!saveCookies(cookies)) {
+        Log.warning(
+            'Cloudflare', 'Cookie jar is not ready; verification not saved');
+        return;
+      }
+      if (!await preferences.setString(_userAgentKey(uri), ua)) {
+        throw StateError('Could not persist browser UA');
+      }
+      if (completionGate.completed) return;
+      if (appdata.implicitData.length > 3) {
+        appdata.implicitData[3] = ua;
+        unawaited(appdata.writeImplicitData().catchError(logSyncFailure));
+      }
     } catch (error) {
       logSyncFailure(error);
       return;
@@ -178,41 +226,63 @@ Future<void> passCloudflare(
       sessionSyncInProgress = false;
     }
     if (completionGate.tryComplete()) {
+      verified = true;
+      sessionPoll?.cancel();
       close();
-      onFinished();
     }
   }
 
   if (App.isDesktop && (await DesktopWebview.isAvailable())) {
+    final closed = Completer<void>();
     var webview = DesktopWebview(
       initialUrl: url,
       onTitleChange: (_, controller) => unawaited(syncSession(
-        readCookies: () => controller.getCookies(url),
+        readCookies: () => controller.getCookieList(url),
         isVerifiedPage: () async =>
             await controller.evaluateJavascript(verifiedPageScript) == 'true',
         readUserAgent: () async => controller.userAgent,
         close: controller.close,
       )),
-      onClose: completionGate.tryComplete,
+      onClose: () {
+        cancelSession();
+        if (!closed.isCompleted) closed.complete();
+      },
     );
-    unawaited(webview.open());
+    unawaited(webview.open().catchError((Object error, StackTrace stack) {
+      logSyncFailure(error);
+      cancelSession();
+      if (!closed.isCompleted) closed.complete();
+    }));
+    await closed.future;
+    return verified;
   } else if (App.isMobile) {
-    await App.globalTo(
-      () => AppWebview(
-        initialUrl: url,
-        singlePage: true,
-        onLoadStop: (controller) => unawaited(syncSession(
-          readCookies: () async => await controller.getCookies(url) ?? {},
+    void probe(InAppWebViewController controller) => unawaited(syncSession(
+          readCookies: () => controller.getHttpCookies(url),
           isVerifiedPage: () async =>
               await controller.evaluateJavascript(source: verifiedPageScript) ==
               true,
           readUserAgent: controller.getUA,
           close: App.globalBack,
-        )),
-      ),
-    );
-    completionGate.tryComplete();
+        ));
+    try {
+      await App.globalTo(() => AppWebview(
+            initialUrl: url,
+            singlePage: true,
+            onStarted: (controller) {
+              sessionPoll?.cancel();
+              sessionPoll = Timer.periodic(
+                  const Duration(seconds: 2), (_) => probe(controller));
+            },
+            onTitleChange: (_, controller) => probe(controller),
+            onLoadStop: probe,
+            onClose: cancelSession,
+          ));
+    } finally {
+      cancelSession();
+    }
+    return verified;
   } else {
     showToast(message: "当前设备不支持".tl);
+    return false;
   }
 }

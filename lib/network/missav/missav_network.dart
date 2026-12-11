@@ -6,6 +6,7 @@ import 'package:html/parser.dart' as html;
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/network/app_dio.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/source_network_policy.dart';
@@ -16,10 +17,19 @@ import 'parser.dart';
 class MissAvNetwork {
   MissAvNetwork({ComicSource? source})
       : source = source ?? ComicSource.find(missavKey),
-        _epoch = (source ?? ComicSource.find(missavKey))?.requestEpoch.value;
+        _epoch = (source ?? ComicSource.find(missavKey))?.requestEpoch.value,
+        _createDio = logDio;
+
+  MissAvNetwork.forTesting(
+      {required ComicSource source,
+      required Dio Function(BaseOptions) dioFactory})
+      : source = source,
+        _epoch = source.requestEpoch.value,
+        _createDio = dioFactory;
 
   final ComicSource? source;
   final int? _epoch;
+  final Dio Function(BaseOptions) _createDio;
   static const baseUrl = MissAvParser.baseUrl;
   static const latestPath = '/ja/new-releases';
   static const popularPath = '/ja/most-popular';
@@ -50,9 +60,13 @@ class MissAvNetwork {
     if (!available) return const Res.error('漫画源已关闭或已变更');
     final url = path.startsWith('http') ? path : '$baseUrl$path';
     final options = _options(referer: '$baseUrl/')..headers.addAll(headers);
-    final dio = logDio(options);
+    final dio = _createDio(options);
     final jar = SingleInstanceCookieJar.instance;
     if (jar != null) dio.interceptors.add(CookieManagerSql(jar));
+    dio.interceptors.add(CloudflareInterceptor(
+      challengeHosts: const {'missav.ai'},
+      userAgent: options.headers['User-Agent'] as String?,
+    ));
     try {
       final response = await dio.request<T>(url,
           options: Options(
@@ -67,6 +81,9 @@ class MissAvNetwork {
       }
       if (status >= 400) return Res.error('HTTP $status');
       return Res(response);
+    } on CloudflareException catch (error) {
+      if (!available) return const Res.error('漫画源已关闭或已变更');
+      return Res.error(error.toString());
     } on DioException catch (error) {
       if (error.response?.statusCode == 401 ||
           error.response?.statusCode == 419) {
@@ -117,19 +134,21 @@ class MissAvNetwork {
   Future<Res<List<MissAvVideoBrief>>> getFavorites(int page) =>
       _list(favoritePath, page);
 
-  Future<String?> _csrf() async {
+  Future<Res<String?>> _csrf() async {
     final result = await _request<String>('GET', '/ja/login');
-    if (result.error) return null;
+    if (result.error) return Res.fromErrorRes(result);
     final body = result.data.data.toString();
     final document = html.parse(body);
-    return document
+    return Res(document
             .querySelector('meta[name="csrf-token"]')
             ?.attributes['content'] ??
-        document.querySelector('input[name="_token"]')?.attributes['value'];
+        document.querySelector('input[name="_token"]')?.attributes['value']);
   }
 
   Future<Res<bool>> mutateFavorite(String id, bool add) async {
-    final token = await _csrf();
+    final csrf = await _csrf();
+    if (csrf.error) return Res.fromErrorRes(csrf);
+    final token = csrf.dataOrNull;
     final payload = <String, dynamic>{
       'video_id': id,
       'id': id,
