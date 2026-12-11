@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io' as io;
 
 import 'package:dio/dio.dart';
@@ -7,6 +6,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart'
     show InAppWebViewController;
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/network_logging.dart';
@@ -157,12 +157,7 @@ Future<void> passCloudflare(
 
 Future<bool> _passCloudflareOnce(Uri uri) async {
   final url = uri.toString();
-  final verifiedPageScript = 'location.origin === ${jsonEncode(uri.origin)} && '
-      "document.readyState === 'complete' && "
-      "typeof window._cf_chl_opt === 'undefined' && "
-      "!/^Just a moment/i.test(document.title) && "
-      "!document.querySelector('#challenge-form, #challenge-running, "
-      "#cf-browser-verification')";
+  final verifiedPageScript = cloudflareVerificationScript(uri);
   final completionGate = CloudflareCompletionGate();
   var sessionSyncInProgress = false;
   var verified = false;
@@ -238,8 +233,8 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
       initialUrl: url,
       onTitleChange: (_, controller) => unawaited(syncSession(
         readCookies: () => controller.getCookieList(url),
-        isVerifiedPage: () async =>
-            await controller.evaluateJavascript(verifiedPageScript) == 'true',
+        isVerifiedPage: () async => isCloudflareVerificationResult(
+            await controller.evaluateJavascript(verifiedPageScript)),
         readUserAgent: () async => controller.userAgent,
         close: controller.close,
       )),
@@ -256,27 +251,35 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
     await closed.future;
     return verified;
   } else if (App.isMobile) {
+    final navigator = App.navigatorKey.currentState;
+    if (navigator == null) return false;
+    late final AppPageRoute<void> route;
     void probe(InAppWebViewController controller) => unawaited(syncSession(
           readCookies: () => controller.getHttpCookies(url),
           isVerifiedPage: () async =>
-              await controller.evaluateJavascript(source: verifiedPageScript) ==
-              true,
+              route.isActive &&
+              isCloudflareVerificationResult(await controller
+                  .evaluateJavascript(source: verifiedPageScript)),
           readUserAgent: controller.getUA,
-          close: App.globalBack,
+          close: () => App.closeRoute(route),
         ));
+    route = AppPageRoute<void>(
+        builder: (_) => AppWebview(
+              initialUrl: url,
+              singlePage: true,
+              pageTitle: "Cloudflare 验证".tl,
+              showBrowserActions: false,
+              onStarted: (controller) {
+                sessionPoll?.cancel();
+                sessionPoll = Timer.periodic(
+                    const Duration(seconds: 1), (_) => probe(controller));
+              },
+              onTitleChange: (_, controller) => probe(controller),
+              onLoadStop: probe,
+              onClose: cancelSession,
+            ));
     try {
-      await App.globalTo(() => AppWebview(
-            initialUrl: url,
-            singlePage: true,
-            onStarted: (controller) {
-              sessionPoll?.cancel();
-              sessionPoll = Timer.periodic(
-                  const Duration(seconds: 2), (_) => probe(controller));
-            },
-            onTitleChange: (_, controller) => probe(controller),
-            onLoadStop: probe,
-            onClose: cancelSession,
-          ));
+      await navigator.push(route);
     } finally {
       cancelSession();
     }

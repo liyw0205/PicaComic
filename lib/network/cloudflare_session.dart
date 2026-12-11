@@ -4,6 +4,18 @@ import 'dart:io';
 
 import 'package:html/parser.dart' as html;
 
+String cloudflareVerificationScript(Uri uri) =>
+    'location.origin === ${jsonEncode(uri.origin)} && '
+    // Ads can delay load completion; old challenge globals are not proof of an
+    // active challenge once the verified site's document is interactive.
+    "document.readyState !== 'loading' && !!document.body && "
+    "!/^Just a moment/i.test(document.title) && "
+    "!document.querySelector('#challenge-form, #challenge-running, "
+    "#cf-browser-verification, #challenge-stage')";
+
+bool isCloudflareVerificationResult(Object? result) =>
+    result == true || result == 'true';
+
 bool isCloudflareChallengePage(Object? data, int? statusCode) {
   final body = switch (data) {
     String value => value,

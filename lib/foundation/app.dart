@@ -74,6 +74,17 @@ class App {
     }
   }
 
+  /// Closes a specific temporary page, never a newer route above it.
+  static void closeRoute(Route<dynamic> route) {
+    final navigator = route.navigator;
+    if (navigator == null || !navigator.mounted || !route.isActive) return;
+    if (route.isCurrent) {
+      navigator.pop();
+    } else {
+      navigator.removeRoute(route);
+    }
+  }
+
   /// Handles user back input without closing a navigator's final route.
   static Future<bool> maybeBack() async {
     final rootNavigator = navigatorKey.currentState;

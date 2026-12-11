@@ -87,9 +87,15 @@ class AppWebview extends StatefulWidget {
       this.onCookieLogin,
       this.onExtractCookie,
       this.onClose,
+      this.pageTitle,
+      this.showBrowserActions = true,
       super.key});
 
   final String initialUrl;
+
+  final String? pageTitle;
+
+  final bool showBrowserActions;
 
   final void Function(String title, InAppWebViewController controller)?
       onTitleChange;
@@ -400,11 +406,11 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
         children: [
           Appbar(
             title: Text(
-              title,
+              widget.pageTitle ?? title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
-            actions: actions,
+            actions: widget.showBrowserActions ? actions : null,
           ),
           Expanded(child: body)
         ],
@@ -415,11 +421,11 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
         appBar: !useCustomAppBar
             ? AppBar(
                 title: Text(
-                  title,
+                  widget.pageTitle ?? title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                actions: actions,
+                actions: widget.showBrowserActions ? actions : null,
               )
             : null,
         body: body);
