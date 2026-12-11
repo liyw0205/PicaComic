@@ -71,6 +71,14 @@ Future<void> main() async {
     isVerifiedPage: () async => true,
   );
   check(cookies?.single == clearance, 'Verified cookie metadata was lost');
+  check(
+      await verifiedCloudflareCookies(
+            uri: uri,
+            readCookies: () async => [clearance],
+            isVerifiedPage: () async => false,
+          ) ==
+          null,
+      'A cookie alone completed an active or foreign challenge');
   for (final invalid in [
     Cookie('cf_clearance', 'expired')
       ..expires = DateTime.now().subtract(const Duration(seconds: 1)),
@@ -96,6 +104,18 @@ Future<void> main() async {
           ) ==
           null,
       'Active challenge was accepted');
+  final refreshedClearance = Cookie('cf_clearance', 'refreshed')
+    ..domain = '.missav.ai'
+    ..path = '/'
+    ..secure = true;
+  check(
+      await verifiedCloudflareCookies(
+            uri: uri,
+            readCookies: () async => [refreshedClearance],
+            isVerifiedPage: () async => false,
+          ) ==
+          null,
+      'Fresh clearance bypassed an active challenge');
 
   final root = await Directory.systemTemp.createTemp('cf-regression-');
   try {

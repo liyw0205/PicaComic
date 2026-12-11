@@ -55,6 +55,7 @@ class MainActivity: FlutterFragmentActivity() {
         updates.register(flutterEngine.dartExecutor.binaryMessenger)
         localDocuments.register(flutterEngine.dartExecutor.binaryMessenger)
         historyWidget.register(flutterEngine.dartExecutor.binaryMessenger)
+        WebViewCookieBridge.register(flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pica_comic/reader_status")
             .setMethodCallHandler { call, result ->
                 if (call.method == "battery") result.success(readerBatteryStatus())

@@ -78,11 +78,28 @@ String browserFixture(int index, String script) {
       readyState: ${jsonEncode(fixture.state)},
       title: ${jsonEncode(fixture.title)},
       body: {},
-      querySelector: () => (${fixture.challenge ? '{}' : 'null'})
+      querySelector: (selector) => selector === '#challenge-stage' ? null :
+        (${fixture.challenge ? '{}' : 'null'})
     };
     return ($script);
   })()''';
 }
+
+String stageFixture(String script,
+        {required bool visible, required String text}) =>
+    '''(() => {
+    const location = {origin: 'https://missav.ai'};
+    const window = {getComputedStyle: () => ({visibility: 'visible'})};
+    const stage = {
+      getClientRects: () => ${visible ? '[{}]' : '[]'},
+      textContent: ${jsonEncode(text)}
+    };
+    const document = {
+      readyState: 'interactive', title: 'MissAV', body: {},
+      querySelector: (selector) => selector === '#challenge-stage' ? stage : null
+    };
+    return ($script);
+  })()''';
 
 // Runs the production WebView predicate without Flutter's test engine.
 void main() {
@@ -90,6 +107,9 @@ void main() {
       Uri.parse('https://missav.ai/ja/new-releases?page=1'));
   final expressions = [
     for (var i = 0; i < browserCases.length; i++) browserFixture(i, script),
+    stageFixture(script, visible: false, text: 'Verifying'),
+    stageFixture(script, visible: true, text: ''),
+    stageFixture(script, visible: true, text: 'Verifying'),
   ];
   final result = Process.runSync('node', [
     '-e',
@@ -108,6 +128,10 @@ void main() {
   if (failures.isNotEmpty) {
     throw StateError('Verification did not return: ${failures.join(', ')}');
   }
+  if (values.skip(browserCases.length).join(',') != 'true,true,false') {
+    throw StateError(
+        'Hidden, empty or active challenge-stage was misclassified');
+  }
   stdout.writeln(
-      'Cloudflare browser verification: ${browserCases.length} cases passed.');
+      'Cloudflare browser verification: ${expressions.length} cases passed.');
 }

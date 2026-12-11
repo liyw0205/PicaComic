@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/network/missav/web_session.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/missav/video_page.dart';
 import 'package:pica_comic/pages/webview.dart';
@@ -88,35 +92,77 @@ Future<Res<bool>> _missavMutateFavorite(
 }
 
 Future<void> _missavWebLogin(BuildContext context) async {
-  var completed = false;
-  await App.globalTo(() => AppWebview(
-        singlePage: true,
-        initialUrl: '${MissAvNetwork.baseUrl}/ja/login',
-        onLoadStop: (controller) async {
-          if (completed) return;
-          final cookies =
-              await controller.getCookies(MissAvNetwork.baseUrl) ?? const {};
-          final authenticated = await controller.evaluateJavascript(
-              source:
-                  "document.querySelector('a[href*=\\\"logout\\\"], form[action*=\\\"logout\\\"]') !== null || /logout|log out|ログアウト|退出登录/i.test(document.body?.innerText || '')");
-          if ((authenticated != true && authenticated != 'true') ||
-              cookies.isEmpty) {
-            return;
-          }
-          completed = true;
-          MissAvNetwork.captureCookies(cookies);
-          final source = ComicSource.find(missavKey);
-          if (source != null) {
-            source.data['account'] = 'web';
-            final userAgent = await controller.getUA();
-            if (userAgent?.isNotEmpty == true) {
-              source.data['userAgent'] = userAgent;
-            }
-            await source.saveData();
-          }
-          if (context.mounted) Navigator.of(context).pop();
-        },
-      ));
+  final navigator = App.navigatorKey.currentState;
+  final source = ComicSource.find(missavKey);
+  if (navigator == null || source == null) return;
+  final epoch = source.requestEpoch.value;
+
+  const authenticatedScript = '''(() => {
+    if (location.origin !== 'https://missav.ai' ||
+        document.readyState === 'loading') return false;
+    return !!document.querySelector(
+      'a[href*="logout"], form[action*="logout"]');
+  })()''';
+  final flow = MissAvWebLoginFlow();
+  Timer? poll;
+  InAppWebViewController? activeController;
+  late final AppPageRoute<void> route;
+  bool isCurrent() =>
+      route.isActive &&
+      identical(ComicSource.find(missavKey), source) &&
+      source.requestEpoch.value == epoch;
+
+  Future<void> probe(InAppWebViewController controller) async {
+    bool current() => isCurrent() && identical(activeController, controller);
+    if (!current() || flow.completed) return;
+    try {
+      await flow.probe(
+        readAuthentication: () => controller
+            .evaluateJavascript(source: authenticatedScript)
+            .timeout(const Duration(seconds: 3)),
+        readCookies: () => controller.getHttpCookies(MissAvNetwork.baseUrl),
+        readUserAgent: () =>
+            controller.getUA().timeout(const Duration(seconds: 3)),
+        publish: (cookies, userAgent) => MissAvNetwork.publishWebSession(
+          source: source,
+          cookies: cookies,
+          userAgent: userAgent!,
+          isCurrent: current,
+        ),
+        close: () => App.closeRoute(route),
+        isCurrent: current,
+      );
+    } catch (error) {
+      Log.warning(
+          'MissAV', 'Login cookie capture failed: ${error.runtimeType}');
+    }
+  }
+
+  route = AppPageRoute<void>(
+      builder: (_) => AppWebview(
+            singlePage: true,
+            pageTitle: 'MissAV 登录',
+            initialUrl: '${MissAvNetwork.baseUrl}/ja/login',
+            onStarted: (controller) {
+              activeController = controller;
+              flow.invalidate();
+              poll?.cancel();
+              poll = Timer.periodic(const Duration(seconds: 1),
+                  (_) => unawaited(probe(controller)));
+            },
+            onTitleChange: (_, controller) => unawaited(probe(controller)),
+            onLoadStop: (controller) => unawaited(probe(controller)),
+            onClose: () {
+              flow.cancel();
+              poll?.cancel();
+            },
+          ));
+  try {
+    await navigator.push(route);
+  } finally {
+    flow.cancel();
+    poll?.cancel();
+  }
 }
 
 void _missavLogout() {

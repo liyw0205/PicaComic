@@ -11,10 +11,14 @@ String cloudflareVerificationScript(Uri uri) =>
     "document.readyState !== 'loading' && !!document.body && "
     "!/^Just a moment/i.test(document.title) && "
     "!document.querySelector('#challenge-form, #challenge-running, "
-    "#cf-browser-verification, #challenge-stage')";
+    "#cf-browser-verification') && !(() => { "
+    "const stage = document.querySelector('#challenge-stage'); "
+    "return stage && stage.getClientRects().length > 0 && "
+    "window.getComputedStyle(stage).visibility !== 'hidden' && "
+    "stage.textContent.trim().length > 0; })()";
 
 bool isCloudflareVerificationResult(Object? result) =>
-    result == true || result == 'true';
+    result == true || result == 'true' || result == '"true"';
 
 bool isCloudflareChallengePage(Object? data, int? statusCode) {
   final body = switch (data) {

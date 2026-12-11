@@ -11,6 +11,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/network_logging.dart';
+import 'package:pica_comic/network/webview_cookies.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -28,17 +29,19 @@ extension WebviewExtension on InAppWebViewController {
   }
 
   Future<List<Cookie>> getCookieList(String url) async {
-    CookieManager cookieManager = CookieManager.instance();
-    try {
-      await cookieManager.flush();
-    } catch (e) {
-      debugPrint(
-          "[AppWebview] CookieManager.flush failed: ${safeNetworkError(e)}");
-    }
-    return cookieManager.getCookies(
-      url: WebUri(_normalizeCookieUrl(url)),
-      webViewController: this,
-    );
+    return [
+      for (final cookie in await getHttpCookies(url))
+        Cookie(
+          name: cookie.name,
+          value: cookie.value,
+          domain: cookie.domain,
+          path: cookie.path,
+          expiresDate: cookie.expires?.millisecondsSinceEpoch,
+          isSessionOnly: cookie.expires == null,
+          isSecure: cookie.secure,
+          isHttpOnly: cookie.httpOnly,
+        ),
+    ];
   }
 
   Future<Map<String, String>?> getCookies(String url) async {
@@ -52,11 +55,49 @@ extension WebviewExtension on InAppWebViewController {
 
   Future<List<io.Cookie>> getHttpCookies(String url) async {
     final uri = Uri.parse(_normalizeCookieUrl(url));
+    Uri? currentUri;
+    try {
+      currentUri = Uri.tryParse(
+          (await getUrl().timeout(const Duration(seconds: 2)))?.toString() ??
+              '');
+    } catch (_) {
+      // The requested URL can still be read while navigation is in progress.
+    }
+    return collectWebviewCookies(
+      uri: uri,
+      currentUri: currentUri,
+      readCookies: _readHttpCookies,
+      onError: (error) => debugPrint(
+          '[AppWebview] Cookie read failed: ${safeNetworkError(error)}'),
+    );
+  }
+
+  Future<List<io.Cookie>> _readHttpCookies(Uri uri) async {
+    if (App.isAndroid) {
+      try {
+        final snapshot = await const MethodChannel('pica_comic/webview_cookies')
+            .invokeMapMethod<String, dynamic>('read', {'url': uri.toString()});
+        if (snapshot != null) {
+          return decodeAndroidWebviewCookies(
+            uri: uri,
+            header: snapshot['header'] as String? ?? '',
+            cookieInfo: (snapshot['cookieInfo'] as List?)?.cast<String>() ?? [],
+          );
+        }
+      } on MissingPluginException {
+        // Older hosts and tests can still use the plugin's native reader.
+      } on PlatformException catch (error) {
+        debugPrint('[AppWebview] Native cookie read failed: ${error.code}');
+      }
+    }
     return [
-      for (final cookie in await getCookieList(url))
+      for (final cookie in await CookieManager.instance().getCookies(
+        url: WebUri(uri.toString()),
+        webViewController: this,
+      ))
         io.Cookie(cookie.name, cookie.value.toString())
-          ..domain = cookie.domain
-          ..path = cookie.path ?? '/'
+          ..domain = cookie.domain ?? uri.host
+          ..path = cookie.path ?? (uri.path.isEmpty ? '/' : uri.path)
           ..expires = cookie.isSessionOnly == true || cookie.expiresDate == null
               ? null
               : DateTime.fromMillisecondsSinceEpoch(cookie.expiresDate!)
@@ -305,8 +346,13 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
       children: [
         Positioned.fill(child: body),
         if (_progress < 1.0)
-          const Positioned.fill(
-              child: Center(child: CircularProgressIndicator()))
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child:
+                IgnorePointer(child: LinearProgressIndicator(value: _progress)),
+          )
       ],
     );
   }

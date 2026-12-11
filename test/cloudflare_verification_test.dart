@@ -32,6 +32,27 @@ void main() {
         expect(isCloudflareVerificationResult(value), isFalse);
       }
     });
+    test('ignores stale stage but blocks a visible active challenge', () {
+      final engine = FlutterQjs();
+      try {
+        final script = cloudflareVerificationScript(uri);
+        expect(
+            engine.evaluate(browser.stageFixture(script,
+                visible: false, text: 'Verifying')),
+            isTrue);
+        expect(
+            engine.evaluate(
+                browser.stageFixture(script, visible: true, text: '')),
+            isTrue);
+        expect(
+            engine.evaluate(
+                browser.stageFixture(script, visible: true, text: 'Verifying')),
+            isFalse);
+      } finally {
+        engine.close();
+        engine.port.close();
+      }
+    });
   });
 
   group('Cloudflare route ownership', () {

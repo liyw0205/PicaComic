@@ -232,12 +232,6 @@ Future<void> htWebLogin(BuildContext context,
       timer = Timer.periodic(
           const Duration(seconds: 2), (_) => unawaited(run(false)));
     } else if (App.isMobile) {
-      if (App.isAndroid &&
-          !await mobile.WebViewFeature.isFeatureSupported(
-              mobile.WebViewFeature.GET_COOKIE_INFO)) {
-        if (context.mounted) showToast(message: '当前 WebView 不支持读取完整 Cookie'.tl);
-        return;
-      }
       if (!context.mounted || !flow.active) return;
       final navigator = Navigator.of(context, rootNavigator: true);
       mobile.InAppWebViewController? controller;

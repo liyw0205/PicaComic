@@ -31,6 +31,20 @@ class _Adapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+class _WebSessionSource extends ComicSource {
+  _WebSessionSource()
+      : super.named(name: 'MissAV', key: missavKey, filePath: 'built-in');
+
+  Future<void> Function()? onSave;
+  int saves = 0;
+
+  @override
+  Future<void> saveData() async {
+    saves++;
+    await onSave?.call();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late ComicSource source;
@@ -141,4 +155,98 @@ void main() {
     expect(result.error, isTrue);
     expect(requests, isEmpty);
   });
+
+  test('browser capture preserves host-only scope and unread existing cookies',
+      () async {
+    final uri = Uri.parse(MissAvNetwork.baseUrl);
+    jar.saveCookies([
+      Cookie('cf_clearance', 'kept')
+        ..domain = '.missav.ai'
+        ..path = '/',
+      Cookie('session', 'old')
+        ..domain = '.missav.ai'
+        ..path = '/',
+      Cookie('other', 'unrelated')
+        ..domain = '.other.test'
+        ..path = '/',
+    ]);
+    final cookie = Cookie('session', 'new')
+      ..domain = 'missav.ai'
+      ..path = '/'
+      ..secure = true
+      ..httpOnly = true;
+    expect(MissAvNetwork.captureCookieList([cookie]), isTrue);
+    expect(jar.containsCookie(cookie), isTrue);
+    expect(jar.loadForRequest(uri).where((cookie) => cookie.name == 'session'),
+        hasLength(1));
+    expect(jar.loadForRequestCookieHeader(uri), contains('cf_clearance=kept'));
+    expect(jar.loadForRequestCookieHeader(Uri.parse('https://other.test/')),
+        contains('other=unrelated'));
+    expect(
+        jar
+            .loadForRequest(Uri.parse('https://sub.missav.ai/'))
+            .where((cookie) => cookie.name == 'session'),
+        isEmpty);
+    expect(
+        MissAvNetwork.captureCookieList([
+          Cookie('session', 'foreign')..domain = '.sub.missav.ai',
+        ]),
+        isFalse);
+    expect(jar.loadForRequestCookieHeader(uri), contains('session=new'));
+  });
+
+  for (final outcome in [
+    'success',
+    'save failure',
+    'cancelled',
+    'invalid scope'
+  ]) {
+    test('browser account publication is atomic on $outcome', () async {
+      final webSource = _WebSessionSource();
+      source = webSource;
+      ComicSource.sources = [source];
+      source.data['account'] = 'previous';
+      source.data['userAgent'] = 'previous-agent';
+      final uri = Uri.parse(MissAvNetwork.baseUrl);
+      jar.saveCookies([
+        Cookie('session', 'old')
+          ..domain = 'missav.ai'
+          ..path = '/'
+      ]);
+      var current = true;
+      webSource.onSave = () async {
+        if (webSource.saves == 1) {
+          expect(jar.loadForRequestCookieHeader(uri), contains('session=old'));
+          if (outcome == 'save failure') {
+            throw const FileSystemException('fixture');
+          }
+          if (outcome == 'cancelled') current = false;
+        }
+      };
+      final pending = MissAvNetwork.publishWebSession(
+        source: source,
+        cookies: [
+          Cookie('session', 'new')
+            ..domain =
+                outcome == 'invalid scope' ? '.sub.missav.ai' : 'missav.ai'
+            ..path = '/'
+        ],
+        userAgent: 'browser-agent',
+        isCurrent: () => current,
+      );
+      if (outcome == 'save failure') {
+        await expectLater(pending, throwsA(isA<FileSystemException>()));
+      } else {
+        expect(await pending, outcome == 'success');
+      }
+      final successful = outcome == 'success';
+      expect(source.data['account'], successful ? 'web' : 'previous');
+      expect(source.data['userAgent'],
+          successful ? 'browser-agent' : 'previous-agent');
+      expect(webSource.saves, successful ? 1 : 2);
+      expect(jar.loadForRequestCookieHeader(uri),
+          contains(successful ? 'session=new' : 'session=old'));
+      expect(jar.responseCookieGuard(uri)(), isTrue);
+    });
+  }
 }

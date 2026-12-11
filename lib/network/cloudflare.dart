@@ -185,8 +185,11 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
     required Future<bool> Function() isVerifiedPage,
     required Future<String?> Function() readUserAgent,
     required void Function() close,
+    required bool Function() isCurrent,
   }) async {
-    if (completionGate.completed || sessionSyncInProgress) return;
+    if (completionGate.completed || sessionSyncInProgress || !isCurrent()) {
+      return;
+    }
     sessionSyncInProgress = true;
     try {
       final cookies = await verifiedCloudflareCookies(
@@ -194,22 +197,39 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
         readCookies: readCookies,
         isVerifiedPage: isVerifiedPage,
       );
-      if (cookies == null || completionGate.completed) return;
-      final ua = await readUserAgent();
-      if (ua == null || ua.trim().isEmpty || completionGate.completed) return;
-
-      final preferences = await SharedPreferences.getInstance();
-      if (completionGate.completed) return;
-
-      if (!saveCookies(cookies)) {
-        Log.warning(
-            'Cloudflare', 'Cookie jar is not ready; verification not saved');
+      if (cookies == null || completionGate.completed || !isCurrent()) return;
+      final ua = await readUserAgent().timeout(const Duration(seconds: 3));
+      if (ua == null ||
+          ua.trim().isEmpty ||
+          completionGate.completed ||
+          !isCurrent()) {
         return;
       }
-      if (!await preferences.setString(_userAgentKey(uri), ua)) {
-        throw StateError('Could not persist browser UA');
+
+      final preferences = await SharedPreferences.getInstance();
+      if (completionGate.completed || !isCurrent()) return;
+      final previousUA = preferences.getString(_userAgentKey(uri));
+      var published = false;
+      try {
+        if (!await preferences.setString(_userAgentKey(uri), ua)) {
+          throw StateError('Could not persist browser UA');
+        }
+        if (completionGate.completed || !isCurrent()) return;
+        published = saveCookies(cookies);
+        if (!published) {
+          Log.warning(
+              'Cloudflare', 'Cookie jar is not ready; verification not saved');
+          return;
+        }
+      } finally {
+        if (!published) {
+          if (previousUA == null) {
+            await preferences.remove(_userAgentKey(uri));
+          } else {
+            await preferences.setString(_userAgentKey(uri), previousUA);
+          }
+        }
       }
-      if (completionGate.completed) return;
       if (appdata.implicitData.length > 3) {
         appdata.implicitData[3] = ua;
         unawaited(appdata.writeImplicitData().catchError(logSyncFailure));
@@ -232,11 +252,15 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
     var webview = DesktopWebview(
       initialUrl: url,
       onTitleChange: (_, controller) => unawaited(syncSession(
-        readCookies: () => controller.getCookieList(url),
+        readCookies: () =>
+            controller.getCookieList(url).timeout(const Duration(seconds: 3)),
         isVerifiedPage: () async => isCloudflareVerificationResult(
-            await controller.evaluateJavascript(verifiedPageScript)),
+            await controller
+                .evaluateJavascript(verifiedPageScript)
+                .timeout(const Duration(seconds: 3))),
         readUserAgent: () async => controller.userAgent,
         close: controller.close,
+        isCurrent: () => !completionGate.completed,
       )),
       onClose: () {
         cancelSession();
@@ -254,14 +278,18 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
     final navigator = App.navigatorKey.currentState;
     if (navigator == null) return false;
     late final AppPageRoute<void> route;
+    InAppWebViewController? activeController;
     void probe(InAppWebViewController controller) => unawaited(syncSession(
           readCookies: () => controller.getHttpCookies(url),
           isVerifiedPage: () async =>
               route.isActive &&
               isCloudflareVerificationResult(await controller
-                  .evaluateJavascript(source: verifiedPageScript)),
+                  .evaluateJavascript(source: verifiedPageScript)
+                  .timeout(const Duration(seconds: 3))),
           readUserAgent: controller.getUA,
           close: () => App.closeRoute(route),
+          isCurrent: () =>
+              route.isActive && identical(activeController, controller),
         ));
     route = AppPageRoute<void>(
         builder: (_) => AppWebview(
@@ -270,6 +298,7 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
               pageTitle: "Cloudflare 验证".tl,
               showBrowserActions: false,
               onStarted: (controller) {
+                activeController = controller;
                 sessionPoll?.cancel();
                 sessionPoll = Timer.periodic(
                     const Duration(seconds: 1), (_) => probe(controller));

@@ -13,6 +13,7 @@ import 'package:pica_comic/network/source_network_policy.dart';
 
 import 'models.dart';
 import 'parser.dart';
+import 'web_session.dart';
 
 class MissAvNetwork {
   MissAvNetwork({ComicSource? source})
@@ -188,13 +189,77 @@ class MissAvNetwork {
     }
   }
 
-  static void captureCookies(Map<String, String> values) {
+  static bool captureCookieList(Iterable<Cookie> values) {
     final jar = SingleInstanceCookieJar.instance;
-    if (jar == null || values.isEmpty) return;
-    jar.replaceCookiesForDomains(['missav.ai'], values.entries.map((entry) {
-      return Cookie(entry.key, entry.value)
-        ..domain = '.missav.ai'
-        ..path = '/';
-    }));
+    if (jar == null) return false;
+    final now = DateTime.now();
+    final cookies = <Cookie>[];
+    for (final cookie in values) {
+      var domain = cookie.domain?.toLowerCase() ?? 'missav.ai';
+      if (domain.startsWith('.')) domain = domain.substring(1);
+      if (domain != 'missav.ai' ||
+          cookie.value.isEmpty ||
+          (cookie.expires != null && !cookie.expires!.isAfter(now))) {
+        continue;
+      }
+      cookies.add(Cookie(cookie.name, cookie.value)
+        ..domain = cookie.domain ?? 'missav.ai'
+        ..path = cookie.path?.isNotEmpty == true ? cookie.path! : '/'
+        ..expires = cookie.expires
+        ..secure = cookie.secure
+        ..httpOnly = cookie.httpOnly);
+    }
+    if (cookies.isEmpty) return false;
+    jar.saveVerifiedCookies(Uri.parse(baseUrl), cookies,
+        replaceNames: cookies.map((cookie) => cookie.name).toSet());
+    return true;
   }
+
+  static Future<bool> publishWebSession({
+    required ComicSource source,
+    required List<Cookie> cookies,
+    required String userAgent,
+    required bool Function() isCurrent,
+  }) async {
+    final jar = SingleInstanceCookieJar.instance;
+    if (jar == null || !isCurrent() || !hasMissAvSessionCookies(cookies)) {
+      return false;
+    }
+    final data = source.data;
+    final previous = {
+      for (final key in const ['account', 'userAgent'])
+        if (data.containsKey(key)) key: data[key],
+    };
+    final resume =
+        jar.pauseResponseCookiesForDomains(const ['missav.ai', '.missav.ai']);
+    var committed = false;
+    try {
+      data['account'] = 'web';
+      data['userAgent'] = userAgent.trim();
+      await source.saveData();
+      if (!isCurrent() || !identical(source.data, data)) return false;
+      committed = captureCookieList(cookies);
+      return committed;
+    } finally {
+      try {
+        if (!committed && identical(source.data, data)) {
+          for (final key in const ['account', 'userAgent']) {
+            if (previous.containsKey(key)) {
+              data[key] = previous[key];
+            } else {
+              data.remove(key);
+            }
+          }
+          await source.saveData();
+        }
+      } finally {
+        resume();
+      }
+    }
+  }
+
+  static bool captureCookies(Map<String, String> values) => captureCookieList(
+      values.entries.map((entry) => Cookie(entry.key, entry.value)
+        ..domain = '.missav.ai'
+        ..path = '/'));
 }
