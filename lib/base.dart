@@ -157,6 +157,7 @@ class Appdata {
     "", //102 界面字体文件 ID，仅引用本机已导入字体
     "1", //103 内置源显示顺序迁移版本
     "0", //104 Rule34Video 启用状态，默认关闭
+    "0", //105 MissAV 启用状态，默认关闭
   ];
 
   /// 隐式数据, 用于存储一些不需要用户设置的数据, 此数据通常为某些组件的状态, 此设置不应当被同步
@@ -639,6 +640,9 @@ class _Settings {
 
   /// build-in comic sources
   bool isComicSourceEnabled(String key) {
+    if (key == 'missav') {
+      return appdata.settings[missavEnabledSettingIndex] == '1';
+    }
     if (key == 'rule34video') {
       return appdata.settings[rule34videoEnabledSettingIndex] == '1';
     }
@@ -654,6 +658,10 @@ class _Settings {
     ComicSource.builtIn
         .firstWhere((source) => source.key == key)
         .invalidateRequests();
+    if (key == 'missav') {
+      appdata.settings[missavEnabledSettingIndex] = enabled ? '1' : '0';
+      return;
+    }
     if (key == 'rule34video') {
       appdata.settings[rule34videoEnabledSettingIndex] = enabled ? '1' : '0';
       return;

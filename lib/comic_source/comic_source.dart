@@ -24,6 +24,7 @@ import 'built_in/ehentai.dart';
 import 'built_in/hitomi.dart';
 import 'built_in/ht_manga.dart';
 import 'built_in/jm.dart';
+import 'built_in/missav.dart';
 import 'built_in/nhentai.dart';
 import 'built_in/picacg.dart';
 import 'built_in/rule34video.dart';
@@ -69,6 +70,7 @@ class ComicSource {
     hitomi,
     htManga,
     picacg,
+    missav,
     rule34video
   ];
 
