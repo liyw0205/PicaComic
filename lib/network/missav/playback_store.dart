@@ -25,11 +25,15 @@ class MissAvPlaybackPreferences {
   const MissAvPlaybackPreferences(
       {this.speed = 1,
       this.quality = 0,
-      this.fullscreenOrientation = 'landscape'});
+      this.fullscreenOrientation = 'landscape',
+      this.subtitleOffsetMs = 0,
+      this.subtitleFontSize = 24});
 
   final double speed;
   final int quality;
   final String fullscreenOrientation;
+  final int subtitleOffsetMs;
+  final int subtitleFontSize;
 }
 
 /// Local playback state is bounded and keyed by the stable MissAV slug.
@@ -81,12 +85,18 @@ class MissAvPlaybackStore {
     final rawSpeed = data['speed'];
     final speed = rawSpeed is num ? rawSpeed.toDouble() : 1.0;
     final quality = data['quality'] is int ? data['quality'] as int : 0;
+    final offset =
+        data['subtitleOffsetMs'] is int ? data['subtitleOffsetMs'] as int : 0;
+    final fontSize =
+        data['subtitleFontSize'] is int ? data['subtitleFontSize'] as int : 24;
     return MissAvPlaybackPreferences(
         speed: speeds.contains(speed) ? speed : 1,
         quality: quality >= 0 && quality <= 4320 ? quality : 0,
         fullscreenOrientation: orientations.contains(data['orientation'])
             ? data['orientation'] as String
-            : 'landscape');
+            : 'landscape',
+        subtitleOffsetMs: offset.clamp(-60000, 60000).toInt(),
+        subtitleFontSize: fontSize.clamp(12, 64).toInt());
   }
 
   Future<void> saveCheckpoint(String id, double position, double duration,
@@ -129,6 +139,10 @@ class MissAvPlaybackStore {
     if (!_current ||
         !speeds.contains(preferences.speed) ||
         !orientations.contains(preferences.fullscreenOrientation) ||
+        preferences.subtitleOffsetMs < -60000 ||
+        preferences.subtitleOffsetMs > 60000 ||
+        preferences.subtitleFontSize < 12 ||
+        preferences.subtitleFontSize > 64 ||
         preferences.quality < 0 ||
         preferences.quality > 4320) return;
     await _persist(preferencesKey, {
@@ -136,6 +150,8 @@ class MissAvPlaybackStore {
       'speed': preferences.speed,
       'quality': preferences.quality,
       'orientation': preferences.fullscreenOrientation,
+      'subtitleOffsetMs': preferences.subtitleOffsetMs,
+      'subtitleFontSize': preferences.subtitleFontSize,
     });
   }
 

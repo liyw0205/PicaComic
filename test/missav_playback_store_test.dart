@@ -28,7 +28,11 @@ void main() {
     final store = MissAvPlaybackStore(source);
     await store.saveCheckpoint('ssis-001', 123400, 900000);
     await store.savePreferences(const MissAvPlaybackPreferences(
-        speed: 1.5, quality: 720, fullscreenOrientation: 'portrait'));
+        speed: 1.5,
+        quality: 720,
+        fullscreenOrientation: 'portrait',
+        subtitleOffsetMs: -1500,
+        subtitleFontSize: 32));
     source.data = jsonDecode(jsonEncode(source.data));
 
     final restored = MissAvPlaybackStore(source);
@@ -36,6 +40,53 @@ void main() {
     expect(restored.readPreferences().speed, 1.5);
     expect(restored.readPreferences().quality, 720);
     expect(restored.readPreferences().fullscreenOrientation, 'portrait');
+    expect(restored.readPreferences().subtitleOffsetMs, -1500);
+    expect(restored.readPreferences().subtitleFontSize, 32);
+  });
+
+  test('legacy and malformed subtitle preferences use bounded defaults', () {
+    final store = MissAvPlaybackStore(source);
+    source.data[MissAvPlaybackStore.preferencesKey] = {'version': 1};
+    expect(store.readPreferences().subtitleOffsetMs, 0);
+    expect(store.readPreferences().subtitleFontSize, 24);
+    for (final values in [
+      [-90000, 1, -60000, 12],
+      [90000, 100, 60000, 64],
+      ['bad', null, 0, 24],
+    ]) {
+      source.data[MissAvPlaybackStore.preferencesKey] = {
+        'version': 1,
+        'subtitleOffsetMs': values[0],
+        'subtitleFontSize': values[1],
+      };
+      expect(store.readPreferences().subtitleOffsetMs, values[2]);
+      expect(store.readPreferences().subtitleFontSize, values[3]);
+    }
+  });
+
+  test('invalid subtitle settings cannot overwrite valid preferences',
+      () async {
+    final store = MissAvPlaybackStore(source);
+    await store.savePreferences(const MissAvPlaybackPreferences(
+        subtitleOffsetMs: 1500, subtitleFontSize: 32));
+    for (final invalid in const [
+      MissAvPlaybackPreferences(subtitleOffsetMs: -60001),
+      MissAvPlaybackPreferences(subtitleOffsetMs: 60001),
+      MissAvPlaybackPreferences(subtitleFontSize: 11),
+      MissAvPlaybackPreferences(subtitleFontSize: 65),
+    ]) {
+      await store.savePreferences(invalid);
+      expect(store.readPreferences().subtitleOffsetMs, 1500);
+      expect(store.readPreferences().subtitleFontSize, 32);
+    }
+    await store.savePreferences(const MissAvPlaybackPreferences(
+        subtitleOffsetMs: -60000, subtitleFontSize: 12));
+    expect(store.readPreferences().subtitleOffsetMs, -60000);
+    expect(store.readPreferences().subtitleFontSize, 12);
+    await store.savePreferences(const MissAvPlaybackPreferences(
+        subtitleOffsetMs: 60000, subtitleFontSize: 64));
+    expect(store.readPreferences().subtitleOffsetMs, 60000);
+    expect(store.readPreferences().subtitleFontSize, 64);
   });
 
   test('invalid orientation falls back and cannot overwrite preferences',

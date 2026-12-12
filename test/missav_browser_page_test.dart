@@ -1,4 +1,9 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
+// ignore: depend_on_referenced_packages
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -27,12 +32,32 @@ class _SessionSource extends ComicSource {
   Future<void> saveData() async {}
 }
 
+class _SubtitleSelector extends FileSelectorPlatform {
+  _SubtitleSelector(this.file, {this.pending});
+
+  final XFile? file;
+  final Future<XFile?>? pending;
+  int calls = 0;
+
+  @override
+  Future<XFile?> openFile({
+    List<XTypeGroup>? acceptedTypeGroups,
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async {
+    calls++;
+    if (pending != null) return await pending;
+    return file;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   AppTranslation.translations = const {};
   late Appdata previousData;
   late List<ComicSource> previousSources;
   late InAppWebViewPlatform? previousPlatform;
+  late FileSelectorPlatform previousSelector;
   late MissAvTestWebViewPlatform platform;
   late MissAvNetwork network;
 
@@ -40,6 +65,7 @@ void main() {
     previousData = appdata;
     previousSources = ComicSource.sources;
     previousPlatform = InAppWebViewPlatform.instance;
+    previousSelector = FileSelectorPlatform.instance;
     appdata = Appdata();
     appdata.appSettings.setComicSourceEnabled(missavKey, true);
     final source = _SessionSource();
@@ -56,6 +82,7 @@ void main() {
     ComicSource.sources = previousSources;
     if (previousPlatform != null)
       InAppWebViewPlatform.instance = previousPlatform;
+    FileSelectorPlatform.instance = previousSelector;
   });
 
   Future<void> open(WidgetTester tester) async {
@@ -211,6 +238,151 @@ void main() {
     debugDefaultTargetPlatformOverride = previousTarget;
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('local SRT subtitles follow playback time and adjustable offset',
+      (tester) async {
+    final selector = _SubtitleSelector(XFile.fromData(
+        utf8.encode('00:00:01,000 --> 00:00:02,000\nLocal subtitle\n\n'
+            '00:00:03,000 --> 00:00:03,500\nShort subtitle'),
+        path: '/tmp/captions.srt',
+        name: 'captions.srt'));
+    FileSelectorPlatform.instance = selector;
+    platform.controller.snapshot = {
+      'url': 'https://missav.ai/cn/ssis-001',
+      'initialized': true,
+      'ready': true,
+      'paused': false,
+      'currentTime': 1.5,
+      'duration': 100,
+      'qualities': [720],
+    };
+    const video = MissAvVideo(
+        brief: MissAvVideoBrief(id: 'ssis-001', title: 'Player', cover: ''),
+        url: 'https://missav.ai/cn/ssis-001');
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: MissAvPlayerPage(video: video, network: network)));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    await tester.tap(find.byTooltip('字幕设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('加载本地字幕'));
+    await tester.pumpAndSettle();
+
+    expect(selector.calls, 1);
+    expect(find.text('Local subtitle'), findsOneWidget);
+    await tester.tap(find.byTooltip('字幕设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('提前 0.5 秒 (-0.5 秒)'));
+    await tester.pump();
+    expect(find.byKey(const Key('missav-subtitle-overlay')), findsNothing);
+
+    await tester.tap(find.byTooltip('字幕设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('延后 0.5 秒 (+0.0 秒)'));
+    await tester.pump();
+    expect(find.text('Local subtitle'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('字幕设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('放大字幕 (24)'));
+    await tester.pump();
+    final overlay =
+        tester.widget<Text>(find.byKey(const Key('missav-subtitle-overlay')));
+    expect(overlay.style!.fontSize, 26);
+    await tester.tap(find.byTooltip('字幕设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('延后 0.5 秒 (+0.5 秒)'));
+    await tester.pumpAndSettle();
+    for (final option in ['1.50x', '720p', '竖屏']) {
+      await tester.tap(find.byTooltip('播放设置'));
+      await tester.pumpAndSettle();
+      final target = option == '竖屏'
+          ? find.widgetWithText(CheckedPopupMenuItem<String>, option)
+          : find.text(option);
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+      final saved = MissAvPlaybackStore(network.source!).readPreferences();
+      expect(saved.subtitleOffsetMs, 500, reason: option);
+      expect(saved.subtitleFontSize, 26, reason: option);
+      if (option == '竖屏') {
+        expect(saved.fullscreenOrientation, 'portrait');
+      }
+    }
+    platform.controller.snapshot['currentTime'] = 3;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.byKey(const Key('missav-subtitle-overlay')), findsNothing);
+    platform.controller.snapshot['currentTime'] = 3.75;
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump();
+    expect(find.text('Short subtitle'), findsOneWidget);
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全屏'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('字幕设置'), findsOneWidget);
+    await tester.tap(find.byTooltip('字幕设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('移除字幕'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('missav-subtitle-overlay')), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final leavePage in [false, true]) {
+    testWidgets(
+        'subtitle picker safely handles ${leavePage ? 'a late selection' : 'cancellation'}',
+        (tester) async {
+      final pending = Completer<XFile?>();
+      final selector = _SubtitleSelector(null, pending: pending.future);
+      FileSelectorPlatform.instance = selector;
+      platform.controller.snapshot = {
+        'url': 'https://missav.ai/cn/ssis-001',
+        'initialized': true,
+        'ready': true,
+        'paused': true,
+        'currentTime': 0,
+        'duration': 100,
+      };
+      const video = MissAvVideo(
+          brief: MissAvVideoBrief(id: 'ssis-001', title: 'Player', cover: ''),
+          url: 'https://missav.ai/cn/ssis-001');
+      await tester.pumpWidget(MaterialApp(
+          theme: ThemeData(splashFactory: NoSplash.splashFactory),
+          home: MissAvPlayerPage(video: video, network: network)));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump();
+      }
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      await tester.tap(find.byTooltip('字幕设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('加载本地字幕'));
+      await tester.pumpAndSettle();
+      expect(selector.calls, 1);
+      if (leavePage) await tester.pumpWidget(const SizedBox());
+      pending.complete(leavePage
+          ? XFile.fromData(
+              utf8.encode('00:00:00,000 --> 00:00:01,000\nLate subtitle'),
+              path: '/tmp/late.srt')
+          : null);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('missav-subtitle-overlay')), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
       'logout removes old browsers and rebuilds an anonymous favorites page',

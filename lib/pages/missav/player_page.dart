@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,8 +11,9 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
-import 'package:pica_comic/network/missav/playback_store.dart';
 import 'package:pica_comic/network/missav/parser.dart';
+import 'package:pica_comic/network/missav/playback_store.dart';
+import 'package:pica_comic/network/missav/subtitle.dart';
 import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/tools/keep_screen_on.dart';
 
@@ -30,7 +32,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   MissAvPlaybackStore? _playback;
   MissAvPlaybackPreferences _preferences = const MissAvPlaybackPreferences();
   InAppWebViewController? _controller;
-  Timer? _poll;
+  Timer? _poll, _subtitlePoll;
   DateTime _started = DateTime.now();
   bool _reading = false,
       _ready = false,
@@ -43,6 +45,9 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       _resumeResolved = false,
       _qualityApplied = false;
   List<int> _qualities = const [];
+  MissAvSubtitle? _subtitle;
+  bool _subtitleReading = false;
+  int _subtitleOffsetMs = 0, _subtitleFontSize = 24, _subtitleTimeMs = 0;
   DateTime _lastCheckpoint = DateTime.fromMillisecondsSinceEpoch(0);
   final Object _screenLease = Object();
   static Object? _screenLeaseOwner;
@@ -66,6 +71,8 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     if (source != null) {
       _playback = MissAvPlaybackStore(source);
       _preferences = _playback!.readPreferences();
+      _subtitleOffsetMs = _preferences.subtitleOffsetMs;
+      _subtitleFontSize = _preferences.subtitleFontSize;
     }
     if (!_network.available) _error = '漫画源已关闭或已变更';
     if (_network.available) unawaited(_prepareBrowser());
@@ -172,7 +179,9 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     final preferences = MissAvPlaybackPreferences(
         speed: speed,
         quality: _preferences.quality,
-        fullscreenOrientation: _preferences.fullscreenOrientation);
+        fullscreenOrientation: _preferences.fullscreenOrientation,
+        subtitleOffsetMs: _preferences.subtitleOffsetMs,
+        subtitleFontSize: _preferences.subtitleFontSize);
     setState(() => _preferences = preferences);
     unawaited(_playerCommand('speed', speed));
     unawaited(store.savePreferences(preferences).catchError((Object _) {}));
@@ -184,7 +193,9 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     final preferences = MissAvPlaybackPreferences(
         speed: _preferences.speed,
         quality: quality,
-        fullscreenOrientation: _preferences.fullscreenOrientation);
+        fullscreenOrientation: _preferences.fullscreenOrientation,
+        subtitleOffsetMs: _preferences.subtitleOffsetMs,
+        subtitleFontSize: _preferences.subtitleFontSize);
     setState(() => _preferences = preferences);
     _qualityApplied = false;
     if (_qualities.isNotEmpty) {
@@ -212,7 +223,9 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       final preferences = MissAvPlaybackPreferences(
           speed: _preferences.speed,
           quality: _preferences.quality,
-          fullscreenOrientation: orientation);
+          fullscreenOrientation: orientation,
+          subtitleOffsetMs: _preferences.subtitleOffsetMs,
+          subtitleFontSize: _preferences.subtitleFontSize);
       setState(() => _preferences = preferences);
       unawaited(
           _playback?.savePreferences(preferences).catchError((Object _) {}));
@@ -222,6 +235,213 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
 
   Future<void> _seek(double offset) async {
     await _playerCommand('seek', offset);
+  }
+
+  Future<void> _pickSubtitle() async {
+    final run = _generation;
+    try {
+      final file = await openFile(acceptedTypeGroups: const [
+        XTypeGroup(
+            label: 'SRT / WebVTT',
+            extensions: ['srt', 'vtt'],
+            uniformTypeIdentifiers: ['public.text'])
+      ]);
+      if (file == null ||
+          !mounted ||
+          run != _generation ||
+          !_network.available) {
+        return;
+      }
+      if (await file.length() > MissAvSubtitle.maxBytes) {
+        if (mounted) showToast(message: '字幕文件超过 2 MiB');
+        return;
+      }
+      final subtitle =
+          MissAvSubtitle.parse(await file.readAsBytes(), file.name);
+      if (!mounted || run != _generation || !_network.available) return;
+      setState(() {
+        _subtitle = subtitle;
+      });
+      _subtitlePoll?.cancel();
+      _subtitlePoll = Timer.periodic(const Duration(milliseconds: 250),
+          (_) => unawaited(_readSubtitleTime()));
+    } on FormatException catch (error) {
+      if (mounted) showToast(message: error.message);
+    } catch (_) {
+      if (mounted) showToast(message: '字幕读取失败');
+    }
+  }
+
+  void _selectSubtitleOption(String option) {
+    switch (option) {
+      case 'load':
+        unawaited(_pickSubtitle());
+        break;
+      case 'clear':
+        _subtitlePoll?.cancel();
+        setState(() => _subtitle = null);
+        break;
+      case 'offset_back':
+        _setSubtitlePreferences(
+            offset: (_subtitleOffsetMs - 500).clamp(-60000, 60000).toInt());
+        break;
+      case 'offset_forward':
+        _setSubtitlePreferences(
+            offset: (_subtitleOffsetMs + 500).clamp(-60000, 60000).toInt());
+        break;
+      case 'font_down':
+        _setSubtitlePreferences(
+            fontSize: (_subtitleFontSize - 2).clamp(12, 64).toInt());
+        break;
+      case 'font_up':
+        _setSubtitlePreferences(
+            fontSize: (_subtitleFontSize + 2).clamp(12, 64).toInt());
+        break;
+    }
+  }
+
+  void _setSubtitlePreferences({int? offset, int? fontSize}) {
+    final store = _playback;
+    if (store == null) return;
+    final preferences = MissAvPlaybackPreferences(
+        speed: _preferences.speed,
+        quality: _preferences.quality,
+        fullscreenOrientation: _preferences.fullscreenOrientation,
+        subtitleOffsetMs: offset ?? _subtitleOffsetMs,
+        subtitleFontSize: fontSize ?? _subtitleFontSize);
+    setState(() {
+      _preferences = preferences;
+      _subtitleOffsetMs = preferences.subtitleOffsetMs;
+      _subtitleFontSize = preferences.subtitleFontSize;
+    });
+    unawaited(store.savePreferences(preferences).catchError((Object _) {}));
+  }
+
+  String? get _activeSubtitleText {
+    final subtitle = _subtitle;
+    if (subtitle == null) return null;
+    final position = _subtitleTimeMs - _subtitleOffsetMs;
+    final active = subtitle.cues
+        .where((cue) => cue.startMs <= position && position < cue.endMs)
+        .toList();
+    if (active.isEmpty) return null;
+    return active
+        .skip(active.length > 3 ? active.length - 3 : 0)
+        .map((cue) => cue.text)
+        .join('\n');
+  }
+
+  Future<void> _readSubtitleTime() async {
+    if (_subtitleReading ||
+        _subtitle == null ||
+        !_ready ||
+        _verifying ||
+        _error != null ||
+        !_current(_generation)) return;
+    final controller = _controller;
+    if (controller == null) return;
+    final run = _generation;
+    _subtitleReading = true;
+    try {
+      // Read the local video clock, without bootstrapping or making requests.
+      final state = decodeMissAvSnapshot(await controller
+          .evaluateJavascript(source: missAvReadPlaybackState)
+          .timeout(const Duration(seconds: 1)));
+      if (_current(run)) _setSubtitleTime(state?['currentTime']);
+    } catch (_) {
+      // The normal player probe remains the fallback during navigation.
+    } finally {
+      if (run == _generation) _subtitleReading = false;
+    }
+  }
+
+  void _setSubtitleTime(Object? currentTime) {
+    if (currentTime is! num || !currentTime.isFinite) return;
+    final position = (currentTime.toDouble() * 1000)
+        .round()
+        .clamp(0, 7 * 24 * 60 * 60 * 1000)
+        .toInt();
+    if (position == _subtitleTimeMs) return;
+    final previous = _activeSubtitleText;
+    _subtitleTimeMs = position;
+    if (_activeSubtitleText != previous) setState(() {});
+  }
+
+  Widget _subtitleMenu() => PopupMenuButton<String>(
+      tooltip: '字幕设置',
+      onSelected: _selectSubtitleOption,
+      itemBuilder: (_) => [
+            PopupMenuItem(
+                value: 'load',
+                child: ListTile(
+                    leading: const Icon(Icons.folder_open),
+                    title: Text(_subtitle?.name ?? '加载本地字幕',
+                        maxLines: 2, overflow: TextOverflow.ellipsis))),
+            if (_subtitle != null) ...[
+              const PopupMenuItem(enabled: false, child: Text('字幕延迟')),
+              PopupMenuItem(
+                  value: 'offset_back',
+                  child: Text(
+                      '提前 0.5 秒 (${_formatOffset((_subtitleOffsetMs - 500).clamp(-60000, 60000).toInt())})')),
+              PopupMenuItem(
+                  value: 'offset_forward',
+                  child: Text(
+                      '延后 0.5 秒 (${_formatOffset((_subtitleOffsetMs + 500).clamp(-60000, 60000).toInt())})')),
+              const PopupMenuItem(enabled: false, child: Text('字号')),
+              PopupMenuItem(
+                  value: 'font_down', child: Text('缩小字幕 ($_subtitleFontSize)')),
+              PopupMenuItem(
+                  value: 'font_up', child: Text('放大字幕 ($_subtitleFontSize)')),
+              const PopupMenuDivider(),
+              const PopupMenuItem(
+                  value: 'clear',
+                  child: ListTile(
+                      leading: Icon(Icons.closed_caption_disabled),
+                      title: Text('移除字幕'))),
+            ],
+          ],
+      icon:
+          Icon(Icons.closed_caption, color: _fullscreen ? Colors.white : null));
+
+  String _formatOffset(int milliseconds) {
+    final sign = milliseconds < 0 ? '-' : '+';
+    return '$sign${(milliseconds.abs() / 1000).toStringAsFixed(1)} 秒';
+  }
+
+  Widget _buildSubtitleOverlay(String text) => Positioned(
+      left: 16,
+      right: 16,
+      top: 64,
+      bottom: _fullscreen ? 44 : 20,
+      child: IgnorePointer(
+          child: Align(
+              alignment: Alignment.bottomCenter,
+              child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 900),
+                  child: DecoratedBox(
+                      decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.68),
+                          borderRadius: BorderRadius.circular(4)),
+                      child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 6),
+                          child: Text(text,
+                              key: const Key('missav-subtitle-overlay'),
+                              textAlign: TextAlign.center,
+                              maxLines: 4,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: _subtitleFontSize.toDouble(),
+                                  height: 1.2,
+                                  shadows: const [
+                                    Shadow(color: Colors.black, blurRadius: 4)
+                                  ]))))))));
+
+  Widget? get _visibleSubtitleOverlay {
+    if (!_ready || !_hasMedia || _verifying || _error != null) return null;
+    final text = _activeSubtitleText;
+    return text == null ? null : _buildSubtitleOverlay(text);
   }
 
   Future<void> _offerResume(Map<String, dynamic> result, int run) async {
@@ -318,6 +538,8 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     _resumeResolved = false;
     _qualityApplied = false;
     _qualities = const [];
+    _subtitleTimeMs = 0;
+    _subtitleReading = false;
     Log.info('MissAV', 'Player attached: ${widget.video.brief.id}');
     _documentGate = MissAvDocumentGate();
     _poll?.cancel();
@@ -408,6 +630,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
               (result['duration'] as num?)?.toDouble() ?? 0);
         }
       }
+      _setSubtitleTime(result?['currentTime']);
       if (!_playingLogged &&
           result?['paused'] == false &&
           (result?['currentTime'] as num? ?? 0) > 0 &&
@@ -499,6 +722,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   void dispose() {
     ++_generation;
     _poll?.cancel();
+    _subtitlePoll?.cancel();
     unawaited(_saveAndPause());
     _releaseScreenLease();
     _network.source?.requestEpoch.removeListener(_sourceChanged);
@@ -582,6 +806,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
                                       child: Text(entry.value)),
                               ],
                           icon: const Icon(Icons.tune)),
+                      _subtitleMenu(),
                       PopupMenuButton<String>(
                           tooltip: '更多',
                           onSelected: (value) {
@@ -636,14 +861,18 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
                       child: ColoredBox(
                           color: Colors.black,
                           child: Center(child: CircularProgressIndicator()))),
+                if (_visibleSubtitleOverlay case final overlay?) overlay,
                 if (_fullscreen)
                   Positioned(
                       top: 8,
                       right: 8,
-                      child: IconButton.filledTonal(
-                          tooltip: '退出全屏',
-                          onPressed: _exitFullscreen,
-                          icon: const Icon(Icons.fullscreen_exit))),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        _subtitleMenu(),
+                        IconButton.filledTonal(
+                            tooltip: '退出全屏',
+                            onPressed: _exitFullscreen,
+                            icon: const Icon(Icons.fullscreen_exit))
+                      ])),
               ])),
         ),
       );
