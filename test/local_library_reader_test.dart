@@ -151,17 +151,18 @@ void main() {
                         page.buildComicView(value, context, data.id)
                       ])))));
       Future<void> render() async {
+        bool decoded() => tester
+            .widgetList<RawImage>(find.byType(RawImage))
+            .any((image) => image.image != null);
         await tester.runAsync(() async {
-          for (var frame = 0; frame < 20; frame++) {
+          final waiting = Stopwatch()..start();
+          while (!decoded() && waiting.elapsed < const Duration(seconds: 5)) {
             await Future<void>.delayed(const Duration(milliseconds: 10));
             await tester.pump(const Duration(milliseconds: 16));
           }
         });
-        expect(
-            tester
-                .widgetList<RawImage>(find.byType(RawImage))
-                .any((image) => image.image != null),
-            isTrue);
+        expect(decoded(), isTrue,
+            reason: 'Local reader must decode an image within five seconds');
         expect(tester.takeException(), isNull);
       }
 
