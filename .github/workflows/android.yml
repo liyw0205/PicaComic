@@ -10,6 +10,14 @@ on:
         description: '构建 release 安装包供验收，不创建 Release'
         type: boolean
         default: false
+      tests_only:
+        description: '只运行验证任务，不构建 APK 或创建 Release'
+        type: boolean
+        default: false
+      performance_tests:
+        description: '额外运行数据库性能基准，常规回归和 tag 发布默认关闭'
+        type: boolean
+        default: false
       rule34video_live:
         description: '显式运行 Rule34Video 真实站点、Range 和有界短下载验证'
         type: boolean
@@ -21,8 +29,55 @@ concurrency:
   # A moved v* tag supersedes an older build; never publish the stale run.
   cancel-in-progress: true
 jobs:
+  verify:
+    if: startsWith(github.ref, 'refs/tags/v') || !inputs.rule34video_live || inputs.release_preview || inputs.tests_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FLUTTER_TEST_CONCURRENCY: '4'
+      FLUTTER_TEST_PERFORMANCE: ${{ inputs.performance_tests && '1' || '0' }}
+      FLUTTER_TEST_REPORT: build/flutter-tests.jsonl
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-flutter
+      - run: flutter pub get --enforce-lockfile
+      - name: Analyze Dart sources
+        run: bash tool/check-analyzer-baseline.sh
+      - name: Check async and file I/O boundaries
+        run: bash tool/check-async-boundary.sh
+      - name: Check test runner and browser scripts
+        run: |
+          node --test test/tool/run_flutter_tests_test.mjs
+          node test/missav_browser_scripts_regression.mjs
+      - name: Build Linux QuickJS host for source fixtures
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgtk-3-dev libsecret-1-dev webkit2gtk-4.1 libcurl4-openssl-dev
+          flutter config --enable-linux-desktop
+          CXXFLAGS="${CXXFLAGS:-} -Wno-error=deprecated-literal-operator" \
+            flutter build linux --debug --no-pub
+          qjs_lib="$GITHUB_WORKSPACE/build/linux/x64/debug/bundle/lib/libflutter_qjs_plugin.so"
+          test -f "$qjs_lib"
+          echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/build/linux/x64/debug/bundle/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+      - name: Verify Linux ONNX Runtime packaging
+        run: sh test/linux_onnxruntime/run.sh build/linux/x64/debug/bundle
+      - name: Run Flutter regression tests
+        run: bash tool/run_flutter_tests.sh
+      - name: Verify local text removal on multilingual sample
+        run: dart tool/verify_page_inpaint.dart
+      - name: Run native curl regression tests
+        run: sh test/native_curl/run.sh
+      - name: Save test timing and failure report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Flutter-tests-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/flutter-tests.jsonl
+          if-no-files-found: warn
+          retention-days: 7
   build:
-    if: startsWith(github.ref, 'refs/tags/v') || !inputs.rule34video_live || inputs.release_preview
+    if: startsWith(github.ref, 'refs/tags/v') || ((!inputs.rule34video_live || inputs.release_preview) && !inputs.tests_only)
     runs-on: ubuntu-latest
     env:
       ANDROID_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
@@ -112,37 +167,6 @@ jobs:
           } > android/key.properties
       - uses: ./.github/actions/setup-flutter
       - run: flutter pub get --enforce-lockfile
-      - name: Analyze Dart sources
-        run: bash tool/check-analyzer-baseline.sh
-      - name: Check async and file I/O boundaries
-        run: bash tool/check-async-boundary.sh
-      - name: Build Linux QuickJS host for source fixtures
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ninja-build libgtk-3-dev libsecret-1-dev webkit2gtk-4.1
-          flutter config --enable-linux-desktop
-          CXXFLAGS="${CXXFLAGS:-} -Wno-error=deprecated-literal-operator" \
-            flutter build linux --debug --no-pub
-          qjs_lib="$GITHUB_WORKSPACE/build/linux/x64/debug/bundle/lib/libflutter_qjs_plugin.so"
-          test -f "$qjs_lib"
-          echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/build/linux/x64/debug/bundle/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-      - name: Verify Linux ONNX Runtime packaging
-        run: sh test/linux_onnxruntime/run.sh build/linux/x64/debug/bundle
-      - name: Run Flutter regression tests
-        env:
-          FLUTTER_TEST_PERFORMANCE: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
-        run: |
-          echo "FLUTTER_TEST_PERFORMANCE=$FLUTTER_TEST_PERFORMANCE"
-          bash tool/run_flutter_tests.sh
-      - name: Verify local text removal on multilingual sample
-        run: dart tool/verify_page_inpaint.dart
-      - name: Install native curl test dependency
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libcurl4-openssl-dev
-      - name: Run native curl regression tests
-        run: sh test/native_curl/run.sh
       - name: Build Android APKs
         shell: bash
         run: |
@@ -308,7 +332,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
   publish:
-    needs: build
+    needs: [verify, build]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

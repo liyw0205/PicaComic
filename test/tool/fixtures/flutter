@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\0' "$@" > "$PICA_TEST_ARGS"
+printf '%s' "${PICA_RUN_PERF_TESTS:-unset}" > "$PICA_TEST_PERFORMANCE"
+exit "${PICA_TEST_STATUS:-0}"
