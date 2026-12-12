@@ -10,12 +10,14 @@ class MissAvVideoBrief extends CustomComic {
     required String id,
     this.duration = '',
     this.info = '',
+    this.pageUrl,
   }) : super(title, '', cover, id, const [], info, missavKey);
 
   final String duration;
   final String info;
+  final String? pageUrl;
 
-  String get url => MissAvVideoUrl.urlFor(id);
+  String get url => pageUrl ?? MissAvVideoUrl.urlFor(id);
 }
 
 /// Keeps URL handling in one place. IDs are slugs rather than opaque URLs so
@@ -27,9 +29,55 @@ class MissAvVideoUrl {
 
   static String urlFor(String id) {
     final value = id.trim();
-    if (value.startsWith('http://') || value.startsWith('https://')) {
-      return value;
+    final uri = Uri.tryParse(value);
+    if (uri?.hasAuthority == true || value.startsWith('/')) {
+      final resolved = Uri.parse(baseUrl).resolve(value);
+      if (resolved.scheme != 'https' ||
+          resolved.host != 'missav.ai' ||
+          resolved.userInfo.isNotEmpty)
+        throw ArgumentError('Invalid MissAV URL');
+      return resolved.toString();
     }
-    return '$baseUrl/ja/${Uri.encodeComponent(value)}/';
+    if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$').hasMatch(value)) {
+      throw ArgumentError('Invalid MissAV ID');
+    }
+    return '$baseUrl/en/${Uri.encodeComponent(value)}';
   }
+}
+
+class MissAvLink {
+  const MissAvLink(this.name, this.url, {this.kind = ''});
+  final String name;
+  final String url;
+  final String kind;
+}
+
+class MissAvCatalog {
+  const MissAvCatalog(this.links, {this.nextUrl});
+  final List<MissAvLink> links;
+  final String? nextUrl;
+}
+
+class MissAvVideo {
+  const MissAvVideo(
+      {required this.brief,
+      required this.url,
+      this.itemId,
+      this.description = '',
+      this.releaseDate = '',
+      this.links = const [],
+      this.recommendations = const []});
+  final MissAvVideoBrief brief;
+  final String url;
+  final String? itemId;
+  final String description;
+  final String releaseDate;
+  final List<MissAvLink> links;
+  final List<MissAvVideoBrief> recommendations;
+}
+
+class MissAvFavoriteState {
+  const MissAvFavoriteState({required this.saved, required this.authenticated});
+  final bool saved;
+  final bool authenticated;
 }

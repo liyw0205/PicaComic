@@ -24,6 +24,20 @@ void main() {
         }
       });
     }
+    for (var i = 0; i < browser.documentCases.length; i++) {
+      final index = i;
+      test(browser.documentCases[index].name, () {
+        final engine = FlutterQjs();
+        try {
+          final result = engine.evaluate(browser.documentFixture(
+              index, cloudflareVerificationScript(uri)));
+          expect(result, browser.documentCases[index].expected);
+        } finally {
+          engine.close();
+          engine.port.close();
+        }
+      });
+    }
 
     test('normalizes mobile and desktop boolean results', () {
       expect(isCloudflareVerificationResult(true), isTrue);

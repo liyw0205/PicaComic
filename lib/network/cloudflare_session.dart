@@ -4,18 +4,31 @@ import 'dart:io';
 
 import 'package:html/parser.dart' as html;
 
+const _cloudflareChallengeTitlePattern =
+    r'^(?:Just a moment|\u8bf7\u7a0d\u5019|\u8bf7\u7a0d\u7b49|'
+    r'\u8acb\u7a0d\u5019|\u8acb\u7a0d\u7b49)';
+
 String cloudflareVerificationScript(Uri uri) =>
-    'location.origin === ${jsonEncode(uri.origin)} && '
-    // Ads can delay load completion; old challenge globals are not proof of an
-    // active challenge once the verified site's document is interactive.
-    "document.readyState !== 'loading' && !!document.body && "
-    "!/^Just a moment/i.test(document.title) && "
+    '(() => { if (location.origin !== ${jsonEncode(uri.origin)} || '
+    "document.readyState === 'loading' || !document.body || "
+    "!document.body.innerText.trim()) return false; "
+    // Require a received, interactive document, not an initial blank page. Do
+    // not wait for ads to finish, or mistake a localized 403 page for success.
+    "const navigation = performance.getEntriesByType('navigation')[0]; "
+    "const timing = navigation || performance.timing; "
+    "if (!timing || !timing.responseStart || !timing.domInteractive) "
+    "return false; "
+    "const status = navigation && navigation.responseStatus; "
+    "if (status && (status < 200 || status >= 400)) return false; "
+    'return !/$_cloudflareChallengeTitlePattern/i.test(document.title.trim()) && '
+    "!document.querySelector('script[src*=\"/cdn-cgi/challenge-platform/\"]"
+    "[src*=\"/orchestrate/chl_page/\"]') && "
     "!document.querySelector('#challenge-form, #challenge-running, "
     "#cf-browser-verification') && !(() => { "
     "const stage = document.querySelector('#challenge-stage'); "
     "return stage && stage.getClientRects().length > 0 && "
     "window.getComputedStyle(stage).visibility !== 'hidden' && "
-    "stage.textContent.trim().length > 0; })()";
+    "stage.textContent.trim().length > 0; })(); })()";
 
 bool isCloudflareVerificationResult(Object? result) =>
     result == true || result == 'true' || result == '"true"';
@@ -33,9 +46,10 @@ bool isCloudflareChallengePage(Object? data, int? statusCode) {
   if (!hasChallengeScript) return false;
   if (statusCode == 403 || statusCode == 503) return true;
   // Successful pages may include Cloudflare's background JS or Turnstile.
-  final title =
-      html.parse(body).querySelector('title')?.text.trim().toLowerCase();
-  return title?.startsWith('just a moment') == true;
+  final title = html.parse(body).querySelector('title')?.text.trim();
+  return title != null &&
+      RegExp(_cloudflareChallengeTitlePattern, caseSensitive: false)
+          .hasMatch(title);
 }
 
 class CloudflareCompletionGate {

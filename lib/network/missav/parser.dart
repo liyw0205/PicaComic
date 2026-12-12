@@ -7,10 +7,14 @@ class MissAvParser {
   MissAvParser._();
 
   static const baseUrl = MissAvVideoUrl.baseUrl;
-  static final _skipIds = <String>{
+  static const _reserved = {
     'search',
+    'legacy',
     'login',
     'register',
+    'saved',
+    'history',
+    'playlists',
     'favorites',
     'favorite',
     'account',
@@ -25,99 +29,258 @@ class MissAvParser {
     'directors',
     'series',
     'labels',
+    'new',
+    'release',
+    'today-hot',
+    'weekly-hot',
+    'monthly-hot',
+    'english-subtitle',
+    'uncensored-leak',
+    'api',
+    'random',
+    'logout',
+  };
+  static const relationKinds = {
+    'genres',
+    'actresses',
+    'makers',
+    'series',
+    'labels'
   };
 
-  static String _text(Element? element) =>
-      element?.text.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
+  static String text(Element? e) =>
+      e?.text.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
+
+  static String? siteUrl(String? raw, {String base = baseUrl}) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final uri = Uri.tryParse(base)?.resolve(raw.trim());
+    return uri?.scheme == 'https' &&
+            uri?.host == 'missav.ai' &&
+            uri?.userInfo.isEmpty == true &&
+            !uri!.hasFragment
+        ? uri.toString()
+        : null;
+  }
 
   static String? idOf(String? value) {
     if (value == null || value.trim().isEmpty) return null;
     final uri = Uri.tryParse(value.trim());
-    if (uri?.hasAuthority == true &&
-        uri!.host != 'missav.ai' &&
-        !uri.host.endsWith('.missav.ai')) {
+    if (uri == null || (uri.hasAuthority && siteUrl(value) == null))
       return null;
-    }
-    final path = uri?.path ?? value.trim().split(RegExp(r'[?#]')).first;
-    final parts = path.split('/').where((part) => part.isNotEmpty).toList();
-    if (parts.isEmpty) return null;
-    if (parts.any((part) => _skipIds.contains(part.toLowerCase()))) return null;
-    final candidate = parts.last.trim();
-    if (candidate.isEmpty ||
-        candidate.length < 3 ||
-        _skipIds.contains(candidate.toLowerCase())) {
+    final parts = uri.pathSegments.where((p) => p.isNotEmpty).toList();
+    if (parts.isNotEmpty && RegExp(r'^dm\d+$').hasMatch(parts.first))
+      parts.removeAt(0);
+    if (parts.isNotEmpty && RegExp(r'^[a-z]{2}$').hasMatch(parts.first))
+      parts.removeAt(0);
+    if (parts.length != 1 || _reserved.contains(parts.single.toLowerCase()))
       return null;
-    }
-    if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$').hasMatch(candidate)) {
-      return null;
-    }
-    return candidate;
+    return RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$').hasMatch(parts.single)
+        ? parts.single
+        : null;
   }
 
-  static String _absolute(String value) {
-    if (value.startsWith('//')) return 'https:$value';
-    if (value.startsWith('/')) return '$baseUrl$value';
-    return value;
-  }
-
-  static String _image(Element? image) {
-    final value = image?.attributes['data-src'] ??
-        image?.attributes['data-original'] ??
-        image?.attributes['data-lazy-src'] ??
-        image?.attributes['src'] ??
+  static String image(Element? e) {
+    final raw = e?.attributes['data-src'] ??
+        e?.attributes['data-original'] ??
+        e?.attributes['data-lazy-src'] ??
+        e?.attributes['src'] ??
         '';
-    return _absolute(value.trim());
+    final uri = Uri.tryParse(baseUrl)?.resolve(raw.trim());
+    return raw.isNotEmpty &&
+            uri?.scheme == 'https' &&
+            uri?.userInfo.isEmpty == true
+        ? uri.toString()
+        : '';
   }
 
-  static Element? _card(Element anchor) {
-    Element? current = anchor;
-    for (var i = 0; i < 5 && current != null; i++, current = current.parent) {
-      final classes = current.classes;
-      if (classes.any((c) => c.contains('video') || c == 'group')) {
-        return current;
-      }
-    }
-    return anchor.parent;
+  static String imageUrl(String raw, {String? pageUrl}) {
+    if (raw.trim().isEmpty) return '';
+    final uri = Uri.tryParse(pageUrl ?? baseUrl)?.resolve(raw.trim());
+    return uri?.scheme == 'https' && uri?.userInfo.isEmpty == true
+        ? uri.toString()
+        : '';
   }
 
-  static List<MissAvVideoBrief> videoList(String page) {
+  static List<MissAvVideoBrief> videoList(String page, {String? pageUrl}) {
     final document = html.parse(page);
     final videos = <MissAvVideoBrief>[];
     final seen = <String>{};
-    for (final anchor in document.querySelectorAll('a[href]')) {
-      final id = idOf(anchor.attributes['href']);
-      if (id == null || !seen.add(id)) continue;
-      final card = _card(anchor) ?? anchor;
-      final image = card.querySelector('img');
+    final thumbnails = document.querySelectorAll('.thumbnail.group');
+    final cards = thumbnails.isNotEmpty
+        ? thumbnails.map((e) => e.parent ?? e)
+        : document
+            .querySelectorAll('.video-card, article, a[href]')
+            .where((e) => e.querySelector('img') != null);
+    for (final card in cards) {
+      final anchors = [
+        if (card.localName == 'a') card,
+        ...card.querySelectorAll('a[href]')
+      ];
+      final videoAnchors =
+          anchors.where((a) => idOf(a.attributes['href']) != null).toList();
+      if (videoAnchors.isEmpty) continue;
+      final anchor = videoAnchors.first;
+      final id = idOf(anchor.attributes['href'])!;
+      if (seen.contains(id)) continue;
+      final named = videoAnchors.where((a) => text(a).isNotEmpty).toList();
+      final heading = text(card.querySelector('h2,h3,.title,.video-title'));
       final title = (anchor.attributes['title'] ??
               anchor.attributes['aria-label'] ??
-              _text(card.querySelector('h2, h3, .title, .video-title')))
+              (heading.isNotEmpty
+                  ? heading
+                  : named.isNotEmpty
+                      ? text(named.last)
+                      : ''))
           .trim();
-      final cover = _image(image);
-      if (title.isEmpty || cover.isEmpty) {
-        seen.remove(id);
-        continue;
-      }
-      final duration = _text(card.querySelector('time, .duration'));
-      final info = _text(card.querySelector('.metadata, .info, .text-gray'));
+      final cover = image(card.querySelector('img'));
+      if (title.isEmpty || cover.isEmpty) continue;
+      seen.add(id);
+      final durationText = text(card.querySelector('time,.duration'));
+      final duration = durationText.isNotEmpty
+          ? durationText
+          : RegExp(r'\b\d{1,2}:\d{2}(?::\d{2})?\b')
+                  .firstMatch(text(card.querySelector('.thumbnail')))
+                  ?.group(0) ??
+              '';
       videos.add(MissAvVideoBrief(
-          title: title, cover: cover, id: id, duration: duration, info: info));
+          title: title,
+          cover: cover,
+          id: id,
+          duration: duration,
+          info: text(card.querySelector('.metadata,.info')),
+          pageUrl:
+              siteUrl(anchor.attributes['href'], base: pageUrl ?? baseUrl)));
     }
     return videos;
   }
 
-  static int lastPage(String page) {
-    final document = html.parse(page);
+  static int lastPage(String page, {String? pageUrl}) {
     var result = 1;
-    for (final anchor in document.querySelectorAll('a[href]')) {
-      final text = _text(anchor);
-      final href = anchor.attributes['href'] ?? '';
-      final match =
-          RegExp(r'(?:page[=/]|/)(\d+)(?:/?$|[?#])', caseSensitive: false)
-              .firstMatch(href);
-      final value = int.tryParse(match?.group(1) ?? text);
-      if (value != null && value > result && value < 10000) result = value;
+    for (final a in html.parse(page).querySelectorAll('a[href]')) {
+      final url = siteUrl(a.attributes['href'], base: pageUrl ?? baseUrl);
+      if (url == null) continue;
+      final uri = Uri.parse(url);
+      if (pageUrl != null && uri.path != Uri.parse(pageUrl).path) continue;
+      final value = int.tryParse(uri.queryParameters['page'] ?? '');
+      if (value != null && value > result && value <= 10000) result = value;
     }
     return result;
+  }
+
+  static String? nextUrl(String page, String pageUrl) {
+    final current = Uri.parse(pageUrl);
+    final pageNumber = int.tryParse(current.queryParameters['page'] ?? '') ?? 1;
+    for (final a in html.parse(page).querySelectorAll('a[href]')) {
+      final url = siteUrl(a.attributes['href'], base: pageUrl);
+      if (url == null) continue;
+      final uri = Uri.parse(url);
+      if (uri.path == current.path &&
+          int.tryParse(uri.queryParameters['page'] ?? '') == pageNumber + 1)
+        return url;
+    }
+    return null;
+  }
+
+  static List<MissAvLink> navigation(String page, {String? pageUrl}) {
+    final result = <MissAvLink>[];
+    final seen = <String>{};
+    const sections = {
+      'new',
+      'release',
+      'today-hot',
+      'weekly-hot',
+      'monthly-hot',
+      'english-subtitle',
+      'uncensored-leak'
+    };
+    for (final a in html.parse(page).querySelectorAll('a[href]')) {
+      final url = siteUrl(a.attributes['href'], base: pageUrl ?? baseUrl);
+      if (url == null) continue;
+      final parts = Uri.parse(url).pathSegments;
+      if (parts.isNotEmpty &&
+          sections.contains(parts.last) &&
+          seen.add(parts.last)) {
+        result.add(MissAvLink(text(a), url, kind: parts.last));
+      }
+    }
+    return result;
+  }
+
+  static MissAvCatalog catalog(String page, String pageUrl, String kind) {
+    final document = html.parse(page);
+    final result = <MissAvLink>[];
+    final seen = <String>{};
+    for (final a in (document.querySelector('main') ?? document.body!)
+        .querySelectorAll('a[href]')) {
+      final url = siteUrl(a.attributes['href'], base: pageUrl);
+      if (url == null) continue;
+      final parts = Uri.parse(url).pathSegments;
+      final index = parts.indexOf(kind);
+      final name = text(a);
+      if (index < 0 ||
+          index != parts.length - 2 ||
+          name.isEmpty ||
+          {'ranking', 'news'}.contains(parts.last) ||
+          !seen.add(url)) continue;
+      result.add(MissAvLink(name, url, kind: kind));
+    }
+    return MissAvCatalog(result, nextUrl: nextUrl(page, pageUrl));
+  }
+
+  static String? csrf(String page) => html
+      .parse(page)
+      .querySelector('meta[name="csrf-token"]')
+      ?.attributes['content'];
+
+  static MissAvVideo detail(String page, String pageUrl) {
+    final id = idOf(pageUrl);
+    if (id == null) throw const FormatException('Invalid detail URL');
+    final document = html.parse(page);
+    String meta(String name) =>
+        document
+            .querySelector('meta[property="$name"],meta[name="$name"]')
+            ?.attributes['content']
+            ?.trim() ??
+        '';
+    final title = meta('og:title').isNotEmpty
+        ? meta('og:title')
+        : text(document.querySelector('h1'));
+    if (title.isEmpty) throw const FormatException('Missing detail title');
+    final source = document
+        .querySelectorAll('[x-data],[x-init],script:not([src])')
+        .map((e) => e.localName == 'script'
+            ? e.text
+            : '${e.attributes['x-data'] ?? ''}\n${e.attributes['x-init'] ?? ''}')
+        .join('\n');
+    final itemId = RegExp(r'/api/items/([A-Za-z0-9_-]{1,100})/(?:view|save)')
+        .firstMatch(source)
+        ?.group(1);
+    final links = <MissAvLink>[];
+    final seen = <String>{};
+    for (final a in document.querySelectorAll('a[href]')) {
+      final url = siteUrl(a.attributes['href'], base: pageUrl);
+      if (url == null) continue;
+      final parts = Uri.parse(url).pathSegments;
+      final kind = parts.where(relationKinds.contains).firstOrNull;
+      if (kind != null &&
+          parts.indexOf(kind) == parts.length - 2 &&
+          text(a).isNotEmpty &&
+          seen.add(url)) links.add(MissAvLink(text(a), url, kind: kind));
+    }
+    return MissAvVideo(
+        brief: MissAvVideoBrief(
+            title: title,
+            cover: imageUrl(meta('og:image'), pageUrl: pageUrl),
+            id: id,
+            pageUrl: pageUrl,
+            duration: meta('og:video:duration')),
+        url: pageUrl,
+        itemId: itemId,
+        description: meta('description'),
+        releaseDate: meta('og:video:release_date'),
+        links: links,
+        recommendations: videoList(page, pageUrl: pageUrl)
+            .where((v) => v.id != id)
+            .toList());
   }
 }

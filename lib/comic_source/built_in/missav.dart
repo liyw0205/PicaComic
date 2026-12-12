@@ -2,18 +2,17 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/base.dart';
-import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
-import 'package:pica_comic/foundation/image_loader/cached_image.dart';
-import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/network/missav/web_session.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/missav/video_page.dart';
+import 'package:pica_comic/pages/missav/browse_page.dart';
+import 'package:pica_comic/pages/missav/tile.dart';
 import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/tools/translations.dart';
 
@@ -47,21 +46,36 @@ final missav = ComicSource.named(
   explorePages: [
     ExplorePageData.named(
       title: 'MissAV',
-      type: ExplorePageType.multiPageComicList,
-      loadPage: (page) => MissAvNetwork().getLatest(page),
+      type: ExplorePageType.override,
+      overridePageBuilder: (_) => const MissAvBrowsePage(),
     ),
   ],
   searchPageData: SearchPageData.named(
     loadPage: (keyword, page, options) => MissAvNetwork().search(keyword, page),
+    createSession: (_) {
+      final network = MissAvNetwork();
+      return (keyword, page, options) => network.search(keyword, page);
+    },
+    customResultsBuilder: (keyword, options, header) => MissAvBrowseBody(
+        path: '/en/search/${Uri.encodeComponent(keyword.trim())}',
+        rendered: true,
+        header: header),
   ),
+  categoryData: CategoryData(
+      title: 'MissAV',
+      key: missavKey,
+      categories: const [],
+      enableRankingPage: false,
+      overridePageBuilder: (_) => const MissAvCategoryPage()),
   comicPageBuilder: (_, id, cover) => MissAvVideoPage(id: id, cover: cover),
-  comicTileBuilderOverride: (_, comic, options) => _MissAvTile(
-    comic: comic as MissAvVideoBrief,
+  comicTileBuilderOverride: (_, comic, options) => MissAvVideoTile(
+    video: comic as MissAvVideoBrief,
     addonMenuOptions: options,
   ),
   idMatcher: RegExp(
-      r'^https://(?:www\.)?missav\.ai/(?:[a-z]{2}/)?(?!(?:search|login|register|favorites|favorite|account|new-releases|most-popular)(?:/|$))[A-Za-z0-9][A-Za-z0-9_-]{2,80}/?$'),
-  matchBriefIdReg: r'missav\.ai/(?:[a-z]{2}/)?([A-Za-z0-9][A-Za-z0-9_-]{2,80})',
+      r'^https://missav\.ai/(?:dm[0-9]+/)?(?:[a-z]{2}/)?(?!(?:search|legacy|login|register|saved|favorites?|history|playlists|genres|actresses|makers|series|labels|directors|new|release|new-releases|most-popular|today-hot|weekly-hot|monthly-hot|english-subtitle|uncensored-leak|api|random|account|contact|privacy|terms|logout)(?:/|$))[A-Za-z0-9][A-Za-z0-9_-]{2,80}/?$'),
+  matchBriefIdReg:
+      r'^(?:https?://(?:www\.)?missav\.ai)?/?(?:dm[0-9]+/)?(?:[a-z]{2}/)?([A-Za-z0-9][A-Za-z0-9_-]{2,80})/?$',
   getThumbnailLoadingConfig: (_) => {
     'headers': {
       'User-Agent': ComicSource.find(missavKey)?.data['userAgent'] is String
@@ -142,7 +156,7 @@ Future<void> _missavWebLogin(BuildContext context) async {
       builder: (_) => AppWebview(
             singlePage: true,
             pageTitle: 'MissAV 登录',
-            initialUrl: '${MissAvNetwork.baseUrl}/ja/login',
+            initialUrl: '${MissAvNetwork.baseUrl}/en/login',
             onStarted: (controller) {
               activeController = controller;
               flow.invalidate();
@@ -169,56 +183,4 @@ void _missavLogout() {
   MissAvNetwork().logout();
   final source = ComicSource.find(missavKey);
   if (source != null) unawaited(source.saveData());
-}
-
-class _MissAvTile extends ComicTile {
-  const _MissAvTile({required this.comic, this.addonMenuOptions});
-
-  final MissAvVideoBrief comic;
-  @override
-  final List<ComicTileMenuOption>? addonMenuOptions;
-
-  @override
-  Widget get image => AnimatedImage(
-        image: CachedImageProvider(comic.cover, headers: const {
-          'User-Agent': webUA,
-          'Referer': '${MissAvNetwork.baseUrl}/',
-        }),
-        fit: BoxFit.cover,
-        height: double.infinity,
-        width: double.infinity,
-        filterQuality: FilterQuality.medium,
-      );
-
-  @override
-  String get title => comic.title;
-
-  @override
-  String get subTitle => comic.id;
-
-  @override
-  String get description => comic.info.isNotEmpty ? comic.info : comic.duration;
-
-  @override
-  String? get badge => comic.duration.isEmpty ? null : comic.duration;
-
-  @override
-  String get comicID => comic.id;
-
-  @override
-  FavoriteItem? get favoriteItem => FavoriteItem(
-        target: comic.id,
-        name: comic.title,
-        coverPath: comic.cover,
-        author: comic.subTitle,
-        type: FavoriteType(missavKey.hashCode),
-        tags: const [],
-      );
-
-  @override
-  void onTap_() {
-    App.mainNavigatorKey?.currentContext?.to(
-      () => MissAvVideoPage(id: comic.id, cover: comic.cover),
-    );
-  }
 }

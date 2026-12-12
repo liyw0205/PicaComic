@@ -130,6 +130,10 @@ class AppWebview extends StatefulWidget {
       this.onClose,
       this.pageTitle,
       this.showBrowserActions = true,
+      this.embedded = false,
+      this.enableMediaPlayback = false,
+      this.userAgent,
+      this.onFullscreenChanged,
       super.key});
 
   final String initialUrl;
@@ -137,6 +141,10 @@ class AppWebview extends StatefulWidget {
   final String? pageTitle;
 
   final bool showBrowserActions;
+  final bool embedded;
+  final bool enableMediaPlayback;
+  final String? userAgent;
+  final ValueChanged<bool>? onFullscreenChanged;
 
   final void Function(String title, InAppWebViewController controller)?
       onTitleChange;
@@ -294,6 +302,10 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
         useOnRenderProcessGone: true,
         sharedCookiesEnabled: true,
         thirdPartyCookiesEnabled: true,
+        userAgent: widget.userAgent,
+        mediaPlaybackRequiresUserGesture: !widget.enableMediaPlayback,
+        allowsInlineMediaPlayback: widget.enableMediaPlayback,
+        useShouldOverrideUrlLoading: widget.onNavigation != null,
       ),
       onTitleChanged: (c, t) {
         if (mounted) {
@@ -322,6 +334,8 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
       onLoadStop: (c, _) {
         if (mounted && controller == c) widget.onLoadStop?.call(c);
       },
+      onEnterFullscreen: (_) => widget.onFullscreenChanged?.call(true),
+      onExitFullscreen: (_) => widget.onFullscreenChanged?.call(false),
       onReceivedHttpAuthRequest: (c, challenge) async =>
           _handleHttpAuthRequest(challenge),
       onRenderProcessGone: (c, detail) {
@@ -446,6 +460,8 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
         return _buildWebviewBody();
       },
     );
+
+    if (widget.embedded) return body;
 
     if (useCustomAppBar) {
       body = Column(

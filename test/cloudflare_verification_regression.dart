@@ -69,20 +69,126 @@ const browserCases = [
   ),
 ];
 
-String browserFixture(int index, String script) {
+const documentCases = [
+  (
+    name: 'observed localized challenge without legacy DOM markers',
+    title: '\u8bf7\u7a0d\u5019\u2026',
+    text: 'Security verification',
+    status: 403,
+    navigated: true,
+    challengeScript: true,
+    expected: false
+  ),
+  (
+    name: 'localized challenge even with a successful status',
+    title: '\u8bf7\u7a0d\u5019\u2026',
+    text: 'Security verification',
+    status: 200,
+    navigated: true,
+    challengeScript: false,
+    expected: false
+  ),
+  (
+    name: 'challenge script with an unrecognized title',
+    title: 'Security check',
+    text: 'Security verification',
+    status: 200,
+    navigated: true,
+    challengeScript: true,
+    expected: false
+  ),
+  (
+    name: '403 with a normal-looking title',
+    title: 'MissAV',
+    text: 'Access denied',
+    status: 403,
+    navigated: true,
+    challengeScript: false,
+    expected: false
+  ),
+  (
+    name: '404 is not successful verification',
+    title: 'MissAV',
+    text: 'Not found',
+    status: 404,
+    navigated: true,
+    challengeScript: false,
+    expected: false
+  ),
+  (
+    name: 'initial blank document with an old clearance',
+    title: 'MissAV',
+    text: '',
+    status: 0,
+    navigated: false,
+    challengeScript: false,
+    expected: false
+  ),
+  (
+    name: 'received document is not yet interactive',
+    title: 'MissAV',
+    text: 'Video list',
+    status: 200,
+    navigated: false,
+    challengeScript: false,
+    expected: false
+  ),
+  (
+    name: 'blank successful document',
+    title: 'MissAV',
+    text: '  ',
+    status: 200,
+    navigated: true,
+    challengeScript: false,
+    expected: false
+  ),
+  (
+    name: 'browser without responseStatus still requires a loaded document',
+    title: 'MissAV',
+    text: 'Video list',
+    status: null,
+    navigated: true,
+    challengeScript: false,
+    expected: true
+  ),
+];
+
+String browserFixture(int index, String script,
+    {String? title,
+    String text = 'Video list',
+    int? status = 200,
+    bool navigated = true,
+    bool challengeScript = false}) {
   final fixture = browserCases[index];
   return '''(() => {
     const location = {origin: ${jsonEncode(fixture.origin)}};
     const window = ${fixture.staleOptions ? '{_cf_chl_opt: {}}' : '{}'};
+    const performance = {getEntriesByType: () => [{
+      responseStart: ${navigated ? 100 : 0},
+      domInteractive: ${navigated ? 200 : 0},
+      responseStatus: ${jsonEncode(status)}
+    }]};
     const document = {
       readyState: ${jsonEncode(fixture.state)},
-      title: ${jsonEncode(fixture.title)},
-      body: {},
+      title: ${jsonEncode(title ?? fixture.title)},
+      body: {innerText: ${jsonEncode(text)}},
       querySelector: (selector) => selector === '#challenge-stage' ? null :
+        selector.startsWith('script[') ?
+        (${challengeScript ? '{}' : 'null'}) :
         (${fixture.challenge ? '{}' : 'null'})
     };
     return ($script);
   })()''';
+}
+
+String documentFixture(int index, String script) {
+  final fixture = documentCases[index];
+  return browserFixture(2, script,
+      title: fixture.title,
+      text: fixture.text,
+      status: fixture.status,
+      navigated: fixture.navigated,
+      challengeScript: fixture.challengeScript);
 }
 
 String stageFixture(String script,
@@ -90,12 +196,15 @@ String stageFixture(String script,
     '''(() => {
     const location = {origin: 'https://missav.ai'};
     const window = {getComputedStyle: () => ({visibility: 'visible'})};
+    const performance = {getEntriesByType: () => [{
+      responseStart: 100, domInteractive: 200, responseStatus: 200
+    }]};
     const stage = {
       getClientRects: () => ${visible ? '[{}]' : '[]'},
       textContent: ${jsonEncode(text)}
     };
     const document = {
-      readyState: 'interactive', title: 'MissAV', body: {},
+      readyState: 'interactive', title: 'MissAV', body: {innerText: 'Video list'},
       querySelector: (selector) => selector === '#challenge-stage' ? stage : null
     };
     return ($script);
@@ -107,6 +216,7 @@ void main() {
       Uri.parse('https://missav.ai/ja/new-releases?page=1'));
   final expressions = [
     for (var i = 0; i < browserCases.length; i++) browserFixture(i, script),
+    for (var i = 0; i < documentCases.length; i++) documentFixture(i, script),
     stageFixture(script, visible: false, text: 'Verifying'),
     stageFixture(script, visible: true, text: ''),
     stageFixture(script, visible: true, text: 'Verifying'),
@@ -124,11 +234,15 @@ void main() {
   final failures = [
     for (var i = 0; i < browserCases.length; i++)
       if (values[i] != browserCases[i].expected) browserCases[i].name,
+    for (var i = 0; i < documentCases.length; i++)
+      if (values[browserCases.length + i] != documentCases[i].expected)
+        documentCases[i].name,
   ];
   if (failures.isNotEmpty) {
     throw StateError('Verification did not return: ${failures.join(', ')}');
   }
-  if (values.skip(browserCases.length).join(',') != 'true,true,false') {
+  if (values.skip(browserCases.length + documentCases.length).join(',') !=
+      'true,true,false') {
     throw StateError(
         'Hidden, empty or active challenge-stage was misclassified');
   }

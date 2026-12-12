@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
-import 'package:html/parser.dart' as html;
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/network/app_dio.dart';
@@ -32,9 +31,25 @@ class MissAvNetwork {
   final int? _epoch;
   final Dio Function(BaseOptions) _createDio;
   static const baseUrl = MissAvParser.baseUrl;
-  static const latestPath = '/ja/new-releases';
-  static const popularPath = '/ja/most-popular';
-  static const favoritePath = '/ja/favorites';
+  static const homePath = '/en';
+  static const favoritePath = '/en/saved';
+  static const sortOptions = {
+    'released_at': '发行日期',
+    'published_at': '更新日期',
+    'saved': '收藏数',
+    'today_views': '今日观看',
+    'weekly_views': '本周观看',
+    'monthly_views': '本月观看',
+    'views': '总观看',
+  };
+  static const filterOptions = {
+    'individual': '单人',
+    'multiple': '多人',
+    'english-subtitle': '英文字幕',
+  };
+  List<MissAvLink>? _navigation;
+  final _csrfTokens = <String, String>{};
+  static Future<void> _favoriteWrites = Future<void>.value();
 
   bool get available =>
       source != null &&
@@ -44,6 +59,8 @@ class MissAvNetwork {
 
   BaseOptions _options({String? referer}) => BaseOptions(
         responseType: ResponseType.plain,
+        connectTimeout: const Duration(seconds: 20),
+        receiveTimeout: const Duration(seconds: 20),
         extra: {'sourceKey': missavKey},
         headers: {
           'User-Agent': source?.data['userAgent'] is String
@@ -57,11 +74,19 @@ class MissAvNetwork {
   Future<Res<Response<T>>> _request<T>(String method, String path,
       {Object? data,
       bool form = false,
-      Map<String, String> headers = const {}}) async {
+      Map<String, String> headers = const {},
+      CancelToken? cancelToken}) async {
     if (!available) return const Res.error('漫画源已关闭或已变更');
-    final url = path.startsWith('http') ? path : '$baseUrl$path';
+    final url = MissAvParser.siteUrl(path);
+    if (url == null) return const Res.error('Invalid MissAV URL');
     final options = _options(referer: '$baseUrl/')..headers.addAll(headers);
     final dio = _createDio(options);
+    final cancellation = cancelToken ?? CancelToken();
+    void invalidate() {
+      if (!available) cancellation.cancel('Source changed');
+    }
+
+    source?.requestEpoch.addListener(invalidate);
     final jar = SingleInstanceCookieJar.instance;
     if (jar != null) dio.interceptors.add(CookieManagerSql(jar));
     dio.interceptors.add(CloudflareInterceptor(
@@ -74,7 +99,8 @@ class MissAvNetwork {
             method: method,
             contentType: form ? Headers.formUrlEncodedContentType : null,
           ),
-          data: data);
+          data: data,
+          cancelToken: cancellation);
       if (!available) return const Res.error('漫画源已关闭或已变更');
       final status = response.statusCode ?? 0;
       if (status == 401 || status == 419) {
@@ -86,9 +112,13 @@ class MissAvNetwork {
       if (!available) return const Res.error('漫画源已关闭或已变更');
       return Res.error(error.toString());
     } on DioException catch (error) {
+      if (!available) return const Res.error('漫画源已关闭或已变更');
       if (error.response?.statusCode == 401 ||
           error.response?.statusCode == 419) {
         return const Res.error('Login expired');
+      }
+      if (error.response?.statusCode != null) {
+        return Res.error('HTTP ${error.response!.statusCode}');
       }
       return Res(null,
           errorMessage: 'Network request failed',
@@ -96,92 +126,187 @@ class MissAvNetwork {
     } catch (error) {
       return Res.error(error.runtimeType.toString());
     } finally {
+      source?.requestEpoch.removeListener(invalidate);
       dio.close(force: true);
     }
   }
 
-  Future<Res<List<MissAvVideoBrief>>> _list(String path, int page,
-      {Map<String, String> query = const {}}) async {
+  Future<Res<Response<String>>> getDocument(String path,
+          {CancelToken? cancelToken}) =>
+      _request<String>('GET', path, cancelToken: cancelToken);
+
+  Future<Res<List<MissAvVideoBrief>>> getList(String path, int page,
+      {Map<String, String> query = const {}, CancelToken? cancelToken}) async {
     if (page < 1) return const Res.error('Invalid page');
-    final result = await _request<String>('GET',
-        '$path?${Uri(queryParameters: {...query, 'page': '$page'}).query}');
+    final url = MissAvParser.siteUrl(path);
+    if (url == null) return const Res.error('Invalid MissAV URL');
+    final uri = Uri.parse(url);
+    final result = await getDocument(
+        uri.replace(queryParameters: {
+          ...uri.queryParameters,
+          ...query,
+          'page': '$page',
+        }).toString(),
+        cancelToken: cancelToken);
     if (result.error) return Res.fromErrorRes(result, subData: result.subData);
-    if (path == favoritePath && result.data.realUri.path.endsWith('/login')) {
+    if (result.data.realUri.path.endsWith('/login')) {
       return const Res.error('Login expired');
     }
-    final body = result.data.data is String
-        ? result.data.data as String
-        : utf8.decode(result.data.data as List<int>, allowMalformed: true);
+    final body = result.data.data ?? '';
     try {
-      return Res(MissAvParser.videoList(body),
-          subData: MissAvParser.lastPage(body));
+      return Res(
+          MissAvParser.videoList(body, pageUrl: result.data.realUri.toString()),
+          subData: MissAvParser.lastPage(body,
+              pageUrl: result.data.realUri.toString()));
     } catch (error) {
       return Res.error('Failed to parse MissAV list: ${error.runtimeType}');
     }
   }
 
+  Future<Res<List<MissAvLink>>> getNavigation() async {
+    if (!available) return const Res.error('漫画源已关闭或已变更');
+    if (_navigation != null) return Res(_navigation!);
+    final result = await getDocument(homePath);
+    if (result.error) return Res.fromErrorRes(result);
+    _navigation = MissAvParser.navigation(result.data.data ?? '',
+        pageUrl: result.data.realUri.toString());
+    return Res(_navigation!);
+  }
+
+  Future<Res<List<MissAvVideoBrief>>> _section(String kind, int page) async {
+    final navigation = await getNavigation();
+    if (navigation.error) return Res.fromErrorRes(navigation);
+    final link = navigation.data.where((l) => l.kind == kind).firstOrNull;
+    if (link == null) return const Res.error('MissAV 分区入口未找到');
+    return getList(link.url, page);
+  }
+
   Future<Res<List<MissAvVideoBrief>>> getLatest(int page) =>
-      _list(latestPath, page);
+      _section('new', page);
 
   Future<Res<List<MissAvVideoBrief>>> getPopular(int page) =>
-      _list(popularPath, page);
+      _section('today-hot', page);
 
   Future<Res<List<MissAvVideoBrief>>> search(String keyword, int page) async {
     final value = keyword.trim();
     if (value.isEmpty) return const Res.error('Invalid search');
-    return _list('/ja/search', page, query: {'q': value});
+    // Aggregated search has no mounted browser. Use the verified HTML search;
+    // the dedicated results view uses the first-party SDK in its WebView.
+    return getList('/en/legacy', page, query: {'keyword': value});
   }
 
   Future<Res<List<MissAvVideoBrief>>> getFavorites(int page) =>
-      _list(favoritePath, page);
+      getList(favoritePath, page);
 
-  Future<Res<String?>> _csrf() async {
-    final result = await _request<String>('GET', '/ja/login');
+  Future<Res<MissAvCatalog>> getCatalog(String kind,
+      {String? url, CancelToken? cancelToken}) async {
+    if (!{'genres', 'makers', 'actresses'}.contains(kind))
+      return const Res.error('Invalid category');
+    final result =
+        await getDocument(url ?? '/en/$kind', cancelToken: cancelToken);
     if (result.error) return Res.fromErrorRes(result);
-    final body = result.data.data.toString();
-    final document = html.parse(body);
-    return Res(document
-            .querySelector('meta[name="csrf-token"]')
-            ?.attributes['content'] ??
-        document.querySelector('input[name="_token"]')?.attributes['value']);
+    return Res(MissAvParser.catalog(
+        result.data.data ?? '', result.data.realUri.toString(), kind));
   }
 
-  Future<Res<bool>> mutateFavorite(String id, bool add) async {
-    final csrf = await _csrf();
-    if (csrf.error) return Res.fromErrorRes(csrf);
-    final token = csrf.dataOrNull;
-    final payload = <String, dynamic>{
-      'video_id': id,
-      'id': id,
-      if (token != null) '_token': token,
-    };
-    final result = await _request<dynamic>('POST', '/ajax/favorite',
-        data: payload,
-        form: true,
+  Future<Res<MissAvVideo>> getDetail(String id,
+      {CancelToken? cancelToken}) async {
+    String url;
+    try {
+      url = MissAvVideoUrl.urlFor(id);
+    } on ArgumentError {
+      return const Res.error('Invalid MissAV ID');
+    }
+    final result = await getDocument(url, cancelToken: cancelToken);
+    if (result.error) return Res.fromErrorRes(result);
+    if (result.data.realUri.path.endsWith('/login')) {
+      return const Res.error('Login expired');
+    }
+    try {
+      final body = result.data.data ?? '';
+      final video = MissAvParser.detail(body, result.data.realUri.toString());
+      final token = MissAvParser.csrf(body);
+      if (video.itemId != null) {
+        _csrfTokens.remove(video.itemId);
+        if (_csrfTokens.length >= 32) _csrfTokens.clear();
+        if (token?.isNotEmpty == true) _csrfTokens[video.itemId!] = token!;
+      }
+      return Res(video);
+    } on FormatException {
+      return const Res.error('无法解析 MissAV 影片详情');
+    }
+  }
+
+  Future<Res<MissAvFavoriteState>> getFavoriteState(String itemId,
+      {CancelToken? cancelToken}) async {
+    if (!RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(itemId))
+      return const Res.error('Invalid item ID');
+    final result = await _request<String>('GET', '/api/items/$itemId/view',
+        headers: const {'Accept': 'application/json'},
+        cancelToken: cancelToken);
+    if (result.error) return Res.fromErrorRes(result);
+    try {
+      final body = jsonDecode(result.data.data ?? '');
+      if (body is! Map || body['saved'] is! bool)
+        return const Res.error('收藏状态响应无效');
+      return Res(MissAvFavoriteState(
+          saved: body['saved'] as bool, authenticated: body['user'] is Map));
+    } on FormatException {
+      return const Res.error('收藏状态响应无效');
+    }
+  }
+
+  Future<Res<bool>> mutateFavorite(String id, bool add) {
+    // Serialize writes across details and the shared favorites page.
+    final pending = _favoriteWrites.then((_) => _mutateFavorite(id, add));
+    _favoriteWrites =
+        pending.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return pending;
+  }
+
+  Future<Res<bool>> _mutateFavorite(String id, bool add) async {
+    final detail = await getDetail(id);
+    if (detail.error) return Res.fromErrorRes(detail);
+    final itemId = detail.data.itemId;
+    if (itemId == null) return const Res.error('影片收藏标识未找到');
+    final baseline = await getFavoriteState(itemId);
+    if (baseline.error) return Res.fromErrorRes(baseline);
+    if (!baseline.data.authenticated) return const Res.error('Login expired');
+    if (baseline.data.saved == add) return const Res(true);
+    final cookies =
+        SingleInstanceCookieJar.instance?.loadForRequest(Uri.parse(baseUrl));
+    final xsrf =
+        cookies?.where((c) => c.name == 'XSRF-TOKEN').firstOrNull?.value;
+    String? decoded;
+    try {
+      if (xsrf != null) decoded = Uri.decodeComponent(xsrf);
+    } on FormatException {
+      return const Res.error('登录凭据无效，请重新登录');
+    }
+    final result = await _request<String>(
+        add ? 'POST' : 'DELETE', '/api/items/$itemId/save',
         headers: {
+          'Accept': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
-          if (token != null) 'X-CSRF-TOKEN': token,
+          'Referer': detail.data.url,
+          if (decoded != null) 'X-XSRF-TOKEN': decoded,
+          if (_csrfTokens[itemId] != null) 'X-CSRF-TOKEN': _csrfTokens[itemId]!
         });
     if (result.error) return Res.fromErrorRes(result);
-    final status = result.data.statusCode ?? 0;
-    final body = result.data.data;
-    if (status >= 200 && status < 300 && body is String) {
-      try {
-        final decoded = jsonDecode(body);
-        if (decoded is Map &&
-            (decoded['success'] == true ||
-                decoded['status'] == 'success' ||
-                decoded['favorited'] == add)) {
-          return const Res(true);
-        }
-      } on FormatException {
-        // HTML responses are not proof that the favorite mutation succeeded.
-      }
+    if (result.data.statusCode != (add ? 201 : 204))
+      return const Res.error('收藏操作响应无效');
+    final verified = await getFavoriteState(itemId);
+    if (verified.error ||
+        !verified.data.authenticated ||
+        verified.data.saved != add) {
+      // Do not retry a potentially successful write when readback is unavailable.
+      return const Res.error('收藏操作已发送，状态核查失败，请刷新后重试');
     }
-    return Res.error('Favorite ${add ? 'failed' : 'remove failed'}');
+    return const Res(true);
   }
 
   void logout() {
+    _csrfTokens.clear();
     SingleInstanceCookieJar.instance?.deleteUri(Uri.parse(baseUrl));
     final current = source;
     if (current != null) {

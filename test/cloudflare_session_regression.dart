@@ -27,6 +27,10 @@ Future<void> main() async {
       '200 challenge was missed');
   check(!isCloudflareChallengePage('<title>MissAV</title>$challenge', 200),
       'Successful page was mistaken for a challenge');
+  check(
+      isCloudflareChallengePage(
+          '<title>\u8bf7\u7a0d\u5019\u2026</title>$challenge', 200),
+      'Localized challenge was missed');
   check(!isCloudflareChallengePage('<h1>Access denied</h1>', 403),
       'Ordinary 403 was mistaken for a challenge');
   final uri = Uri.parse('https://missav.ai/ja/new-releases');

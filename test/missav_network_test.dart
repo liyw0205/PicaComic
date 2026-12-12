@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -15,6 +16,12 @@ const _listFixture = '''
 <main><a href="/ja/ssis-001/">
 <img src="https://cdn.example/cover.jpg"><h2>Fixture</h2>
 </a></main>
+''';
+
+const _detailFixture = '''
+<meta property="og:title" content="Fixture title">
+<meta property="og:image" content="https://cdn.example/cover.jpg">
+<div x-data="{ url: '/api/items/item-123/view' }"></div>
 ''';
 
 class _Adapter implements HttpClientAdapter {
@@ -64,6 +71,7 @@ void main() {
     root = await Directory.systemTemp.createTemp('missav-network-');
     SingleInstanceCookieJar.instance = null;
     jar = SingleInstanceCookieJar('${root.path}/cookies.db');
+    SingleInstanceCookieJar.instance = jar;
     requests = [];
     SharedPreferences.setMockInitialValues({});
     addTearDown(() async {
@@ -91,9 +99,9 @@ void main() {
         ? ResponseBody.fromString(
             '<script>window._cf_chl_opt = {};</script>', 403)
         : ResponseBody.fromString(_listFixture, 200));
-    final blocked = await client.getLatest(1);
+    final blocked = await client.getList('/dm26/en/new', 1);
     final challenge = CloudflareException.fromString(blocked.errorMessage!);
-    expect(challenge?.url, 'https://missav.ai/ja/new-releases?page=1');
+    expect(challenge?.url, 'https://missav.ai/dm26/en/new?page=1');
 
     final uri = Uri.parse(MissAvNetwork.baseUrl);
     jar.saveVerifiedCookies(uri, [
@@ -107,7 +115,7 @@ void main() {
     await preferences.setString(
         'cloudflare.userAgent.https://missav.ai', 'verified-agent');
 
-    final recovered = await client.getLatest(1);
+    final recovered = await client.getList('/dm26/en/new', 1);
     expect(recovered.error, isFalse);
     expect(recovered.data.single.id, 'ssis-001');
     expect(requests.last.headers['cookie'],
@@ -132,8 +140,119 @@ void main() {
               'cf-mitigated': ['challenge']
             })).mutateFavorite('ssis-001', true);
     expect(CloudflareException.fromString(result.errorMessage!)?.url,
-        'https://missav.ai/ja/login');
+        'https://missav.ai/en/ssis-001');
     expect(requests.single.method, 'GET');
+  });
+
+  test(
+      'favorite write uses real item ID, CSRF headers and independent readback',
+      () async {
+    var saved = false;
+    final client = network((request) {
+      if (request.path.endsWith('/ssis-001'))
+        return ResponseBody.fromString(_detailFixture, 200);
+      if (request.path.endsWith('/view'))
+        return ResponseBody.fromString(
+            jsonEncode({
+              'result': 'ok',
+              'user': {'name': null},
+              'saved': saved
+            }),
+            200);
+      if (request.path.endsWith('/save')) {
+        saved = true;
+        return ResponseBody.fromString('', 201);
+      }
+      throw StateError('Unexpected fixture path');
+    });
+    jar.saveCookies([
+      Cookie('XSRF-TOKEN', 'token%2Bvalue')
+        ..domain = '.missav.ai'
+        ..path = '/'
+    ]);
+
+    final result = await client.mutateFavorite('/dm26/en/ssis-001', true);
+
+    expect(result.error, isFalse);
+    expect(result.data, isTrue);
+    final write = requests.singleWhere((request) => request.method == 'POST');
+    expect(Uri.parse(write.path).path, '/api/items/item-123/save');
+    expect(write.headers['X-XSRF-TOKEN'], 'token+value');
+    expect(requests.where((request) => request.path.endsWith('/view')),
+        hasLength(2));
+  });
+
+  test('favorite write is not repeated when readback disagrees', () async {
+    final client = network((request) {
+      if (request.path.endsWith('/ssis-001'))
+        return ResponseBody.fromString(_detailFixture, 200);
+      if (request.path.endsWith('/view'))
+        return ResponseBody.fromString(
+            jsonEncode({
+              'result': 'ok',
+              'user': {'name': null},
+              'saved': false
+            }),
+            200);
+      if (request.path.endsWith('/save'))
+        return ResponseBody.fromString('', 201);
+      throw StateError('Unexpected fixture path');
+    });
+
+    final result = await client.mutateFavorite('ssis-001', true);
+
+    expect(result.error, isTrue);
+    expect(requests.where((request) => request.method == 'POST'), hasLength(1));
+    expect(requests.where((request) => request.path.endsWith('/view')),
+        hasLength(2));
+  });
+
+  test('favorite removal requires the observed 204 response and readback',
+      () async {
+    var saved = true;
+    final client = network((request) {
+      if (request.path.endsWith('/ssis-001')) {
+        return ResponseBody.fromString(_detailFixture, 200);
+      }
+      if (request.path.endsWith('/view')) {
+        return ResponseBody.fromString(
+            jsonEncode({
+              'result': 'ok',
+              'user': {'name': null},
+              'saved': saved
+            }),
+            200);
+      }
+      if (request.path.endsWith('/save')) {
+        saved = false;
+        return ResponseBody.fromString('', 204);
+      }
+      throw StateError('Unexpected fixture path');
+    });
+
+    final result = await client.mutateFavorite('ssis-001', false);
+
+    expect(result.error, isFalse);
+    expect(
+        Uri.parse(requests
+                .singleWhere((request) => request.method == 'DELETE')
+                .path)
+            .path,
+        '/api/items/item-123/save');
+    expect(requests.where((request) => request.path.endsWith('/view')),
+        hasLength(2));
+  });
+
+  test('null user name does not mean logged out, but null user does', () async {
+    Object? user = <String, Object?>{'name': null};
+    final client = network((request) => ResponseBody.fromString(
+        jsonEncode({'result': 'ok', 'user': user, 'saved': false}), 200));
+
+    expect(
+        (await client.getFavoriteState('item-123')).data.authenticated, isTrue);
+    user = null;
+    expect((await client.getFavoriteState('item-123')).data.authenticated,
+        isFalse);
   });
 
   test('login browser UA is used before a separate challenge is saved',
@@ -141,11 +260,11 @@ void main() {
     source.data['userAgent'] = 'login-browser-agent';
     jar.saveCookies([Cookie('cf_clearance', 'login-clearance')],
         defaultDomain: 'missav.ai');
-    final result =
-        await network((_) => ResponseBody.fromString(_listFixture, 200))
-            .getLatest(1);
+    final result = await network((request) => request.uri.path == '/en'
+        ? ResponseBody.fromString('<a href="/dm26/en/new">New</a>', 200)
+        : ResponseBody.fromString(_listFixture, 200)).getLatest(1);
     expect(result.error, isFalse);
-    expect(requests.single.headers['User-Agent'], 'login-browser-agent');
+    expect(requests.last.headers['User-Agent'], 'login-browser-agent');
   });
 
   test('disabled sources do not start requests or verification', () async {
