@@ -10,6 +10,16 @@ const script = (name) => {
 };
 
 const handlers = new Map();
+const gestureHandlers = new Map(), windowHandlers = new Map(), documentHandlers = new Map();
+let clock = 1000, timerId = 0;
+let hostRegistrations = 0, uiHost;
+const timers = new Map();
+const advance = (milliseconds) => {
+  clock += milliseconds;
+  for (const [id, timer] of [...timers]) {
+    if (timer.at <= clock) { timers.delete(id); timer.callback(); }
+  }
+};
 const video = {
   readyState: 1,
   controls: false,
@@ -27,13 +37,21 @@ const video = {
   pauseCalls: 0,
   play() { this.paused = false; this.playCalls++; return Promise.reject(new Error('autoplay denied')); },
   pause() { this.paused = true; this.pauseCalls++; },
+  getBoundingClientRect: () => ({left: 10, right: 910, top: 20, bottom: 520, width: 900, height: 500}),
 };
-video.closest = () => host;
+video.closest = (selector) => selector === '.plyr' ? uiHost : null;
 const host = {
   style: { setProperty() {} },
   parentElement: null,
-  addEventListener() {},
+  addEventListener(name, callback, options) {
+    if (!options?.capture) return;
+    hostRegistrations++;
+    gestureHandlers.set(name, callback);
+    if (['click', 'dblclick', 'pointerdown', 'pointerup'].includes(name))
+      assert.equal(options.capture, true, `${name} must run before Plyr's handlers`);
+  },
 };
+uiHost = host;
 const engine = {
   url: null,
   media: null,
@@ -63,8 +81,12 @@ const context = {
     createElement: () => ({ style: { setProperty() {} }, textContent: '' }),
     querySelector: (selector) => selector === 'video.player' ? video : null,
     querySelectorAll: () => [],
+    addEventListener(name, callback) { documentHandlers.set(name, callback); },
   },
-  window: { hls: engine },
+  window: { hls: engine, addEventListener(name, callback) { windowHandlers.set(name, callback); } },
+  Date: { now: () => clock },
+  setTimeout(callback, delay) { const id = ++timerId; timers.set(id, {callback, at: clock + delay}); return id; },
+  clearTimeout(id) { timers.delete(id); },
   Hls,
   Plyr,
   hls: engine,
@@ -279,6 +301,100 @@ assert.equal(evaluate('missAvPlayerBootstrap').error, 'HLS playback failed');
 assert.equal(vm.runInNewContext(script('missAvPausePlayback'), context), true);
 assert.equal(video.pauseCalls, 1);
 assert.equal(context.window.__picaMissAvPlayer.suspended, true);
+
+const event = (x, overrides = {}) => ({
+  target: video, pointerId: 1, isPrimary: true, clientX: x, clientY: 200,
+  prevented: false, stopped: false,
+  preventDefault() { this.prevented = true; },
+  stopImmediatePropagation() { this.stopped = true; },
+  stopPropagation() { this.stopped = true; }, ...overrides,
+});
+const press = (x, overrides = {}) => gestureHandlers.get('pointerdown')(event(x, overrides));
+const release = (x, overrides = {}) => gestureHandlers.get('pointerup')(event(x, overrides));
+const tap = (x) => { press(x); advance(25); release(x); advance(100); };
+const resetGestures = () => context.window.__picaMissAvPlayer.restoreSpeed();
+video.currentTime = 30;
+resetGestures();
+tap(810);
+assert.equal(video.currentTime, 30, 'one tap does not seek');
+for (let i = 1; i < 10; i++) tap(810);
+assert.equal(video.currentTime, 120, 'ten consecutive right taps seek forward 90 seconds');
+assert.equal(evaluate('missAvPlayerBootstrap').seekRevision, 9);
+resetGestures();
+tap(110); tap(110);
+assert.equal(video.currentTime, 110);
+resetGestures(); video.currentTime = 5;
+tap(110); tap(110); tap(110);
+assert.equal(video.currentTime, 0, 'left seek clamps to zero');
+resetGestures(); video.currentTime = 595;
+tap(810); tap(810); tap(810);
+assert.equal(video.currentTime, 600, 'right seek clamps to duration');
+resetGestures(); video.currentTime = 30;
+tap(810); advance(400); tap(810);
+assert.equal(video.currentTime, 30, 'a slow separate tap starts a new sequence');
+for (const fullscreen of [null, host]) {
+  context.document.fullscreenElement = fullscreen;
+  resetGestures(); video.paused = false;
+  tap(460); tap(460);
+  assert.equal(video.paused, true, 'middle double tap pauses');
+  assert.equal(context.document.fullscreenElement, fullscreen, 'double tap does not change fullscreen');
+  tap(460); tap(460);
+  assert.equal(video.paused, false, 'middle double tap resumes');
+  for (const x of [110, 810]) {
+    resetGestures(); video.playbackRate = 1.5;
+    press(x); advance(449);
+    assert.equal(video.playbackRate, 1.5);
+    advance(1);
+    assert.equal(video.playbackRate, 2, 'left and right holds enable temporary 2x in both modes');
+    release(x);
+    assert.equal(video.playbackRate, 1.5, 'release restores the actual original speed');
+  }
+}
+for (const cancel of ['pointercancel', 'blur', 'visibilitychange']) {
+  resetGestures(); video.playbackRate = 0.75;
+  press(810); advance(450);
+  assert.equal(video.playbackRate, 2);
+  if (cancel === 'blur') windowHandlers.get(cancel)();
+  else if (cancel === 'visibilitychange') {
+    context.document.hidden = true; documentHandlers.get(cancel)(); context.document.hidden = false;
+  } else gestureHandlers.get(cancel)(event(810));
+  assert.equal(video.playbackRate, 0.75, `${cancel} restores speed`);
+}
+resetGestures(); press(810); advance(450);
+vm.runInNewContext(script('missAvPausePlayback'), context);
+assert.equal(video.playbackRate, 0.75, 'app suspension also restores speed');
+press(810); advance(450);
+assert.equal(control('speed', 1.25), true);
+assert.equal(video.playbackRate, 2, 'preference application cannot interrupt temporary 2x');
+release(810);
+assert.equal(video.playbackRate, 1.25, 'release respects an explicitly updated base speed');
+video.playbackRate = 0.75;
+press(810); gestureHandlers.get('pointermove')(event(790)); advance(500);
+assert.equal(video.playbackRate, 0.75, 'a drag does not activate long press');
+release(790);
+press(810); press(810, {pointerId: 2, isPrimary: false}); advance(500);
+assert.equal(video.playbackRate, 0.75, 'multi-touch cancels the hold');
+for (const name of ['click', 'dblclick']) {
+  const input = event(460);
+  gestureHandlers.get(name)(input);
+  assert.equal(input.prevented, true, `${name} cannot invoke Plyr fullscreen or an extra pause`);
+  const controlInput = event(460, {target: {closest: () => ({})}});
+  gestureHandlers.get(name)(controlInput);
+  assert.equal(controlInput.prevented, false, 'player controls keep their default behavior');
+  assert.equal(controlInput.stopped, false, 'capture handlers must let events reach player control buttons');
+}
+assert.equal(timers.size, 0, 'gestures leave no hold timer behind');
+const previousRegistrations = hostRegistrations;
+evaluate('missAvPlayerBootstrap');
+assert.equal(hostRegistrations, previousRegistrations, 'polling does not duplicate gesture listeners');
+uiHost = {...host};
+evaluate('missAvPlayerBootstrap');
+assert.equal(context.window.__picaMissAvPlayer.uiHost, uiHost);
+assert.ok(hostRegistrations > previousRegistrations,
+  'late native-to-Plyr initialization installs gestures on the new wrapper');
+video.currentTime = 30;
+resetGestures(); tap(810); tap(810);
+assert.equal(video.currentTime, 40, 'gestures survive a late player wrapper');
 
 const calls = [];
 const requestContext = {

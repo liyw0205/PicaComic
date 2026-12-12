@@ -81,7 +81,6 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
   VideoPlayerController? _previewController;
   bool _previewLoading = false;
   int _previewGeneration = 0;
-  ScrollPosition? _scrollPosition;
 
   bool _isGif(MissAvVideoBrief video) {
     final mime = video.previewMimeType?.toLowerCase();
@@ -93,23 +92,6 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final position = Scrollable.maybeOf(context)?.position;
-    if (!identical(position, _scrollPosition)) {
-      _scrollPosition?.isScrollingNotifier.removeListener(_scrollChanged);
-      _scrollPosition = position;
-      position?.isScrollingNotifier.addListener(_scrollChanged);
-    }
-  }
-
-  void _scrollChanged() {
-    if (_scrollPosition?.isScrollingNotifier.value == true) {
-      unawaited(_stopPreview());
-    }
   }
 
   @override
@@ -205,7 +187,6 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _scrollPosition?.isScrollingNotifier.removeListener(_scrollChanged);
     ++_previewGeneration;
     final controller = _previewController;
     _previewController = null;
@@ -287,16 +268,29 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
                                     Positioned(
                                         left: 4,
                                         top: 4,
-                                        child: IconButton.filledTonal(
+                                        child: IconButton(
                                             key: ValueKey(
                                                 'missav-preview-${video.id}'),
                                             tooltip:
                                                 previewing ? '停止预览' : '播放预览',
                                             onPressed: () => unawaited(
                                                 _togglePreview(video)),
-                                            icon: Icon(previewing
-                                                ? Icons.stop
-                                                : Icons.play_arrow))),
+                                            padding: const EdgeInsets.all(12),
+                                            constraints: const BoxConstraints.tightFor(
+                                                width: 48, height: 48),
+                                            icon: SizedBox.square(
+                                                key: ValueKey(
+                                                    'missav-preview-visual-${video.id}'),
+                                                dimension: 24,
+                                                child: DecoratedBox(
+                                                    decoration: BoxDecoration(
+                                                        shape: BoxShape.circle,
+                                                        color: Theme.of(context)
+                                                            .colorScheme
+                                                            .secondaryContainer),
+                                                    child: Icon(
+                                                        previewing ? Icons.stop : Icons.play_arrow,
+                                                        size: 12))))),
                                   if (video.duration.isNotEmpty)
                                     Positioned(
                                         right: 4,

@@ -35,10 +35,12 @@ final missav = ComicSource.named(
     allowReLogin: false,
     registerWebsite: '${MissAvNetwork.baseUrl}${MissAvNetwork.homePath}',
     loginActions: [
-      const AccountLoginAction(title: '网页登录', onLogin: _missavWebLogin),
+      const AccountLoginAction(
+          title: '网页登录', loggedInTitle: '重新网页登录', onLogin: _missavWebLogin),
     ],
     logout: _missavLogout,
     infoItems: [
+      AccountInfoItem(title: '登录状态', data: () => '已登录'.tl),
       AccountInfoItem(
         title: '登录方式',
         data: () => ComicSource.find(missavKey)?.data['account'] == 'web'

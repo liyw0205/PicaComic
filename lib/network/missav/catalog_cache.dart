@@ -5,9 +5,11 @@ import 'parser.dart';
 import 'site.dart';
 
 class MissAvCatalogSnapshot {
-  const MissAvCatalogSnapshot(this.catalog, this.savedAt);
+  const MissAvCatalogSnapshot(this.catalog, this.savedAt,
+      {this.loadedPage = 1});
   final MissAvCatalog catalog;
   final int savedAt;
+  final int loadedPage;
 
   bool get isFresh {
     final age = DateTime.now().millisecondsSinceEpoch - savedAt;
@@ -21,7 +23,6 @@ class MissAvCatalogCache {
 
   static const storageKey = 'missavCatalogPages';
   static const freshFor = Duration(days: 7);
-  static const retention = Duration(days: 30);
   static const maxPages = 200;
   static const maxLinks = 1000;
 
@@ -71,14 +72,14 @@ class MissAvCatalogCache {
       return null;
     final savedAt = record['savedAt'] as int;
     final age = DateTime.now().millisecondsSinceEpoch - savedAt;
-    if (age < 0 ||
-        age > retention.inMilliseconds ||
-        (!allowStale && age > freshFor.inMilliseconds)) return null;
+    if (age < 0 || (!allowStale && age > freshFor.inMilliseconds)) return null;
     final links = <MissAvLink>[];
     for (final value in (record['links'] as List).take(maxLinks)) {
       if (value is! Map ||
           value['name'] is! String ||
           value['url'] is! String ||
+          (value['zh'] != null && value['zh'] is! String) ||
+          (value['en'] != null && value['en'] is! String) ||
           MissAvParser.siteUrl(value['url'] as String?) == null ||
           MissAvSite.routeKey(value['url'] as String) !=
               '$kind/${Uri.parse(value['url'] as String).pathSegments.last}') {
@@ -91,7 +92,9 @@ class MissAvCatalogCache {
           englishName: value['en'] as String?));
     }
     final next = MissAvParser.siteUrl(record['next'] as String?);
-    return MissAvCatalogSnapshot(MissAvCatalog(links, nextUrl: next), savedAt);
+    if (links.isEmpty) return null;
+    return MissAvCatalogSnapshot(MissAvCatalog(links, nextUrl: next), savedAt,
+        loadedPage: page);
   }
 
   MissAvCatalogSnapshot? readLocalized(String kind, String language,
@@ -118,9 +121,34 @@ class MissAvCatalogCache {
               nextUrl: other.catalog.nextUrl == null
                   ? null
                   : MissAvSite.localize(other.catalog.nextUrl!, language)),
-          other.savedAt);
+          other.savedAt,
+          loadedPage: page);
     }
     return null;
+  }
+
+  MissAvCatalogSnapshot? readCollection(String kind, String language) {
+    final first = readLocalized(kind, language);
+    if (first == null) return null;
+    final links = List<MissAvLink>.from(first.catalog.links);
+    final seen = links.map((link) => MissAvSite.routeKey(link.url)).toSet();
+    var next = first.catalog.nextUrl;
+    var savedAt = first.savedAt;
+    var page = 1;
+    while (next != null && page < maxPages) {
+      final uri = Uri.parse(next);
+      if (MissAvSite.routeKey(next) != kind ||
+          int.tryParse(uri.queryParameters['page'] ?? '') != page + 1) break;
+      final cached = readLocalized(kind, language, page: page + 1);
+      if (cached == null) break;
+      links.addAll(cached.catalog.links
+          .where((link) => seen.add(MissAvSite.routeKey(link.url))));
+      next = cached.catalog.nextUrl;
+      if (cached.savedAt < savedAt) savedAt = cached.savedAt;
+      page++;
+    }
+    return MissAvCatalogSnapshot(MissAvCatalog(links, nextUrl: next), savedAt,
+        loadedPage: page);
   }
 
   Future<void> write(
@@ -128,7 +156,12 @@ class MissAvCatalogCache {
     if (!{'genres', 'makers', 'actresses'}.contains(kind) ||
         !MissAvSite.languages.containsKey(language) ||
         page < 1 ||
-        page > maxPages) return;
+        page > maxPages ||
+        catalog.links.isEmpty ||
+        catalog.links.any((link) =>
+            MissAvParser.siteUrl(link.url) == null ||
+            MissAvSite.routeKey(link.url) !=
+                '$kind/${Uri.parse(link.url).pathSegments.last}')) return;
     final data = source.data[storageKey];
     final entries = <String, dynamic>{};
     if (data is Map && data['version'] == 1 && data['entries'] is Map) {
@@ -136,8 +169,7 @@ class MissAvCatalogCache {
         if (entry.key is String && entry.value is Map) {
           final savedAt = (entry.value as Map)['savedAt'];
           if (savedAt is int &&
-              DateTime.now().millisecondsSinceEpoch - savedAt <=
-                  retention.inMilliseconds) {
+              savedAt <= DateTime.now().millisecondsSinceEpoch) {
             entries[entry.key] = entry.value;
           }
         }

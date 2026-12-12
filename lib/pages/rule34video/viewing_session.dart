@@ -29,6 +29,7 @@ class R34ViewingSession {
     if (_closed || playback.id != video.id || !store.owns(video.id, _owner)) {
       return;
     }
+    final firstPlayback = !_played && playback.hasPlayed;
     _played |= playback.hasPlayed;
     if (!playback.loading && playback.value.isInitialized) {
       _pending = R34WatchState(
@@ -40,7 +41,7 @@ class R34ViewingSession {
     }
     final stopped = _wasPlaying && !playback.value.isPlaying;
     _wasPlaying = playback.value.isPlaying;
-    if (stopped) {
+    if (stopped || firstPlayback) {
       _timer?.cancel();
       _timer = null;
       _flushDetached();

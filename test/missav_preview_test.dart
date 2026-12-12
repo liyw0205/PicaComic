@@ -126,16 +126,51 @@ void main() {
     expect(platform.disposed, contains(2));
   });
 
-  testWidgets('scrolling stops the preview without a detail navigation',
+  testWidgets('scrolling keeps the preview playing without a detail navigation',
       (tester) async {
     await open(tester);
     await toggle(tester, 'ssis-001');
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -250));
     await tester.pumpAndSettle();
+    expect(platform.disposed, isEmpty);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 250));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('停止预览'), findsOneWidget);
+    expect(platform.played, [1]);
+    await tester.pumpWidget(const SizedBox());
     await tester
         .runAsync(() => _waitForPreview(() => platform.disposed.contains(1)));
-    expect(platform.disposed, contains(1));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('preview has a half-size visual with a full-size tap target',
+      (tester) async {
+    await open(tester);
+    expect(
+        tester.getSize(find.byKey(const ValueKey('missav-preview-ssis-001'))),
+        const Size(48, 48));
+    expect(
+        tester.getSize(
+            find.byKey(const ValueKey('missav-preview-visual-ssis-001'))),
+        const Size(24, 24));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+      'refresh-style reset discards preview state without restarting it',
+      (tester) async {
+    await open(tester);
+    await toggle(tester, 'ssis-001');
+    await tester.runAsync(stopMissAvPreview);
+    await tester.pump();
     expect(find.byTooltip('停止预览'), findsNothing);
+    expect(find.byTooltip('播放预览'), findsNWidgets(2));
+    await tester
+        .runAsync(() => _waitForPreview(() => platform.disposed.contains(1)));
+    await open(tester);
+    await tester.pump(const Duration(seconds: 2));
+    expect(platform.sources, hasLength(1));
+    expect(platform.played, [1]);
     await tester.pumpWidget(const SizedBox());
     expect(tester.takeException(), isNull);
   });

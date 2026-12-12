@@ -432,9 +432,11 @@ class AccountConfig {
 }
 
 class AccountLoginAction {
-  const AccountLoginAction({required this.title, required this.onLogin});
+  const AccountLoginAction(
+      {required this.title, this.loggedInTitle, required this.onLogin});
 
   final String title;
+  final String? loggedInTitle;
   final Future<void> Function(BuildContext) onLogin;
 }
 

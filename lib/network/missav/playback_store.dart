@@ -188,10 +188,15 @@ class MissAvPlaybackStore {
 /// A visit, a paused frame or a seek alone is not evidence of playback.
 class MissAvPlaybackObserver {
   double? _position;
+  Object? _seekRevision;
 
   void reset() => _position = null;
 
   bool observe(Map<String, dynamic>? state) {
+    if (_seekRevision != state?['seekRevision']) {
+      _seekRevision = state?['seekRevision'];
+      reset();
+    }
     final position = state?['currentTime'];
     final width = state?['width'];
     if (state?['ready'] != true ||

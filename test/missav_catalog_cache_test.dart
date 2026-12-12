@@ -98,6 +98,44 @@ void main() {
     expect(cache.read('makers', 'cn', allowStale: false), isNull);
   });
 
+  test(
+      'offline categories retain old successful pages and restore all loaded pages',
+      () async {
+    final cache = MissAvCatalogCache(source);
+    await cache.write(
+        'actresses',
+        'cn',
+        1,
+        const MissAvCatalog([
+          MissAvLink('Actor one', 'https://missav.ai/cn/actresses/actor-one',
+              kind: 'actresses')
+        ], nextUrl: 'https://missav.ai/cn/actresses?page=2'));
+    await cache.write(
+        'actresses',
+        'cn',
+        2,
+        const MissAvCatalog([
+          MissAvLink('Actor two', 'https://missav.ai/cn/actresses/actor-two',
+              kind: 'actresses')
+        ], nextUrl: 'https://missav.ai/cn/actresses?page=3'));
+    final entries =
+        (source.data[MissAvCatalogCache.storageKey] as Map)['entries'] as Map;
+    for (final record in entries.values) {
+      record['savedAt'] = DateTime.now()
+          .subtract(const Duration(days: 400))
+          .millisecondsSinceEpoch;
+    }
+    final restored = cache.readCollection('actresses', 'en')!;
+    expect(restored.catalog.links.map((link) => link.name),
+        ['Actor one', 'Actor two']);
+    expect(restored.catalog.links.first.url,
+        'https://missav.ai/en/actresses/actor-one');
+    expect(restored.loadedPage, 2);
+    expect(restored.catalog.nextUrl, 'https://missav.ai/en/actresses?page=3');
+    expect(restored.isFresh, isFalse);
+    expect(cache.read('actresses', 'cn', allowStale: false), isNull);
+  });
+
   test('failed persistence does not replace a successful catalog snapshot',
       () async {
     final cache = MissAvCatalogCache(source);
@@ -121,5 +159,25 @@ void main() {
         throwsStateError);
     expect(source.data[MissAvCatalogCache.storageKey], same(previous));
     expect(cache.read('makers', 'cn')!.catalog.links.single.name, 'Original');
+  });
+
+  test('empty or malformed catalogs never evict existing successful data',
+      () async {
+    final cache = MissAvCatalogCache(source);
+    const original = MissAvCatalog([
+      MissAvLink('Studio', 'https://missav.ai/cn/makers/Studio', kind: 'makers')
+    ]);
+    await cache.write('makers', 'cn', 1, original);
+    final previous = source.data[MissAvCatalogCache.storageKey];
+    for (final invalid in [
+      const MissAvCatalog([]),
+      const MissAvCatalog(
+          [MissAvLink('Foreign', 'https://other.test/cn/makers/Studio')]),
+      const MissAvCatalog(
+          [MissAvLink('Wrong kind', 'https://missav.ai/cn/genres/VR')]),
+    ]) {
+      await cache.write('makers', 'cn', 1, invalid);
+      expect(source.data[MissAvCatalogCache.storageKey], same(previous));
+    }
   });
 }

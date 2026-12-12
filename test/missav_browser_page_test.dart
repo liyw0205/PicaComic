@@ -119,6 +119,21 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('rendered favorites checks the document before local login flags',
+      (tester) async {
+    expect(network.source!.isLogin, isFalse);
+    await tester.pumpWidget(MaterialApp(
+        home: MissAvBrowsePage(
+            path: '/cn/saved', rendered: true, network: network)));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    expect(platform.creations, 1);
+    expect(find.text('Login expired'), findsNothing);
+    expect(find.byTooltip('重置站点会话'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('fresh private favorite snapshot avoids a redundant page load',
       (tester) async {
     network.source!.data['account'] = 'web';
@@ -435,6 +450,7 @@ void main() {
       (tester) async {
     network.source!.data['account'] = 'web';
     await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
         home: MissAvBrowsePage(
             path: '/cn/saved', rendered: true, network: network)));
     for (var i = 0; i < 5; i++) {
@@ -446,6 +462,10 @@ void main() {
     await pending;
     await tester.pump();
     expect(find.byKey(const Key('fixture-browser')), findsNothing);
+    expect(find.byTooltip('收藏操作'), findsOneWidget);
+    expect(find.text('网页登录'), findsNothing);
+    await tester.tap(find.byTooltip('收藏操作'));
+    await tester.pumpAndSettle();
     expect(find.text('网页登录'), findsOneWidget);
     expect(network.source!.isLogin, isFalse);
     expect(find.text('漫画源已关闭或已变更'), findsNothing);

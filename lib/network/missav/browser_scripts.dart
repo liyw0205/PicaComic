@@ -217,6 +217,7 @@ const missAvPlayerBootstrap = r'''(() => {
     currentTime:video.currentTime||0,paused:video.paused,
     duration:Number.isFinite(video.duration)?video.duration:0,
     seeking:video.seeking === true,
+    seekRevision:window.__picaMissAvPlayer?.seekRevision||0,
     speed:video.playbackRate||1,quality:engine?.currentLevel??-1,
     qualities:[...new Set((engine?.levels||[]).map(level=>level.height)
       .filter(height=>Number.isFinite(height)&&height>0))].sort((a,b)=>a-b),
@@ -250,9 +251,84 @@ const missAvPlayerBootstrap = r'''(() => {
     }
     video.controls=!controls;
     const host=video.closest('.plyr')||video;
-    if(!state.uiReady){
+    if(state.uiHost!==host){
+      state.restoreSpeed?.();state.uiHost=host;
       state.uiReady=true;
+      let press=null,hold=null,originalSpeed=null,lastTap=null;
+      const restoreSpeed=()=>{
+        clearTimeout(hold);hold=null;press=null;lastTap=null;
+        if(originalSpeed!==null){video.playbackRate=originalSpeed;originalSpeed=null;}
+      };
+      state.restoreSpeed=restoreSpeed;
+      state.setSpeed=value=>{
+        if(originalSpeed!==null)originalSpeed=value;
+        else video.playbackRate=value;
+      };
+      const controlTarget=e=>!!e.target?.closest?.('.plyr__controls,.plyr__control,button,input,a,[role="slider"]');
+      const area=e=>{
+        if(controlTarget(e))return null;
+        const rect=video.getBoundingClientRect();
+        if(rect.width<=0 || rect.height<=0 || e.clientX<rect.left || e.clientX>rect.right ||
+            e.clientY<rect.top || e.clientY>rect.bottom)return null;
+        if(video.controls && e.clientY>rect.bottom-54)return null;
+        return Math.min(2,Math.floor((e.clientX-rect.left)*3/rect.width));
+      };
+      const consume=e=>{e.preventDefault();e.stopImmediatePropagation();};
+      const toggle=()=>{
+        if(video.paused){state.suspended=false;video.play()?.catch(()=>{});}
+        else video.pause();
+      };
+      const tap=zone=>{
+        const now=Date.now();
+        if(lastTap?.zone===zone && now-lastTap.time<=350){
+          if(zone===1){toggle();lastTap=null;}
+          else {
+            const duration=video.duration,offset=zone===0?-10:10;
+            if(Number.isFinite(duration) && duration>0){
+              video.currentTime=Math.max(0,Math.min(duration,video.currentTime+offset));
+              state.seekRevision=(state.seekRevision||0)+1;
+            }
+            lastTap={zone,time:now};
+          }
+        }else{lastTap={zone,time:now};controls?.toggleControls?.(true);}
+      };
+      const options={capture:true,passive:false};
+      host.addEventListener('pointerdown',e=>{
+        const zone=area(e);if(zone===null)return;
+        consume(e);
+        if(e.isPrimary===false || press){restoreSpeed();return;}
+        press={id:e.pointerId,zone,x:e.clientX,y:e.clientY,moved:false,held:false};
+        host.setPointerCapture?.(e.pointerId);
+        if(zone!==1)hold=setTimeout(()=>{
+          hold=null;if(!press || press.moved)return;
+          press.held=true;lastTap=null;
+          originalSpeed=video.playbackRate;video.playbackRate=2;
+        },450);
+      },options);
+      host.addEventListener('pointermove',e=>{
+        if(!press || press.id!==e.pointerId)return;
+        consume(e);
+        if(Math.hypot(e.clientX-press.x,e.clientY-press.y)>12){
+          press.moved=true;clearTimeout(hold);hold=null;lastTap=null;
+          if(originalSpeed!==null){video.playbackRate=originalSpeed;originalSpeed=null;}
+        }
+      },options);
+      host.addEventListener('pointerup',e=>{
+        if(!press || press.id!==e.pointerId)return;
+        consume(e);
+        const completed=press;
+        clearTimeout(hold);hold=null;press=null;
+        if(originalSpeed!==null){video.playbackRate=originalSpeed;originalSpeed=null;}
+        if(!completed.held && !completed.moved && area(e)===completed.zone)tap(completed.zone);
+      },options);
+      host.addEventListener('pointercancel',restoreSpeed,options);
+      host.addEventListener('lostpointercapture',()=>{if(press)restoreSpeed();},options);
+      for(const event of ['click','dblclick','contextmenu'])host.addEventListener(event,e=>{
+        if(area(e)!==null)consume(e);
+      },options);
       host.addEventListener('click',e=>e.stopPropagation());
+      window.addEventListener('blur',restoreSpeed);
+      document.addEventListener('visibilitychange',()=>{if(document.hidden)restoreSpeed();});
       window.open=()=>null;
       const style=document.createElement('style');
       style.textContent='html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;background:#000!important;overflow:hidden!important}'+
@@ -301,7 +377,7 @@ const missAvPlayerBootstrap = r'''(() => {
 const missAvPausePlayback = r'''(() => {
   if(location.origin!=='https://missav.ai')return false;
   const state=window.__picaMissAvPlayer;
-  if(state)state.suspended=true;
+  if(state){state.suspended=true;state.restoreSpeed?.();}
   const video=state?.video || document.querySelector('video.player');
   video?.pause();return !!video;
 })()''';
@@ -328,7 +404,8 @@ const missAvPlayerControl = r'''(command,value) => {
   }
   if(command==='speed'){
     if(![0.75,1,1.25,1.5,1.75,2].includes(value))return false;
-    video.playbackRate=value;return true;
+    if(state?.setSpeed)state.setSpeed(value);else video.playbackRate=value;
+    return true;
   }
   if(command==='quality'){
     const engine=state?.engine||window.hls;
@@ -338,7 +415,7 @@ const missAvPlayerControl = r'''(command,value) => {
     if(index<0)return false;
     engine.currentLevel=index;return true;
   }
-  if(command==='pause'){video.pause();return true;}
+  if(command==='pause'){state?.restoreSpeed?.();video.pause();return true;}
   if(command==='play'){
     if(state)state.suspended=false;
     video.play()?.catch(()=>{});return true;

@@ -6,6 +6,7 @@ import 'package:pica_comic/foundation/state_controller.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/comic_page.dart';
@@ -100,6 +101,15 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
         _video = result.data;
       }
     });
+    if (!result.error && _network.available && HistoryManager().isOpen) {
+      try {
+        await HistoryManager().addBrowsingHistory(
+            History.fromModel(model: result.data.brief, ep: 0, page: 0));
+      } catch (error) {
+        Log.warning(
+            'MissAV', 'Browsing history save failed: ${error.runtimeType}');
+      }
+    }
   }
 
   Future<void> _login() async {

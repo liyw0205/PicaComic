@@ -121,6 +121,28 @@ void main() {
     expect((await client.getList('/cn/new', 1)).error, isFalse);
   });
 
+  test(
+      'normal authenticated pages recover login without evicting private cache',
+      () async {
+    final browserSource = _WebSessionSource();
+    ComicSource.sources = [browserSource];
+    Future<bool> publish() => MissAvNetwork.publishWebSession(
+        source: browserSource,
+        cookies: [Cookie('session', 'logged-in')..domain = 'missav.ai'],
+        userAgent: 'Actual WebView UA',
+        authenticated: true,
+        preserveAccount: true,
+        isCurrent: () => true);
+    expect(await publish(), isTrue);
+    expect(browserSource.isLogin, isTrue);
+    final revision = browserSource.data['missavAccountRevision'];
+    final privateCache = {'saved': 'private snapshot'};
+    browserSource.data['missavPrivateLists'] = privateCache;
+    expect(await publish(), isTrue);
+    expect(browserSource.data['missavAccountRevision'], revision);
+    expect(browserSource.data['missavPrivateLists'], same(privateCache));
+  });
+
   test('logout invalidates browsers and responses, keeps CF and other sources',
       () async {
     final current = _WebSessionSource()
@@ -376,6 +398,32 @@ void main() {
     expect(result.error, false);
     expect(result.data.links.single.bilingualName, '制作商');
     expect(requests, hasLength(1));
+  });
+
+  test(
+      'an incomplete catalog response does not overwrite the last good snapshot',
+      () async {
+    final saved = _WebSessionSource();
+    source = saved;
+    ComicSource.sources = [saved];
+    const original = MissAvCatalog([
+      MissAvLink('Studio', 'https://missav.ai/cn/makers/Studio', kind: 'makers')
+    ]);
+    await MissAvCatalogCache(saved).write('makers', 'cn', 1, original);
+    final previous = saved.data[MissAvCatalogCache.storageKey];
+    final result = await network(
+            (_) => ResponseBody.fromString('<main>Loading...</main>', 200))
+        .getCatalog('makers');
+    expect(result.error, isTrue);
+    expect(saved.data[MissAvCatalogCache.storageKey], same(previous));
+    expect(
+        MissAvCatalogCache(saved)
+            .read('makers', 'cn')!
+            .catalog
+            .links
+            .single
+            .name,
+        'Studio');
   });
 
   test('CSRF challenge is preserved without posting a favorite mutation',

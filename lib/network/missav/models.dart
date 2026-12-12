@@ -1,11 +1,12 @@
 import 'package:pica_comic/network/base_comic.dart';
+import 'package:pica_comic/foundation/history.dart';
 
 import 'site.dart';
 
 const missavKey = 'missav';
 
 /// A video returned by MissAV list and favorite pages.
-class MissAvVideoBrief extends CustomComic {
+class MissAvVideoBrief extends CustomComic implements HistoryMixin {
   const MissAvVideoBrief({
     required String title,
     required String cover,
@@ -15,7 +16,7 @@ class MissAvVideoBrief extends CustomComic {
     this.pageUrl,
     this.previewUrl,
     this.previewMimeType,
-  }) : super(title, '', cover, id, const [], info, missavKey);
+  }) : super(title, info, cover, id, const [], info, missavKey);
 
   final String duration;
   final String info;
@@ -24,6 +25,20 @@ class MissAvVideoBrief extends CustomComic {
   final String? previewMimeType;
 
   String get url => pageUrl ?? MissAvVideoUrl.urlFor(id);
+
+  @override
+  String get target => 'missav:$id';
+
+  @override
+  Object? get maxPage => null;
+
+  @override
+  HistoryType get historyType => HistoryType(missavKey.hashCode);
+}
+
+String? missAvHistoryVideoId(String target) {
+  final id = target.startsWith('missav:') ? target.substring(7) : target;
+  return RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$').hasMatch(id) ? id : null;
 }
 
 /// Keeps URL handling in one place. IDs are slugs rather than opaque URLs so

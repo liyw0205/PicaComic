@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
@@ -58,6 +59,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   int _generation = 0, _webviewKey = 0;
   String? _browserUserAgent;
   bool _browserPrepared = false;
+  bool _historyRecorded = false, _historySaving = false;
   MissAvDocumentGate _documentGate = MissAvDocumentGate();
   bool _current(int run) =>
       mounted && run == _generation && _network.available && _active;
@@ -509,6 +511,25 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
         .catchError((Object _) {}));
   }
 
+  Future<void> _recordHistory() async {
+    final history = HistoryManager();
+    if (!_playingLogged ||
+        _historyRecorded ||
+        _historySaving ||
+        !history.isOpen) return;
+    _historySaving = true;
+    try {
+      await history.addHistory(
+          History.fromModel(model: widget.video.brief, ep: 0, page: 0));
+      _historyRecorded = true;
+    } catch (error) {
+      Log.warning(
+          'MissAV', 'Playback history save failed: ${error.runtimeType}');
+    } finally {
+      _historySaving = false;
+    }
+  }
+
   Future<void> _saveCurrentProgress(InAppWebViewController controller) async {
     if (_playback == null || !_resumeResolved) return;
     try {
@@ -640,6 +661,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
               force: true);
         }
         if (_resumeResolved) {
+          unawaited(_recordHistory());
           _saveCheckpoint((result['currentTime'] as num?)?.toDouble() ?? 0,
               (result['duration'] as num?)?.toDouble() ?? 0);
         }

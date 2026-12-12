@@ -316,7 +316,9 @@ void main() {
             body: MissAvBrowseBody(path: '/cn/saved', network: network))));
     await tester.pumpAndSettle();
     expect(network.requests, 1);
-    expect(find.byTooltip('导出已加载收藏'), findsOneWidget);
+    expect(find.byTooltip('收藏操作'), findsOneWidget);
+    expect(find.byTooltip('时长筛选'), findsNothing);
+    expect(find.byTooltip('播放记录筛选'), findsNothing);
     expect(
         find.byKey(const ValueKey('missav-preview-ssis-002')), findsOneWidget);
 
@@ -350,7 +352,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  for (final path in ['/cn/new', '/cn/saved']) {
+  for (final path in ['/cn/new']) {
     testWidgets(
         'duration and playback filters only use loaded local data at $path',
         (tester) async {
@@ -429,7 +431,7 @@ void main() {
               child: child!),
           home: Scaffold(
               body: MissAvBrowseBody(
-                  path: '/cn/saved', network: _FavoritesNetwork(source)))));
+                  path: '/cn/new', network: _FavoritesNetwork(source)))));
       await tester.pumpAndSettle();
       expect(find.byTooltip('时长筛选'), findsOneWidget);
       await tester.tap(find.byTooltip('时长筛选'));

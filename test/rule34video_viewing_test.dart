@@ -209,6 +209,26 @@ void main() {
     expect((await store.read('42/fixture'))!.position.inSeconds, 3);
   });
 
+  test(
+      'the first confirmed playback writes history without waiting for the flush timer',
+      () async {
+    final viewing = session();
+    playback.value = const VideoPlayerValue(
+        duration: Duration(seconds: 120),
+        position: Duration(seconds: 5),
+        isInitialized: true,
+        isPlaying: true);
+    playback.hasPlayed = true;
+    viewing.observe(playback);
+    await Future<void>.delayed(Duration.zero);
+    await DataMaintenance.waitForIdle();
+    expect(history.findSync('rule34video:42/fixture'), isNotNull);
+    expect(history.count(), 1);
+    viewing.observe(playback);
+    await viewing.flush();
+    expect(history.count(), 1);
+  });
+
   test('video history does not collide with another source using the raw ID',
       () async {
     await history.addHistory(History(HistoryType.picacg, DateTime.now(),

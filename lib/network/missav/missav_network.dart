@@ -391,6 +391,10 @@ class MissAvNetwork {
     if (result.error) return Res.fromErrorRes(result);
     final parsed = MissAvParser.catalog(
         result.data.data ?? '', result.data.realUri.toString(), kind);
+    if (parsed.links.isEmpty ||
+        MissAvSite.routeKey(result.data.realUri.toString()) != kind) {
+      return const Res.error('分类目录未加载成功，已保留本地数据');
+    }
     final actualLanguage =
         MissAvSite.languageOf(result.data.realUri.toString()) ??
             selectedLanguage;
@@ -667,6 +671,7 @@ class MissAvNetwork {
     required String userAgent,
     required bool Function() isCurrent,
     bool authenticated = true,
+    bool preserveAccount = false,
   }) async {
     final jar = SingleInstanceCookieJar.instance;
     final epoch = source.requestEpoch.value;
@@ -678,8 +683,10 @@ class MissAvNetwork {
       return false;
     }
     final data = source.data;
+    final changingAccount =
+        authenticated && (!preserveAccount || !source.isLogin);
     final keys = [
-      if (authenticated) ...[
+      if (changingAccount) ...[
         'account',
         'missavAccountRevision',
         'missavPrivateLists'
@@ -694,7 +701,7 @@ class MissAvNetwork {
         jar.pauseResponseCookiesForDomains(const ['missav.ai', '.missav.ai']);
     var committed = false;
     try {
-      if (authenticated) {
+      if (changingAccount) {
         data['account'] = 'web';
         data['missavAccountRevision'] =
             (data['missavAccountRevision'] as int? ?? 0) + 1;

@@ -65,7 +65,9 @@ class AccountsPage extends StatelessWidget {
           style: const TextStyle(fontSize: 20),
         ),
       );
-      if (!logged) {
+      if (!logged &&
+          (element.account!.onLogin != null ||
+              element.account!.login != null)) {
         yield ListTile(
           title: Text("登录".tl),
           onTap: () async {
@@ -96,7 +98,9 @@ class AccountsPage extends StatelessWidget {
       for (final action in element.account!.loginActions) {
         final loading = controller._loginAction[element.key] == true;
         yield ListTile(
-          title: Text(action.title.tl),
+          title: Text(
+              (logged ? action.loggedInTitle ?? action.title : action.title)
+                  .tl),
           trailing: loading
               ? const SizedBox.square(
                   dimension: 24,

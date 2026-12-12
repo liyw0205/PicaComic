@@ -7,6 +7,7 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/accounts_page.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'package:pica_comic/comic_source/built_in/missav.dart' as built_in;
 
 class _LogoutSource extends ComicSource {
   _LogoutSource(Future<void> Function() logout)
@@ -48,6 +49,26 @@ void main() {
   late List<ComicSource> previousSources;
   setUp(() => previousSources = ComicSource.sources);
   tearDown(() => ComicSource.sources = previousSources);
+
+  testWidgets('MissAV distinguishes logged-in state from the web login action',
+      (tester) async {
+    final previous = Map<String, dynamic>.from(built_in.missav.data);
+    addTearDown(() => built_in.missav.data = previous);
+    built_in.missav.data = {'account': 'web'};
+    await showAccounts(tester, built_in.missav);
+    expect(find.text('已登录'), findsOneWidget);
+    expect(find.text('登录状态'), findsOneWidget);
+    expect(find.text('重新网页登录'), findsOneWidget);
+    expect(find.text('退出登录'), findsOneWidget);
+    expect(find.text('登录'), findsNothing);
+    await clearAccounts(tester);
+    built_in.missav.data = {};
+    await showAccounts(tester, built_in.missav);
+    expect(find.text('网页登录'), findsOneWidget);
+    expect(find.text('已登录'), findsNothing);
+    expect(find.text('登录'), findsNothing);
+    await clearAccounts(tester);
+  });
 
   for (final asynchronous in [false, true]) {
     testWidgets(
