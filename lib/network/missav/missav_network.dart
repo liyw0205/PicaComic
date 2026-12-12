@@ -14,6 +14,7 @@ import 'models.dart';
 import 'parser.dart';
 import 'web_session.dart';
 import 'site.dart';
+import 'browser_session.dart';
 
 export 'site.dart';
 
@@ -21,11 +22,13 @@ class MissAvNetwork {
   MissAvNetwork({ComicSource? source})
       : source = source ?? ComicSource.find(missavKey),
         _epoch = (source ?? ComicSource.find(missavKey))?.requestEpoch.value,
-        _createDio = logDio;
+        _createDio = logDio,
+        browserSessions = MissAvBrowserSessions.shared;
 
   MissAvNetwork.forTesting(
       {required ComicSource source,
-      required Dio Function(BaseOptions) dioFactory})
+      required Dio Function(BaseOptions) dioFactory,
+      this.browserSessions})
       : source = source,
         _epoch = source.requestEpoch.value,
         _createDio = dioFactory;
@@ -33,6 +36,7 @@ class MissAvNetwork {
   final ComicSource? source;
   final int? _epoch;
   final Dio Function(BaseOptions) _createDio;
+  final MissAvBrowserSessions? browserSessions;
   static const baseUrl = MissAvParser.baseUrl;
   static const homePath = MissAvSite.homePath;
   static const favoritePath = MissAvSite.favoritePath;
@@ -53,7 +57,7 @@ class MissAvNetwork {
   List<MissAvLink>? _navigation;
   String? _navigationLanguage;
   final _csrfTokens = <String, String>{};
-  static Future<void> _favoriteWrites = Future<void>.value();
+  static Future<void>? _favoriteWrites;
 
   String get language {
     final value = source?.data['siteLanguage'];
@@ -114,6 +118,15 @@ class MissAvNetwork {
     if (!available) return const Res.error('漫画源已关闭或已变更');
     final url = MissAvParser.siteUrl(path);
     if (url == null) return const Res.error('Invalid MissAV URL');
+    final browser = browserSessions?.forSource(source!);
+    if (browser != null) {
+      return _browserRequest<T>(browser, method, url,
+          data: data,
+          form: form,
+          headers: headers,
+          timeout: timeout,
+          cancelToken: cancelToken);
+    }
     final options = _options(referer: '$baseUrl/')..headers.addAll(headers);
     if (timeout != null) {
       options.connectTimeout = options.receiveTimeout = timeout;
@@ -166,6 +179,59 @@ class MissAvNetwork {
     } finally {
       source?.requestEpoch.removeListener(invalidate);
       dio.close(force: true);
+    }
+  }
+
+  Future<Res<Response<T>>> _browserRequest<T>(
+      MissAvBrowserConnection browser, String method, String url,
+      {Object? data,
+      bool form = false,
+      Map<String, String> headers = const {},
+      Duration? timeout,
+      CancelToken? cancelToken}) async {
+    final cancellation = cancelToken ?? CancelToken();
+    void invalidate() {
+      if (!available) cancellation.cancel('Source changed');
+    }
+
+    source!.requestEpoch.addListener(invalidate);
+    try {
+      if (cancellation.isCancelled) return const Res.error('Request cancelled');
+      final result = await browser.fetch(MissAvBrowserRequest(
+          url: url,
+          method: method,
+          data: data,
+          form: form,
+          headers: headers,
+          cancelToken: cancellation,
+          timeout: timeout ?? const Duration(seconds: 20)));
+      if (!available) return const Res.error('漫画源已关闭或已变更');
+      if (cancellation.isCancelled) return const Res.error('Request cancelled');
+      if (!browser.isCurrent())
+        return const Res.error('Browser session changed');
+      final realUrl = MissAvParser.siteUrl(result.url);
+      if (realUrl == null)
+        return const Res.error('Invalid MissAV response URL');
+      if (result.challenge ||
+          isCloudflareChallengePage(result.body, result.status)) {
+        return Res.error(CloudflareException(realUrl).toString());
+      }
+      if (result.status == 401 || result.status == 419)
+        return const Res.error('Login expired');
+      if (result.status >= 400) return Res.error('HTTP ${result.status}');
+      if (result.status < 200 || result.status >= 300)
+        return const Res.error('Invalid HTTP response');
+      return Res(Response<T>(
+          requestOptions: RequestOptions(path: realUrl),
+          statusCode: result.status,
+          data: result.body as T));
+    } catch (_) {
+      if (!available) return const Res.error('漫画源已关闭或已变更');
+      if (cancellation.isCancelled) return const Res.error('Request cancelled');
+      // A sent browser write must never be replayed through a second transport.
+      return const Res.error('Browser request failed');
+    } finally {
+      source!.requestEpoch.removeListener(invalidate);
     }
   }
 
@@ -350,23 +416,30 @@ class MissAvNetwork {
     }
   }
 
-  Future<Res<bool>> mutateFavorite(String id, bool add) {
-    // Serialize writes across details and the shared favorites page.
-    final pending = _favoriteWrites.then((_) => _mutateFavorite(id, add));
-    _favoriteWrites =
-        pending.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+  Future<Res<bool>> addFavoriteFromDetail(
+          {required String itemId, required String referer}) =>
+      _serializeFavorite(() => _writeFavorite(itemId, referer, true));
+
+  Future<Res<bool>> _serializeFavorite(Future<Res<bool>> Function() write) {
+    final previous = _favoriteWrites;
+    final pending = previous == null ? write() : previous.then((_) => write());
+    late final Future<void> tail;
+    void release() {
+      if (identical(_favoriteWrites, tail)) _favoriteWrites = null;
+    }
+
+    tail = pending.then<void>((_) => release(),
+        onError: (Object _, StackTrace __) => release());
+    _favoriteWrites = tail;
     return pending;
   }
 
-  Future<Res<bool>> _mutateFavorite(String id, bool add) async {
-    final detail = await getDetail(id);
-    if (detail.error) return Res.fromErrorRes(detail);
-    final itemId = detail.data.itemId;
-    if (itemId == null) return const Res.error('影片收藏标识未找到');
-    final baseline = await getFavoriteState(itemId);
-    if (baseline.error) return Res.fromErrorRes(baseline);
-    if (!baseline.data.authenticated) return const Res.error('Login expired');
-    if (baseline.data.saved == add) return const Res(true);
+  Future<Res<bool>> _writeFavorite(
+      String itemId, String referer, bool add) async {
+    if (!RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(itemId))
+      return const Res.error('Invalid item ID');
+    final detailUrl = MissAvParser.siteUrl(referer);
+    if (detailUrl == null) return const Res.error('Invalid MissAV URL');
     final cookies =
         SingleInstanceCookieJar.instance?.loadForRequest(Uri.parse(baseUrl));
     final xsrf =
@@ -382,13 +455,33 @@ class MissAvNetwork {
         headers: {
           'Accept': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
-          'Referer': detail.data.url,
+          'Referer': detailUrl,
           if (decoded != null) 'X-XSRF-TOKEN': decoded,
           if (_csrfTokens[itemId] != null) 'X-CSRF-TOKEN': _csrfTokens[itemId]!
         });
     if (result.error) return Res.fromErrorRes(result);
-    if (result.data.statusCode != (add ? 201 : 204))
+    if (result.data.statusCode != (add ? 201 : 204)) {
       return const Res.error('收藏操作响应无效');
+    }
+    return const Res(true);
+  }
+
+  Future<Res<bool>> mutateFavorite(String id, bool add) {
+    // Serialize writes across details and the shared favorites page.
+    return _serializeFavorite(() => _mutateFavorite(id, add));
+  }
+
+  Future<Res<bool>> _mutateFavorite(String id, bool add) async {
+    final detail = await getDetail(id);
+    if (detail.error) return Res.fromErrorRes(detail);
+    final itemId = detail.data.itemId;
+    if (itemId == null) return const Res.error('影片收藏标识未找到');
+    final baseline = await getFavoriteState(itemId);
+    if (baseline.error) return Res.fromErrorRes(baseline);
+    if (!baseline.data.authenticated) return const Res.error('Login expired');
+    if (baseline.data.saved == add) return const Res(true);
+    final result = await _writeFavorite(itemId, detail.data.url, add);
+    if (result.error) return Res.fromErrorRes(result);
     final verified = await getFavoriteState(itemId);
     if (verified.error ||
         !verified.data.authenticated ||
@@ -439,21 +532,26 @@ class MissAvNetwork {
     required List<Cookie> cookies,
     required String userAgent,
     required bool Function() isCurrent,
+    bool authenticated = true,
   }) async {
     final jar = SingleInstanceCookieJar.instance;
-    if (jar == null || !isCurrent() || !hasMissAvSessionCookies(cookies)) {
+    if (jar == null ||
+        !isCurrent() ||
+        userAgent.trim().isEmpty ||
+        (authenticated && !hasMissAvSessionCookies(cookies))) {
       return false;
     }
     final data = source.data;
+    final keys = [if (authenticated) 'account', 'userAgent'];
     final previous = {
-      for (final key in const ['account', 'userAgent'])
+      for (final key in keys)
         if (data.containsKey(key)) key: data[key],
     };
     final resume =
         jar.pauseResponseCookiesForDomains(const ['missav.ai', '.missav.ai']);
     var committed = false;
     try {
-      data['account'] = 'web';
+      if (authenticated) data['account'] = 'web';
       data['userAgent'] = userAgent.trim();
       await source.saveData();
       if (!isCurrent() || !identical(source.data, data)) return false;
@@ -462,7 +560,7 @@ class MissAvNetwork {
     } finally {
       try {
         if (!committed && identical(source.data, data)) {
-          for (final key in const ['account', 'userAgent']) {
+          for (final key in keys) {
             if (previous.containsKey(key)) {
               data[key] = previous[key];
             } else {

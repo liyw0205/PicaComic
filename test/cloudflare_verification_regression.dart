@@ -71,6 +71,16 @@ const browserCases = [
 
 const documentCases = [
   (
+    name: '502 is not verified when WebView omits responseStatus',
+    title: 'missav.ai | 502: Bad gateway',
+    text:
+        'Bad gateway Error code 502 Browser Working Cloudflare Working Host Error',
+    status: 0,
+    navigated: true,
+    challengeScript: false,
+    expected: false
+  ),
+  (
     name: 'observed localized challenge without legacy DOM markers',
     title: '\u8bf7\u7a0d\u5019\u2026',
     text: 'Security verification',
@@ -173,6 +183,8 @@ String browserFixture(int index, String script,
       title: ${jsonEncode(title ?? fixture.title)},
       body: {innerText: ${jsonEncode(text)}},
       querySelector: (selector) => selector === '#challenge-stage' ? null :
+        selector === '#cf-error-details' && ${jsonEncode(text.contains('Error code'))}
+          ? {textContent: ${jsonEncode(text)}} :
         selector.startsWith('script[') ?
         (${challengeScript ? '{}' : 'null'}) :
         (${fixture.challenge ? '{}' : 'null'})

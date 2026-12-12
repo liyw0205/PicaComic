@@ -1,18 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/missav/browse_page.dart';
 import 'package:pica_comic/pages/missav/video_page.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/favorites/network_favorite_page.dart';
+import 'package:pica_comic/pages/show_image_page.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 class _FixtureAdapter implements HttpClientAdapter {
@@ -24,6 +28,25 @@ class _FixtureAdapter implements HttpClientAdapter {
       respond(options);
   @override
   void close({bool force = false}) {}
+}
+
+class _FavoritesNetwork extends MissAvNetwork {
+  _FavoritesNetwork(ComicSource source)
+      : super.forTesting(source: source, dioFactory: (options) => Dio(options));
+  int removals = 0;
+  @override
+  Future<Res<List<MissAvVideoBrief>>> getList(String path, int page,
+          {Map<String, String> query = const {},
+          CancelToken? cancelToken}) async =>
+      const Res(
+          [MissAvVideoBrief(id: 'ssis-001', title: 'Saved fixture', cover: '')],
+          subData: 1);
+  @override
+  Future<Res<bool>> mutateFavorite(String id, bool add) async {
+    expect(add, isFalse);
+    removals++;
+    return const Res(true);
+  }
 }
 
 void main() {
@@ -49,8 +72,24 @@ void main() {
   });
 
   testWidgets(
-      'comic detail layout displays metadata and unauthenticated favorite action',
+      'comic detail does not query favorite state before an explicit add',
       (tester) async {
+    var favoriteStateRequests = 0;
+    const coverUrl = 'https://images.example.test/cover.jpg';
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawColor(Colors.red, ui.BlendMode.src);
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(16, 9);
+    picture.dispose();
+    PaintingBinding.instance.imageCache.putIfAbsent(
+        const CachedImageProvider(coverUrl),
+        () => OneFrameImageStreamCompleter(
+            Future.value(ImageInfo(image: image))));
+    addTearDown(() {
+      PaintingBinding.instance.imageCache
+        ..clear()
+        ..clearLiveImages();
+    });
     final network = MissAvNetwork.forTesting(
         source: source,
         dioFactory: (options) => Dio(options)
@@ -61,24 +100,46 @@ void main() {
             <div x-data="{ url: '/api/items/item-123/view' }"></div>
           ''', 200);
             }
-            return ResponseBody.fromString(
-                jsonEncode({'result': 'ok', 'user': null, 'saved': false}),
-                200);
+            if (request.uri.path.endsWith('/view')) favoriteStateRequests++;
+            if (request.method == 'POST')
+              return ResponseBody.fromString('', 201);
+            return ResponseBody.fromString('', 200);
           }));
 
     await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
         home: MissAvVideoPage(
-            id: 'https://missav.ai/dm26/en/ssis-001', network: network)));
+            id: 'https://missav.ai/dm26/en/ssis-001',
+            cover: coverUrl,
+            network: network)));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
 
     expect(find.text('Fixture title'), findsOneWidget);
-    expect(find.text('登录收藏'), findsOneWidget);
+    expect(find.text('收藏'), findsOneWidget);
     expect(find.byKey(const Key('missav-play')), findsOneWidget);
+    final cover =
+        tester.widget<GestureDetector>(find.byKey(const Key('missav-cover')));
+    expect(cover.onTap, isNotNull);
     expect(
         find.byWidgetPredicate(
             (widget) => widget is BaseComicPage<MissAvVideo>),
         findsOneWidget);
+    expect(favoriteStateRequests, 0);
+    await tester.tap(find.byKey(const Key('missav-favorite')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(favoriteStateRequests, 0);
+    expect(find.text('已收藏'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('missav-cover')));
+    await tester.pumpAndSettle();
+    expect(find.byType(ShowImagePageWithHero), findsOneWidget);
+    expect(
+        tester
+            .widget<ShowImagePageWithHero>(find.byType(ShowImagePageWithHero))
+            .headers?['Referer'],
+        'https://missav.ai/');
+    await tester.pumpWidget(const SizedBox());
     expect(tester.takeException(), isNull);
   });
 
@@ -114,6 +175,42 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('favorite management confirms removal without opening detail',
+      (tester) async {
+    final network = _FavoritesNetwork(source);
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: Scaffold(
+            body: MissAvBrowseBody(path: '/cn/saved', network: network))));
+    await tester.pumpAndSettle();
+    final remove = find.byKey(const ValueKey('missav-remove-ssis-001'));
+    expect(remove, findsOneWidget);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, '取消'));
+    await tester.pumpAndSettle();
+    expect(network.removals, 0);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '取消收藏'));
+    await tester.pumpAndSettle();
+    expect(network.removals, 1);
+    expect(find.text('Saved fixture'), findsNothing);
+    expect(find.byType(MissAvVideoPage), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('normal browse lists have no favorite removal controls',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: MissAvBrowseBody(
+                path: '/cn/genres/VR', network: _FavoritesNetwork(source)))));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('missav-remove-ssis-001')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('home navigation is a visible Chinese tab bar', (tester) async {
     appdata.appSettings.setComicSourceEnabled(missavKey, false);
     final network = MissAvNetwork.forTesting(
@@ -125,6 +222,23 @@ void main() {
     expect(find.byType(DropdownButton<String>), findsNothing);
     expect(find.text('最近更新'), findsOneWidget);
     expect(find.text('最新发布'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('recent updates retains the home browser request channel',
+      (tester) async {
+    appdata.appSettings.setComicSourceEnabled(missavKey, false);
+    final network = MissAvNetwork.forTesting(
+        source: source, dioFactory: (options) => Dio(options));
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: MissAvBrowsePage(network: network)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('最近更新'));
+    await tester.pumpAndSettle();
+    final body = tester.widget<MissAvBrowseBody>(find.byType(MissAvBrowseBody));
+    expect(body.path, '/cn/new');
+    expect(body.rendered, isTrue);
     expect(tester.takeException(), isNull);
   });
 
@@ -147,9 +261,6 @@ void main() {
               <meta property="og:title" content="Fixture title with a long descriptive name">
               <div x-data="{ url: '/api/items/item-123/view' }"></div>
               <a href="/cn/genres/VR">Virtual reality</a>''', 200);
-              if (request.uri.path.endsWith('/view'))
-                return ResponseBody.fromString(
-                    jsonEncode({'user': null, 'saved': false}), 200);
               return ResponseBody.fromString('<main></main>', 200);
             }));
       await tester.pumpWidget(MaterialApp(
@@ -223,7 +334,6 @@ void main() {
   testWidgets('refresh cannot invalidate an in-flight favorite mutation',
       (tester) async {
     final write = Completer<ResponseBody>();
-    var saved = false;
     var detailRequests = 0;
     var writes = 0;
     final network = MissAvNetwork.forTesting(
@@ -241,8 +351,7 @@ void main() {
               writes++;
               return write.future;
             }
-            return ResponseBody.fromString(
-                jsonEncode({'user': <String, Object?>{}, 'saved': saved}), 200);
+            return ResponseBody.fromString('', 200);
           }));
 
     await tester.pumpWidget(MaterialApp(
@@ -256,7 +365,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
     expect(writes, 1);
-    expect(detailRequests, 2);
+    expect(detailRequests, 1);
 
     final refresh = tester
         .widget<RefreshIndicator>(find.byType(RefreshIndicator))
@@ -264,15 +373,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 20));
     await refresh;
     final requestsAfterRefresh = detailRequests;
-    saved = true;
     write.complete(ResponseBody.fromString('', 201));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
 
-    expect(requestsAfterRefresh, 2);
+    expect(requestsAfterRefresh, 1);
     expect(writes, 1);
-    expect(find.text('取消收藏'), findsOneWidget);
-    expect(tester.widget<OutlinedButton>(favorite).onPressed, isNotNull);
+    expect(find.text('已收藏'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(favorite).onPressed, isNull);
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(tester.takeException(), isNull);
   });

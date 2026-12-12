@@ -11,6 +11,7 @@ import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/pages/show_image_page.dart';
 
 import 'account.dart';
 import 'browse_page.dart';
@@ -33,9 +34,8 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
   late final _network = widget.network ?? MissAvNetwork();
   final String _detailTag = 'MissAV detail ${Object().hashCode}';
   MissAvVideo? _video;
-  MissAvFavoriteState? _favorite;
   String? _error, _favoriteError;
-  bool _loading = true, _saving = false;
+  bool _loading = true, _saving = false, _favoriteAdded = false;
   int _generation = 0;
   CancelToken? _request;
 
@@ -73,7 +73,7 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
     setState(() {
       _loading = true;
       _error = null;
-      _favorite = null;
+      _favoriteAdded = false;
       _favoriteError = null;
     });
     final result = await _network.getDetail(widget.id,
@@ -87,23 +87,6 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
         _video = result.data;
       }
     });
-    if (!result.error) await _readFavorite(run);
-  }
-
-  Future<void> _readFavorite(int run) async {
-    final itemId = _video?.itemId;
-    if (itemId == null) {
-      if (mounted && run == _generation)
-        setState(() => _favoriteError = '影片收藏标识未找到');
-      return;
-    }
-    final result =
-        await _network.getFavoriteState(itemId, cancelToken: _request);
-    if (!mounted || run != _generation || !_network.available) return;
-    setState(() {
-      _favorite = result.dataOrNull;
-      _favoriteError = result.errorMessage;
-    });
   }
 
   Future<void> _login() async {
@@ -112,25 +95,22 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
   }
 
   Future<void> _save() async {
-    if (_saving || _favorite == null || !_network.available) return;
-    if (!_favorite!.authenticated) {
-      await _login();
+    final video = _video;
+    final itemId = video?.itemId;
+    if (_saving || _favoriteAdded || itemId == null || !_network.available)
       return;
-    }
     final run = _generation;
-    final target = !_favorite!.saved;
     setState(() {
       _saving = true;
       _favoriteError = null;
     });
-    final result = await _network.mutateFavorite(_video!.url, target);
-    if (!mounted || run != _generation) return;
-    // Never optimistically publish a write whose independent readback failed.
-    await _readFavorite(run);
+    final result = await _network.addFavoriteFromDetail(
+        itemId: itemId, referer: video!.url);
     if (!mounted || run != _generation) return;
     setState(() {
       _saving = false;
-      if (result.error) _favoriteError = result.errorMessage;
+      _favoriteAdded = !result.error;
+      _favoriteError = result.errorMessage;
     });
   }
 
@@ -138,7 +118,6 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
     if (!_network.available || _video == null) return;
     await Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) => MissAvPlayerPage(video: _video!, network: _network)));
-    if (mounted && _network.available) await _readFavorite(_generation);
   }
 
   Future<void> _languageChanged(String value) async {
@@ -170,14 +149,13 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
                       video: _video!,
                       fallbackCover: widget.cover,
                       network: _network,
-                      favoriteState: _favorite,
+                      favoriteAdded: _favoriteAdded,
                       favoriteError: _favoriteError,
                       saving: _saving,
                       onRefresh: _load,
                       onPlay: _play,
                       onSave: _save,
                       onLogin: _login,
-                      onReadFavorite: () => _readFavorite(_generation),
                       onLanguage: (value) => unawaited(_languageChanged(value)),
                       onLink: (link) => Navigator.of(context).push(
                           MaterialPageRoute<void>(
@@ -194,14 +172,13 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
       {required this.tag,
       required this.video,
       required this.network,
-      required this.favoriteState,
+      required this.favoriteAdded,
       required this.favoriteError,
       required this.saving,
       required this.onRefresh,
       required this.onPlay,
       required this.onSave,
       required this.onLogin,
-      required this.onReadFavorite,
       required this.onLanguage,
       required this.onLink,
       this.fallbackCover});
@@ -211,13 +188,9 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   final MissAvVideo video;
   final MissAvNetwork network;
   final String? fallbackCover, favoriteError;
-  final MissAvFavoriteState? favoriteState;
+  final bool favoriteAdded;
   final bool saving;
-  final Future<void> Function() onRefresh,
-      onPlay,
-      onSave,
-      onLogin,
-      onReadFavorite;
+  final Future<void> Function() onRefresh, onPlay, onSave, onLogin;
   final ValueChanged<String> onLanguage;
   final ValueChanged<MissAvLink> onLink;
 
@@ -268,8 +241,7 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   @override
   Future<Res<MissAvVideo>> loadData() async => Res(video);
   @override
-  Future<bool> loadFavorite(MissAvVideo data) async =>
-      favoriteState?.saved ?? false;
+  Future<bool> loadFavorite(MissAvVideo data) async => favoriteAdded;
   @override
   void read(History? history) => unawaited(onPlay());
   @override
@@ -327,14 +299,22 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   Widget buildCover(
       BuildContext context, ComicPageLogic logic, double height, double width) {
     if (cover == null) return super.buildCover(context, logic, height, width);
-    return ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: SizedBox(
-            width: width,
-            height: height,
-            child: AnimatedImage(
-                image: CachedImageProvider(cover!, headers: missAvImageHeaders),
-                fit: BoxFit.contain)));
+    return GestureDetector(
+        key: const Key('missav-cover'),
+        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => ShowImagePageWithHero(cover!, 'image$tag',
+                headers: missAvImageHeaders))),
+        child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: SizedBox(
+                width: width,
+                height: height,
+                child: Hero(
+                    tag: 'image$tag',
+                    child: AnimatedImage(
+                        image: CachedImageProvider(cover!,
+                            headers: missAvImageHeaders),
+                        fit: BoxFit.contain)))));
   }
 
   @override
@@ -352,31 +332,23 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
                   label: const Text('播放')),
               OutlinedButton.icon(
                   key: const Key('missav-favorite'),
-                  onPressed: saving || favoriteState == null ? null : onSave,
+                  onPressed: saving || favoriteAdded || video.itemId == null
+                      ? null
+                      : onSave,
                   icon: saving
                       ? const SizedBox.square(
                           dimension: 18,
                           child: CircularProgressIndicator(strokeWidth: 2))
-                      : Icon(favoriteState?.saved == true
+                      : Icon(favoriteAdded
                           ? Icons.bookmark
                           : Icons.bookmark_border),
-                  label: Text(favoriteState == null
-                      ? '收藏状态'
-                      : !favoriteState!.authenticated
-                          ? '登录收藏'
-                          : favoriteState!.saved
-                              ? '取消收藏'
-                              : '收藏')),
+                  label: Text(favoriteAdded ? '已收藏' : '收藏')),
             ]),
             if (favoriteError != null) ...[
               SizedBox(
                   height: 160,
                   child: NetworkError(
-                      message: favoriteError!,
-                      withAppbar: false,
-                      retry: saving || !network.available
-                          ? null
-                          : onReadFavorite)),
+                      message: favoriteError!, withAppbar: false, retry: null)),
               if (favoriteError!.toLowerCase().contains('login'))
                 TextButton.icon(
                     onPressed: onLogin,

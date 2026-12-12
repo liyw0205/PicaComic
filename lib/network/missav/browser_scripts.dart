@@ -48,20 +48,28 @@ const missAvBrowseSnapshot = r'''(() => {
     return JSON.stringify({pending:true});
   if (location.href.startsWith('chrome-error:')) return JSON.stringify({error:'Page load failed'});
   if (location.origin !== 'https://missav.ai') return JSON.stringify({foreign:true});
+  const status = typeof performance !== 'undefined' ?
+    performance.getEntriesByType('navigation')[0]?.responseStatus || 0 : 0;
+  const errorPage = document.querySelector?.('#cf-error-details');
+  const gateway = Number(document.title.match(/\b(5\d\d)\s*:/)?.[1] ||
+    errorPage?.textContent.match(/Error code\s*(5\d\d)/i)?.[1] || 0);
+  if (status >= 500 || gateway >= 500)
+    return JSON.stringify({error:'HTTP '+(status >= 500 ? status : gateway),url:location.href});
   const challenge = /^(Just a moment|\u8bf7\u7a0d[\u5019\u7b49]|\u8acb\u7a0d[\u5019\u7b49])/i.test(document.title.trim())
     || [...document.querySelectorAll('#challenge-form, #challenge-running, #cf-browser-verification, #challenge-stage')]
       .some(e=>e.textContent.trim() && e.getClientRects().length &&
         getComputedStyle(e).visibility!=='hidden' && getComputedStyle(e).display!=='none');
   if (challenge) return JSON.stringify({challenge:true,url:location.href});
+  if (status >= 400) return JSON.stringify({error:'HTTP '+status,url:location.href});
   const cards = [...document.querySelectorAll('.thumbnail.group')];
   const owners = [...document.querySelectorAll('[x-data]')]
     .map(e => {try{return {element:e,data:window.Alpine?.$data(e)};}catch{return {};}}).filter(x => x.data);
-  const loading = owners.some(x => Object.entries(x.data).some(([k,v]) =>
-    /loading/i.test(k) && (v === true || Array.isArray(v) && v.some(v => v === true))));
   const controls = [...document.querySelectorAll('button,a')].filter(e =>
     [...e.attributes].some(a => /^(?:@|x-on:)/.test(a.name) && /loadMore/.test(a.value))
       && !e.disabled && e.getClientRects().length);
   const host = owners.find(x => typeof x.data.loadMore === 'function');
+  const loading = !!host && Object.entries(host.data).some(([k,v]) =>
+    /loading/i.test(k) && (v === true || Array.isArray(v) && v.some(v => v === true)));
   const flags = host ? Object.entries(host.data).filter(([k]) => /end|more|reach/i.test(k)) : [];
   const exhausted = flags.some(([k,v]) => typeof v === 'boolean' &&
     (/hasMore/i.test(k) ? !v : /end|reach/i.test(k) && v)) ||
@@ -108,31 +116,86 @@ const missAvBrowseMore = r'''(() => {
   host.loadMore(0);return true;
 })()''';
 
+const missAvBrowserFetch = r'''
+if(location.origin!=='https://missav.ai' || document.readyState==='loading')
+  throw new Error('First-party document is not ready');
+const target=new URL(url);
+if(target.origin!==location.origin || target.username || target.password)
+  throw new Error('Invalid request origin');
+const abort=new AbortController();
+const pending=window.__picaMissAvRequests ||= new Map();
+pending.set(requestId,abort);
+const timer=setTimeout(()=>abort.abort(),timeoutMs);
+try {
+  const outgoing={...headers};
+  const referrer=outgoing.Referer;
+  for(const key of Object.keys(outgoing))
+    if(/^(cookie|user-agent|referer|origin|host|connection)$/i.test(key))delete outgoing[key];
+  if(method!=='GET'){
+    const xsrf=document.cookie?.split(';').map(v=>v.trim())
+      .find(v=>v.startsWith('XSRF-TOKEN='));
+    if(xsrf){
+      for(const key of Object.keys(outgoing))
+        if(/^x-xsrf-token$/i.test(key))delete outgoing[key];
+      outgoing['X-XSRF-TOKEN']=decodeURIComponent(xsrf.slice('XSRF-TOKEN='.length));
+    }
+  }
+  const response=await fetch(target.href,{method,headers:outgoing,body:body ?? undefined,
+    mode:'same-origin',credentials:'include',redirect:method==='GET'?'follow':'error',
+    signal:abort.signal,...(referrer?{referrer}:{})});
+  if(new URL(response.url).origin!==location.origin)throw new Error('Foreign response');
+  return {url:response.url,status:response.status,body:await response.text(),
+    challenge:response.headers.get('cf-mitigated')==='challenge'};
+} finally {
+  clearTimeout(timer);pending.delete(requestId);
+}
+''';
+
 const missAvPlayerBootstrap = r'''(() => {
   if(!location.href || location.href==='about:blank' || document.readyState==='loading')
     return JSON.stringify({pending:true});
   if(location.href.startsWith('chrome-error:'))return JSON.stringify({error:'Page load failed'});
   if(location.origin!=='https://missav.ai')return JSON.stringify({foreign:true});
+  const status=typeof performance!=='undefined' ?
+    performance.getEntriesByType('navigation')[0]?.responseStatus || 0 : 0;
+  const errorPage=document.querySelector?.('#cf-error-details');
+  const gateway=Number(document.title.match(/\b(5\d\d)\s*:/)?.[1] ||
+    errorPage?.textContent.match(/Error code\s*(5\d\d)/i)?.[1] || 0);
+  if(status>=500 || gateway>=500)
+    return JSON.stringify({error:'HTTP '+(status>=500?status:gateway)});
   const challenge=/^(Just a moment|\u8bf7\u7a0d[\u5019\u7b49]|\u8acb\u7a0d[\u5019\u7b49])/i.test(document.title.trim())
     || [...document.querySelectorAll('#challenge-form, #challenge-running, #cf-browser-verification, #challenge-stage')]
       .some(e=>e.textContent.trim() && e.getClientRects().length &&
         getComputedStyle(e).visibility!=='hidden' && getComputedStyle(e).display!=='none');
   if(challenge)
     return JSON.stringify({challenge:true});
+  if(status>=400)return JSON.stringify({error:'HTTP '+status});
   const video=document.querySelector('video.player');
+  const mediaState=()=>({ready:video.readyState>=2,initialized:true,
+    readyState:video.readyState,networkState:video.networkState,
+    currentTime:video.currentTime||0,paused:video.paused,
+    width:video.videoWidth,height:video.videoHeight});
+  const existing=window.__picaMissAvPlayer;
+  if(existing?.video===video){
+    existing.setupUi?.();
+    return JSON.stringify({...mediaState(),error:existing.error||null});
+  }
+  let engine=window.hls;
+  try{if(typeof hls!=='undefined')engine=hls;}catch{}
   let url=null;
   try{url=typeof source==='string'?source:null;}catch{}
+  if(!url && typeof engine?.url==='string')url=engine.url;
   if(!video || !url)return JSON.stringify({ready:false});
   let parsed;
   try{parsed=new URL(url);}catch{return JSON.stringify({error:'Invalid media URL'});}
   if(parsed.protocol!=='https:' || parsed.username || parsed.password)
     return JSON.stringify({error:'Invalid media URL'});
-  const existing=window.__picaMissAvPlayer;
-  if(existing?.video===video)return JSON.stringify({ready:video.readyState>=2,
-    initialized:true,error:existing.error||null});
-  const state=window.__picaMissAvPlayer={video,error:null,suspended:false,uiReady:false,played:false};
-  let engine=window.hls;
-  try{if(typeof hls!=='undefined')engine=hls;}catch{}
+  const nativeHls=!!video.canPlayType('application/vnd.apple.mpegurl');
+  // The document can become interactive before the site's HLS library loads.
+  if(!(engine && typeof Hls==='function') && !nativeHls)
+    return JSON.stringify({ready:false,waiting:'hls'});
+  const state=window.__picaMissAvPlayer={video,error:null,suspended:false,
+    uiReady:false,played:false,networkRetries:0,mediaRetries:0};
   const setupUi=()=>{
     let controls=video.plyr || (window.player?.media===video?window.player:null);
     if(!controls && typeof Plyr==='function' && engine?.levels?.length){
@@ -163,20 +226,32 @@ const missAvPlayerBootstrap = r'''(() => {
       const pending=video.play();pending?.catch(()=>{});
     }
   };
+  state.setupUi=setupUi;
   video.addEventListener('error',()=>{state.error='Media playback failed';});
   video.addEventListener('loadedmetadata',setupUi,{once:true});
   try{
     if(engine && typeof Hls==='function'){
-      engine.on(Hls.Events.ERROR,(_,e)=>{if(e.fatal)state.error='HLS playback failed';});
+      engine.on(Hls.Events.ERROR,(_,e)=>{
+        if(!e.fatal)return;
+        if(!state.suspended && e.type===Hls.ErrorTypes?.NETWORK_ERROR &&
+            state.networkRetries++<1 && typeof engine.startLoad==='function'){
+          engine.startLoad();return;
+        }
+        if(!state.suspended && e.type===Hls.ErrorTypes?.MEDIA_ERROR &&
+            state.mediaRetries++<1 && typeof engine.recoverMediaError==='function'){
+          engine.recoverMediaError();return;
+        }
+        state.error='HLS playback failed';
+      });
       engine.on(Hls.Events.MANIFEST_PARSED,setupUi);
       if(!engine.url){engine.loadSource(url);engine.attachMedia(video);}
       else if(engine.media!==video){engine.attachMedia(video);}
       setupUi();
-    }else if(video.canPlayType('application/vnd.apple.mpegurl')){
+    }else if(nativeHls){
       if(video.src!==url)video.src=url;setupUi();
-    }else{state.error='HLS is not available';}
+    }
   }catch{state.error='Player initialization failed';}
-  return JSON.stringify({initialized:true,ready:video.readyState>=2,error:state.error});
+  return JSON.stringify({...mediaState(),error:state.error});
 })()''';
 
 const missAvPausePlayback = r'''(() => {

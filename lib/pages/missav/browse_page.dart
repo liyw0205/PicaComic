@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
+import 'package:pica_comic/network/missav/browser_session.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/network/missav/parser.dart';
@@ -132,7 +136,7 @@ class _MissAvBrowsePageState extends State<MissAvBrowsePage> {
                   key: ValueKey((_path, _sort, _filter)),
                   network: _network,
                   path: _path,
-                  rendered: _home || widget.rendered,
+                  rendered: _homeNavigation || widget.rendered,
                   query: {
                     if (_sort.isNotEmpty) 'sort': _sort,
                     if (_filter.isNotEmpty) 'filters': _filter
@@ -229,7 +233,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   InAppWebViewController? _controller;
   Timer? _poll;
   DateTime _started = DateTime.now();
-  String? _error, _next;
+  String? _error, _next, _removingId;
   late String _expectedUrl = _initialUrl;
   int _generation = 0, _page = 0, _stable = 0, _lastCount = -1, _browserKey = 0;
   bool _loading = true,
@@ -239,6 +243,9 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       _loadingMore = false;
   String? _browserUserAgent;
   bool _browserPrepared = false;
+  bool _verifying = false;
+  String _lastSnapshot = 'not received';
+  int _browserRequestId = 0;
   MissAvDocumentGate _documentGate = MissAvDocumentGate();
   bool _current(int run) => mounted && run == _generation && _network.available;
   String get _initialUrl {
@@ -277,6 +284,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
 
   void _sourceChanged() {
     if (_network.available) return;
+    _network.browserSessions?.detach(this);
     ++_generation;
     _request?.cancel();
     _poll?.cancel();
@@ -289,6 +297,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
 
   @override
   void dispose() {
+    _network.browserSessions?.detach(this);
     ++_generation;
     _request?.cancel();
     _poll?.cancel();
@@ -334,6 +343,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
 
   void _attach(InAppWebViewController controller, int key) {
     if (key != _browserKey || !_network.available) return;
+    _network.browserSessions?.detach(this);
     _controller = controller;
     ++_generation;
     _reading = false;
@@ -341,6 +351,9 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     _lastCount = -1;
     _stable = 0;
     _captured = false;
+    _verifying = false;
+    _lastSnapshot = 'not received';
+    Log.info('MissAV', 'Browser attached: ${Uri.parse(_expectedUrl).path}');
     _documentGate = MissAvDocumentGate();
     _poll?.cancel();
     _poll = Timer.periodic(
@@ -348,8 +361,13 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   }
 
   void _fail(String message) {
+    _network.browserSessions?.detach(this);
+    _poll?.cancel();
+    Log.warning('MissAV',
+        'Browser failed: ${Uri.parse(_expectedUrl).path}; $message; $_lastSnapshot');
     if (mounted)
       setState(() {
+        _verifying = false;
         _loading = false;
         _error = message;
       });
@@ -360,7 +378,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       return;
     final run = _generation, controller = _controller!;
     final elapsed = DateTime.now().difference(_started);
-    if (elapsed > const Duration(seconds: 25)) {
+    if (!_verifying && elapsed > const Duration(seconds: 25)) {
       if (_loadingMore && _videos.isNotEmpty) {
         setState(() {
           _loading = false;
@@ -378,10 +396,17 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
           .evaluateJavascript(source: missAvBrowseSnapshot)
           .timeout(const Duration(seconds: 3)));
       if (!_current(run) || snapshot == null) return;
+      _lastSnapshot = 'ready=${snapshot['ready']}; '
+          'cards=${snapshot['cards']}; loading=${snapshot['loading']}; '
+          'sdkReady=${snapshot['sdkReady']}; host=${snapshot['hasListHost']}; '
+          'challenge=${snapshot['challenge']}';
       final document = _documentGate.inspect(snapshot);
       if (document == MissAvDocumentState.pending) return;
       if (snapshot['error'] is String) {
-        _fail('网页加载失败，请重试');
+        final error = snapshot['error'] as String;
+        _fail(RegExp(r'^HTTP \d{3}$').hasMatch(error)
+            ? '站点返回 $error，请稍后重试'
+            : '网页加载失败，请重试');
         return;
       }
       if (document == MissAvDocumentState.foreign) {
@@ -389,8 +414,23 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
         return;
       }
       if (document == MissAvDocumentState.challenge) {
-        _fail('CloudflareException: $_expectedUrl');
+        if (!_verifying) {
+          Log.info('MissAV',
+              'Verification in current browser: ${Uri.parse(_expectedUrl).path}');
+          setState(() {
+            _verifying = true;
+            _error = null;
+          });
+        }
         return;
+      }
+      if (_verifying) {
+        Log.info('MissAV',
+            'Verification document cleared: ${Uri.parse(_expectedUrl).path}');
+        _started = DateTime.now();
+        _stable = 0;
+        _lastCount = -1;
+        setState(() => _verifying = false);
       }
       final url = snapshot['url'];
       if (url is! String || snapshot['ready'] == 'loading') return;
@@ -400,10 +440,8 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
         _fail('Login expired');
         return;
       }
-      // A redirect may change dm, but must still refer to this route and query.
-      String route(Uri u) => u.path
-          .replaceFirst(RegExp(r'^/dm\d+(?=/)'), '')
-          .replaceFirst(RegExp(r'/$'), '');
+      // Site redirects may change dm or language, never the requested content.
+      String route(Uri u) => MissAvSite.routeKey(u.toString());
       final expected = Uri.parse(_expectedUrl);
       if (route(uri) != route(expected) ||
           expected.queryParameters.entries.any((e) =>
@@ -412,9 +450,10 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       final count = snapshot['cards'] is int ? snapshot['cards'] as int : 0;
       _stable = count == _lastCount ? _stable + 1 : 0;
       _lastCount = count;
-      if (snapshot['loading'] == true ||
+      if (snapshot['loading'] == true && (_loadingMore || count == 0) ||
           _stable < 2 ||
-          elapsed < const Duration(seconds: 4)) return;
+          DateTime.now().difference(_started) < const Duration(seconds: 4))
+        return;
       if (count == 0 &&
           snapshot['hasListHost'] != true &&
           snapshot['sdkReady'] != true) return;
@@ -434,6 +473,38 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       widget.onNavigation?.call(MissAvParser.navigation(
           snapshot['navigation'] as String? ?? '',
           pageUrl: url));
+      if (!_captured && SingleInstanceCookieJar.instance != null) {
+        _captured = true;
+        try {
+          final cookies =
+              await controller.getHttpCookies(MissAvNetwork.baseUrl);
+          if (!_current(run)) return;
+          final userAgent =
+              await controller.getUA().timeout(const Duration(seconds: 3));
+          if (!_current(run)) return;
+          if (userAgent?.trim().isNotEmpty == true) {
+            await MissAvNetwork.publishWebSession(
+                source: _network.source!,
+                cookies: cookies,
+                userAgent: userAgent!,
+                authenticated: false,
+                isCurrent: () => _current(run));
+          }
+        } catch (_) {
+          if (!_current(run)) return;
+          Log.warning('MissAV', 'Browser cookie synchronization failed');
+        }
+      }
+      if (!_current(run)) return;
+      _network.browserSessions?.attach(MissAvBrowserConnection(
+          owner: this,
+          source: _network.source!,
+          isCurrent: () =>
+              _current(run) &&
+              !_verifying &&
+              _error == null &&
+              identical(_controller, controller),
+          fetch: (request) => _fetchInBrowser(controller, request)));
       setState(() {
         _append(values);
         _loading = false;
@@ -442,13 +513,10 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
         _next = MissAvParser.siteUrl(snapshot['next'] as String?, base: url);
         _more = snapshot['more'] == true || _next != null;
       });
-      if (!_captured) {
-        _captured = true;
-        final cookies = await controller.getHttpCookies(MissAvNetwork.baseUrl);
-        if (_current(run)) MissAvNetwork.captureCookieList(cookies);
-      }
+      Log.info('MissAV', 'Browser list ready: ${uri.path}; cards=$count');
     } catch (_) {
       if (_current(run) &&
+          !_verifying &&
           DateTime.now().difference(_started) > const Duration(seconds: 25))
         _fail('网页数据读取失败');
     } finally {
@@ -456,8 +524,68 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     }
   }
 
+  Future<MissAvBrowserResponse> _fetchInBrowser(
+      InAppWebViewController controller, MissAvBrowserRequest request) async {
+    final id = ++_browserRequestId;
+    var pending = true;
+    unawaited(request.cancelToken.whenCancel.then((_) async {
+      if (!pending) return;
+      try {
+        await controller.evaluateJavascript(
+            source: 'window.__picaMissAvRequests?.get($id)?.abort();');
+      } catch (_) {}
+    }));
+    final data = request.data;
+    final body = data == null
+        ? null
+        : data is String
+            ? data
+            : request.form && data is Map
+                ? Uri(
+                    queryParameters: data
+                        .map((key, value) => MapEntry('$key', '$value'))).query
+                : jsonEncode(data);
+    try {
+      Log.info('MissAV',
+          'Browser request: ${request.method} ${Uri.parse(request.url).path}');
+      final result = await controller
+          .callAsyncJavaScript(functionBody: missAvBrowserFetch, arguments: {
+        'url': request.url,
+        'method': request.method,
+        'headers': {
+          if (data != null)
+            'Content-Type': request.form
+                ? Headers.formUrlEncodedContentType
+                : Headers.jsonContentType,
+          ...request.headers
+        },
+        'body': body,
+        'requestId': id,
+        'timeoutMs': request.timeout.inMilliseconds
+      }).timeout(request.timeout + const Duration(seconds: 3));
+      final value = result?.value;
+      if (result?.error != null ||
+          value is! Map ||
+          value['url'] is! String ||
+          value['body'] is! String ||
+          value['status'] is! int) {
+        throw StateError('Invalid browser response');
+      }
+      Log.info('MissAV',
+          'Browser response: ${request.method} ${Uri.parse(request.url).path}; HTTP ${value['status']}');
+      return MissAvBrowserResponse(
+          url: value['url'] as String,
+          status: value['status'] as int,
+          body: value['body'] as String,
+          challenge: value['challenge'] == true);
+    } finally {
+      pending = false;
+    }
+  }
+
   Future<void> _nextPage() async {
-    if (_loading || !_more || !_network.available) return;
+    if (_loading || !_more || _removingId != null || !_network.available)
+      return;
     if (!widget.rendered) {
       await _load();
       return;
@@ -493,6 +621,8 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   }
 
   Future<void> _refresh() async {
+    if (_removingId != null) return;
+    _network.browserSessions?.detach(this);
     if (!widget.rendered) {
       await _load(reset: true);
       return;
@@ -519,8 +649,43 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       _next = null;
       _expectedUrl = _initialUrl;
       _browserPrepared = false;
+      _verifying = false;
     });
     await _prepareBrowser();
+  }
+
+  Future<void> _removeFavorite(MissAvVideoBrief video) async {
+    if (_removingId != null || !_network.available) return;
+    final run = _generation;
+    final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+                title: const Text('取消收藏'),
+                content: Text(video.title),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.of(context).pop(false),
+                      child: const Text('取消')),
+                  FilledButton.icon(
+                      onPressed: () => Navigator.of(context).pop(true),
+                      icon: const Icon(Icons.bookmark_remove_outlined),
+                      label: const Text('取消收藏')),
+                ]));
+    if (confirmed != true || !_current(run) || _removingId != null) return;
+    setState(() {
+      _removingId = video.id;
+      _error = null;
+    });
+    final result = await _network.mutateFavorite(video.url, false);
+    if (!_current(run)) return;
+    setState(() {
+      _removingId = null;
+      if (result.error) {
+        _error = result.errorMessage;
+      } else {
+        _videos.removeWhere((value) => value.id == video.id);
+      }
+    });
   }
 
   void _retry() =>
@@ -542,7 +707,9 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
           _initialUrl.isNotEmpty)
         Positioned.fill(
             child: IgnorePointer(
+                ignoring: !_verifying,
                 child: ExcludeSemantics(
+                    excluding: !_verifying,
                     child: AppWebview(
                         key: ValueKey(key),
                         embedded: true,
@@ -554,68 +721,77 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
                         onNavigation: (url) =>
                             url != 'about:blank' &&
                             MissAvParser.siteUrl(url) == null)))),
-      Positioned.fill(
-          child: Material(
-              color: Theme.of(context).scaffoldBackgroundColor,
-              child: RefreshIndicator(
-                  onRefresh: _refresh,
-                  child: CustomScrollView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      slivers: [
-                        if (widget.header != null) widget.header!,
-                        if (_favorites)
+      if (!_verifying)
+        Positioned.fill(
+            child: Material(
+                color: Theme.of(context).scaffoldBackgroundColor,
+                child: RefreshIndicator(
+                    onRefresh: _refresh,
+                    child: CustomScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        slivers: [
+                          if (widget.header != null) widget.header!,
+                          if (_favorites)
+                            SliverToBoxAdapter(
+                                child: Align(
+                                    alignment: Alignment.centerRight,
+                                    child: TextButton.icon(
+                                        onPressed: _login,
+                                        icon: const Icon(Icons.login),
+                                        label: const Text('网页登录')))),
+                          SliverPadding(
+                              padding: const EdgeInsets.all(16),
+                              sliver: MissAvGrid(
+                                  videos: _videos,
+                                  onRemove: _favorites
+                                      ? (video) =>
+                                          unawaited(_removeFavorite(video))
+                                      : null,
+                                  removingId: _removingId,
+                                  onReturn: _favorites
+                                      ? () => unawaited(_refresh())
+                                      : null)),
                           SliverToBoxAdapter(
-                              child: Align(
-                                  alignment: Alignment.centerRight,
-                                  child: TextButton.icon(
-                                      onPressed: _login,
-                                      icon: const Icon(Icons.login),
-                                      label: const Text('网页登录')))),
-                        SliverPadding(
-                            padding: const EdgeInsets.all(16),
-                            sliver: MissAvGrid(
-                                videos: _videos,
-                                onReturn: _favorites
-                                    ? () => unawaited(_refresh())
-                                    : null)),
-                        SliverToBoxAdapter(
-                            child: Padding(
-                                padding: const EdgeInsets.all(16),
-                                child: _error != null
-                                    ? Column(children: [
-                                        SizedBox(
-                                            height: 200,
-                                            child: NetworkError(
-                                                message: _error!,
-                                                retry: _network.available
-                                                    ? _retry
-                                                    : null,
-                                                withAppbar: false)),
-                                        if (!_favorites &&
-                                            _error!
-                                                .toLowerCase()
-                                                .contains('login'))
-                                          TextButton.icon(
-                                              onPressed: _login,
-                                              icon: const Icon(Icons.login),
-                                              label: const Text('登录')),
-                                      ])
-                                    : _loading
-                                        ? const Center(
-                                            child: CircularProgressIndicator())
-                                        : _videos.isEmpty
-                                            ? const Center(child: Text('没有结果'))
-                                            : _more
-                                                ? Center(
-                                                    child: IconButton(
-                                                        key: const Key(
-                                                            'missav-load-more'),
-                                                        tooltip: '下一页',
-                                                        onPressed: _nextPage,
-                                                        icon: const Icon(
-                                                            Icons.expand_more)))
-                                                : const SizedBox(height: 24))),
-                      ])))),
+                              child: Padding(
+                                  padding: const EdgeInsets.all(16),
+                                  child: _error != null
+                                      ? Column(children: [
+                                          SizedBox(
+                                              height: 200,
+                                              child: NetworkError(
+                                                  message: _error!,
+                                                  retry: _network.available
+                                                      ? _retry
+                                                      : null,
+                                                  withAppbar: false)),
+                                          if (!_favorites &&
+                                              _error!
+                                                  .toLowerCase()
+                                                  .contains('login'))
+                                            TextButton.icon(
+                                                onPressed: _login,
+                                                icon: const Icon(Icons.login),
+                                                label: const Text('登录')),
+                                        ])
+                                      : _loading
+                                          ? const Center(
+                                              child:
+                                                  CircularProgressIndicator())
+                                          : _videos.isEmpty
+                                              ? const Center(
+                                                  child: Text('没有结果'))
+                                              : _more
+                                                  ? Center(
+                                                      child: IconButton(
+                                                          key: const Key(
+                                                              'missav-load-more'),
+                                                          tooltip: '下一页',
+                                                          onPressed: _nextPage,
+                                                          icon: const Icon(Icons
+                                                              .expand_more)))
+                                                  : const SizedBox(
+                                                      height: 24))),
+                        ])))),
     ]);
   }
 }

@@ -93,6 +93,31 @@ void main() {
           }),
       );
 
+  test('anonymous rendered page publishes cookies with its real browser UA',
+      () async {
+    final browserSource = _WebSessionSource();
+    ComicSource.sources = [browserSource];
+    final published = await MissAvNetwork.publishWebSession(
+        source: browserSource,
+        cookies: [Cookie('cf_clearance', 'verified')..domain = 'missav.ai'],
+        userAgent: 'Actual WebView UA',
+        authenticated: false,
+        isCurrent: () => true);
+    expect(published, isTrue);
+    expect(browserSource.data['account'], isNull);
+    expect(browserSource.data['userAgent'], 'Actual WebView UA');
+    final client = MissAvNetwork.forTesting(
+        source: browserSource,
+        dioFactory: (options) => Dio(options)
+          ..httpClientAdapter = _Adapter((request) {
+            expect(request.headers['User-Agent'], 'Actual WebView UA');
+            expect(
+                request.headers['Cookie'], contains('cf_clearance=verified'));
+            return ResponseBody.fromString(_listFixture, 200);
+          }));
+    expect((await client.getList('/cn/new', 1)).error, isFalse);
+  });
+
   test('list challenge exposes verification and retry reuses cookies and UA',
       () async {
     final client = network((request) => requests.length == 1

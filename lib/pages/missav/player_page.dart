@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
@@ -28,6 +29,8 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   bool _reading = false,
       _ready = false,
       _hasMedia = false,
+      _verifying = false,
+      _playingLogged = false,
       _fullscreen = false,
       _active = true;
   Future<void> _systemUi = Future<void>.value();
@@ -86,6 +89,9 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     _started = DateTime.now();
     _ready = false;
     _hasMedia = false;
+    _verifying = false;
+    _playingLogged = false;
+    Log.info('MissAV', 'Player attached: ${widget.video.brief.id}');
     _documentGate = MissAvDocumentGate();
     _poll?.cancel();
     _poll =
@@ -104,14 +110,27 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
           .evaluateJavascript(source: missAvPlayerBootstrap)
           .timeout(const Duration(seconds: 3)));
       if (!mounted || run != _generation) return;
+      if (result?['challenge'] == true) {
+        if (!_verifying) {
+          Log.info('MissAV', 'Verification in player browser');
+          setState(() {
+            _verifying = true;
+            _ready = false;
+            _hasMedia = false;
+            _playingLogged = false;
+          });
+        }
+        return;
+      }
       final document = _documentGate.inspect(result ?? {'pending': true});
       if (document == MissAvDocumentState.foreign) {
         _fail('播放器跳转到其他站点');
         return;
       }
-      if (document == MissAvDocumentState.challenge) {
-        _fail('CloudflareException: ${widget.video.url}');
-        return;
+      if (_verifying && document == MissAvDocumentState.ready) {
+        _started = DateTime.now();
+        setState(() => _verifying = false);
+        Log.info('MissAV', 'Player verification document cleared');
       }
       if (document == MissAvDocumentState.ready && result?['error'] is String) {
         _fail(result!['error'] as String);
@@ -119,16 +138,35 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       }
       if (document == MissAvDocumentState.ready &&
           result?['initialized'] == true) {
-        if (!_ready) setState(() => _ready = true);
+        if (!_ready) {
+          Log.info('MissAV', 'Player initialized');
+          setState(() => _ready = true);
+        }
       }
-      if (result?['ready'] == true) _hasMedia = true;
-      if (!_hasMedia &&
+      if (!_hasMedia && result?['ready'] == true) {
+        _hasMedia = true;
+        Log.info(
+            'MissAV', 'Player media ready; state=${result?['readyState']}');
+      }
+      if (!_playingLogged &&
+          result?['paused'] == false &&
+          (result?['currentTime'] as num? ?? 0) > 0 &&
+          (result?['width'] as num? ?? 0) > 0) {
+        _playingLogged = true;
+        Log.info(
+            'MissAV',
+            'Player progressing; '
+                '${result?['width']}x${result?['height']}');
+      }
+      if (!_verifying &&
+          !_hasMedia &&
           DateTime.now().difference(_started) > const Duration(seconds: 30)) {
         _fail('播放源加载超时');
       }
     } catch (_) {
       if (mounted &&
           run == _generation &&
+          !_verifying &&
           !_hasMedia &&
           DateTime.now().difference(_started) > const Duration(seconds: 30)) {
         _fail('播放器初始化失败');
@@ -140,6 +178,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
 
   void _fail(String message) {
     _poll?.cancel();
+    Log.warning('MissAV', 'Player failed: $message');
     unawaited(_pause());
     setState(() => _error = message);
   }
@@ -176,6 +215,9 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     setState(() {
       _error = null;
       _ready = false;
+      _hasMedia = false;
+      _verifying = false;
+      _playingLogged = false;
       _controller = null;
       _browserPrepared = false;
       ++_webviewKey;
@@ -257,7 +299,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
                           message: _error!,
                           retry: widget.network.available ? _retry : null,
                           withAppbar: false))
-                else if (!_ready)
+                else if (!_ready && !_verifying)
                   const Positioned.fill(
                       child: ColoredBox(
                           color: Colors.black,

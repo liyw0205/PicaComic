@@ -52,9 +52,16 @@ class MissAvVideoTile extends ComicTile {
 }
 
 class MissAvGrid extends StatelessWidget {
-  const MissAvGrid({required this.videos, this.onReturn, super.key});
+  const MissAvGrid(
+      {required this.videos,
+      this.onReturn,
+      this.onRemove,
+      this.removingId,
+      super.key});
   final List<MissAvVideoBrief> videos;
   final VoidCallback? onReturn;
+  final ValueChanged<MissAvVideoBrief>? onRemove;
+  final String? removingId;
 
   @override
   Widget build(BuildContext context) =>
@@ -119,6 +126,25 @@ class MissAvGrid extends StatelessWidget {
                                                     style: const TextStyle(
                                                         color: Colors.white,
                                                         fontSize: 11))))),
+                                  if (onRemove != null)
+                                    Positioned(
+                                        right: 4,
+                                        top: 4,
+                                        child: IconButton.filledTonal(
+                                            key: ValueKey(
+                                                'missav-remove-${visible[i].id}'),
+                                            tooltip: '取消收藏',
+                                            onPressed: removingId != null
+                                                ? null
+                                                : () => onRemove!(visible[i]),
+                                            icon: removingId == visible[i].id
+                                                ? const SizedBox.square(
+                                                    dimension: 20,
+                                                    child:
+                                                        CircularProgressIndicator(
+                                                            strokeWidth: 2))
+                                                : const Icon(Icons
+                                                    .bookmark_remove_outlined))),
                                 ]))),
                         const SizedBox(height: 6),
                         Text(visible[i].title,

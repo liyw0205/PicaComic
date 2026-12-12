@@ -33,11 +33,12 @@ class ShowImagePage extends StatelessWidget {
 }
 
 class ShowImagePageWithHero extends StatelessWidget {
-  const ShowImagePageWithHero(this.url, this.tag, {super.key});
+  const ShowImagePageWithHero(this.url, this.tag, {this.headers, super.key});
 
   final String url;
 
   final String tag;
+  final Map<String, String>? headers;
 
   @override
   Widget build(BuildContext context) {
@@ -61,7 +62,7 @@ class ShowImagePageWithHero extends StatelessWidget {
         tag: tag,
         child: PhotoView(
           minScale: PhotoViewComputedScale.contained * 0.9,
-          imageProvider: CachedImageProvider(url),
+          imageProvider: CachedImageProvider(url, headers: headers),
           loadingBuilder: (context, event) {
             return Container(
               decoration: const BoxDecoration(color: Colors.black),

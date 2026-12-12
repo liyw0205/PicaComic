@@ -20,6 +20,11 @@ String cloudflareVerificationScript(Uri uri) =>
     "return false; "
     "const status = navigation && navigation.responseStatus; "
     "if (status && (status < 200 || status >= 400)) return false; "
+    "const title = document.title.trim(); "
+    "const errorPage = document.querySelector('#cf-error-details'); "
+    "if (/\\b5\\d\\d\\s*:/i.test(title) || "
+    "(errorPage && /Error code\\s*5\\d\\d/i.test(errorPage.textContent))) "
+    "return false; "
     'return !/$_cloudflareChallengeTitlePattern/i.test(document.title.trim()) && '
     "!document.querySelector('script[src*=\"/cdn-cgi/challenge-platform/\"]"
     "[src*=\"/orchestrate/chl_page/\"]') && "
