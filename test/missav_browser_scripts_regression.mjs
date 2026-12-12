@@ -149,8 +149,11 @@ const userContext = {...browseContext, window: {Alpine: {$data: () => ({user: {i
 assert.equal(vm.runInNewContext(authScript, userContext), true,
   'authenticated Alpine user is detected even when the account menu is closed');
 assert.equal(vm.runInNewContext(authScript, {...userContext,
-  window: {Alpine: {$data: () => ({user: {name: null}})}}}), false,
-  'an anonymous user-shaped template is not an authenticated identity');
+  window: {Alpine: {$data: () => ({user: {name: null}})}}}), true,
+  'the observed unnamed user object is still an authenticated account');
+assert.equal(vm.runInNewContext(authScript, {...userContext,
+  window: {Alpine: {$data: () => ({user: null})}}}), false,
+  'an anonymous null user must not complete login');
 const logoutButton = {textContent: '退出登录', attributes: [{name: '@click', value: 'logout()'}],
   getClientRects: () => [{}], getAttribute: () => '', tagName: 'BUTTON'};
 assert.equal(vm.runInNewContext(authScript, {...browseContext,

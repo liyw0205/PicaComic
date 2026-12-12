@@ -57,9 +57,7 @@ const missAvAuthenticated = r'''(() => {
       if (data && 'user' in data) {
         const user = data.user;
         if (user && typeof user === 'object' && !Array.isArray(user) &&
-            ['id','uuid','user_uuid','email','username'].some(key =>
-              typeof user[key] === 'number' ? user[key] > 0 :
-              typeof user[key] === 'string' && user[key].trim())) return true;
+            Object.keys(user).length) return true;
       }
     } catch {}
   }
