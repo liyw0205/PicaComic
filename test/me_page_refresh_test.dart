@@ -120,15 +120,17 @@ void main() {
       final previousSources = ComicSource.sources;
       addTearDown(() => ComicSource.sources = previousSources);
       late ComicSource source;
-      source = ComicSource.named(
-        name: 'Fixture account',
-        key: 'me-page-account',
-        filePath: 'built-in',
-        account: AccountConfig.named(
-          onLogin: (_) async => source.data['account'] = ['user', 'password'],
-          logout: () {},
-        ),
-      );
+      // The save queue must belong to the same real-I/O zone as the action.
+      source = (await tester.runAsync(() async => ComicSource.named(
+            name: 'Fixture account',
+            key: 'me-page-account',
+            filePath: 'built-in',
+            account: AccountConfig.named(
+              onLogin: (_) async =>
+                  source.data['account'] = ['user', 'password'],
+              logout: () {},
+            ),
+          )))!;
       if (logout) source.data['account'] = ['user', 'password'];
       ComicSource.sources = [source];
       await openMe(tester);
@@ -142,6 +144,12 @@ void main() {
       await tester.runAsync(() async => action());
       await tester.pumpAndSettle();
       expect(source.isLogin, !logout);
+      if (logout) {
+        final saved = await tester.runAsync(() async => jsonDecode(
+            await File('${App.dataPath}/comic_source/${source.key}.data')
+                .readAsString()));
+        expect(saved['account'], isNull);
+      }
       App.navigatorKey.currentState!.pop();
       await tester.pumpAndSettle();
       expect(find.byType(AccountsPage), findsNothing);
