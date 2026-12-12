@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
@@ -11,14 +14,73 @@ import 'package:video_player_platform_interface/video_player_platform_interface.
 
 import 'support/rule34video_player_fakes.dart';
 
+class _PreviewPlatform extends FakeR34Platform {
+  bool _mixWithOthers = false;
+  final mixing = <int, bool>{};
+  final running = <int>{};
+
+  @override
+  Future<void> setMixWithOthers(bool mixWithOthers) async {
+    _mixWithOthers = mixWithOthers;
+  }
+
+  @override
+  Future<int?> createWithOptions(VideoCreationOptions options) async {
+    final mixWithOthers = _mixWithOthers;
+    final id = await super.createWithOptions(options);
+    if (id != null) mixing[id] = mixWithOthers;
+    return id;
+  }
+
+  @override
+  Future<void> play(int playerId) async {
+    await super.play(playerId);
+    // Native audio-focus loss can stop frames without updating Dart's button.
+    if (mixing[playerId] != true) running.clear();
+    running.add(playerId);
+  }
+
+  @override
+  Future<void> pause(int playerId) async {
+    running.remove(playerId);
+    await super.pause(playerId);
+  }
+
+  @override
+  Future<void> dispose(int playerId) async {
+    running.remove(playerId);
+    await super.dispose(playerId);
+  }
+
+  void advance(Duration duration) {
+    for (final id in running) {
+      positions[id] = positions[id]! + duration;
+    }
+  }
+}
+
 class _PreviewImages implements ImageManager {
   final pixel = base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==');
+  final gif = _animatedGif();
+
+  static Uint8List _animatedGif() {
+    final encoder = img.GifEncoder();
+    final palette = img.PaletteUint8(2, 3)
+      ..setRgb(0, 255, 0, 0)
+      ..setRgb(1, 0, 255, 0);
+    for (final index in [0, 1]) {
+      final frame = img.Image(width: 1, height: 1, palette: palette)
+        ..setPixelIndex(0, 0, index);
+      encoder.addFrame(frame, duration: 10);
+    }
+    return encoder.finish()!;
+  }
 
   @override
   Stream<DownloadProgress> getImage(String url,
       [Map<String, String>? headers]) async* {
-    yield DownloadProgress(1, 1, url, '', pixel);
+    yield DownloadProgress(1, 1, url, '', url.endsWith('.gif') ? gif : pixel);
   }
 
   @override
@@ -42,12 +104,43 @@ Future<void> _waitForPreview(bool Function() ready) async {
   throw StateError('Preview fixture did not reach the expected branch');
 }
 
+Future<List<int>?> _gifPixel(WidgetTester tester, String id) async {
+  final images = find.descendant(
+      of: find.byKey(ValueKey('missav-video-$id')),
+      matching: find.byType(RawImage));
+  if (images.evaluate().isEmpty) return null;
+  final image = tester.widget<RawImage>(images.first).image;
+  if (image == null) return null;
+  final bytes = await tester
+      .runAsync(() => image.toByteData(format: ui.ImageByteFormat.rawRgba));
+  if (bytes == null) return null;
+  return bytes.buffer.asUint8List(bytes.offsetInBytes, 4).toList();
+}
+
+Future<void> _expectGifFrames(WidgetTester tester, List<String> ids) async {
+  final pixels = {for (final id in ids) id: <String>{}};
+  for (var attempt = 0; attempt < 40; attempt++) {
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 2)));
+    await tester.pump(const Duration(milliseconds: 50));
+    for (final id in ids) {
+      final pixel = await _gifPixel(tester, id);
+      if (pixel != null) pixels[id]!.add(pixel.join(','));
+    }
+    if (pixels.values.every((frames) => frames.length >= 2)) return;
+  }
+  for (final entry in pixels.entries) {
+    expect(entry.value, hasLength(2),
+        reason: '${entry.key} must keep rendering different frame pixels');
+  }
+}
+
 void main() {
   late Appdata previousData;
   late List<ComicSource> previousSources;
   late VideoPlayerPlatform previousPlatform;
   late ImageManager? previousImages;
-  late FakeR34Platform platform;
+  late _PreviewPlatform platform;
 
   setUp(() {
     previousData = appdata;
@@ -60,7 +153,7 @@ void main() {
       ComicSource.named(name: 'MissAV', key: missavKey, filePath: 'built-in')
         ..data['userAgent'] = 'Preview fixture UA'
     ];
-    platform = FakeR34Platform();
+    platform = _PreviewPlatform();
     VideoPlayerPlatform.instance = platform;
   });
 
@@ -130,12 +223,23 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(platform.disposed, isEmpty);
     expect(platform.played, [1, 2]);
+    expect(platform.mixing, {1: true, 2: true});
+    expect(platform.running, {1, 2});
+    final before = Map<int, Duration>.of(platform.positions);
+    platform.advance(const Duration(seconds: 1));
+    for (final id in [1, 2]) {
+      expect(platform.positions[id], before[id]! + const Duration(seconds: 1));
+    }
     await toggle(tester, 'ssis-001');
     expect(find.byTooltip('停止预览'), findsOneWidget);
     await tester
         .runAsync(() => _waitForPreview(() => platform.disposed.contains(1)));
     expect(platform.disposed, contains(1));
     expect(platform.disposed, isNot(contains(2)));
+    expect(platform.running, {2});
+    final secondPosition = platform.positions[2]!;
+    platform.advance(const Duration(seconds: 1));
+    expect(platform.positions[2], secondPosition + const Duration(seconds: 1));
     await tester.pumpWidget(const SizedBox());
     await tester
         .runAsync(() => _waitForPreview(() => platform.disposed.contains(2)));
@@ -230,7 +334,7 @@ void main() {
     await toggle(tester, 'ssis-003');
     expect(platform.sources, isEmpty);
     expect(find.byTooltip('停止预览'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 5));
+    await _expectGifFrames(tester, ['ssis-003']);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
     expect(tester.takeException(), isNull);
@@ -255,11 +359,14 @@ void main() {
           ]),
         ]))));
     await toggle(tester, 'ssis-003');
+    await _expectGifFrames(tester, ['ssis-003']);
     await toggle(tester, 'ssis-004');
     expect(find.byTooltip('停止预览'), findsNWidgets(2));
     expect(platform.sources, isEmpty);
+    await _expectGifFrames(tester, ['ssis-003', 'ssis-004']);
     await toggle(tester, 'ssis-003');
     expect(find.byTooltip('停止预览'), findsOneWidget);
+    await _expectGifFrames(tester, ['ssis-004']);
     await stop(tester);
     await tester.pump();
     expect(find.byTooltip('停止预览'), findsNothing);
@@ -281,6 +388,7 @@ void main() {
     expect(find.byTooltip('停止预览'), findsNWidgets(2));
     expect(platform.played, [1, 2]);
     expect(platform.disposed, isEmpty);
+    expect(platform.running, {1, 2});
     await stop(tester);
     await tester.pump();
     expect(platform.disposed, containsAll([1, 2]));

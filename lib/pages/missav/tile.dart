@@ -129,7 +129,9 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
     final controller = _isGif(video)
         ? null
         : VideoPlayerController.networkUrl(Uri.parse(url),
-            httpHeaders: missAvImageHeaders);
+            httpHeaders: missAvImageHeaders,
+            // Muting alone does not prevent Android from taking audio focus.
+            videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
     final preview = _MissAvPreview(url, controller)
       ..loading = controller != null;
     setState(() => _previews[video.id] = preview);
