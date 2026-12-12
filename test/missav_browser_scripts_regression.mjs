@@ -21,6 +21,7 @@ const advance = (milliseconds) => {
   }
 };
 const video = {
+  style: {},
   readyState: 1,
   controls: false,
   src: '',
@@ -41,6 +42,7 @@ const video = {
 };
 video.closest = (selector) => selector === '.plyr' ? uiHost : null;
 const host = {
+  getBoundingClientRect: () => video.getBoundingClientRect(),
   style: { setProperty() {} },
   parentElement: null,
   addEventListener(name, callback, options) {
@@ -304,6 +306,32 @@ assert.equal(vm.runInNewContext(recommendationScript, {
   ...browseContext, document: {...browseContext.document, querySelector: () => null},
 }), false, 'missing recommendations remain retryable while the SDK initializes');
 
+let sameDetailLoads = 0;
+const detailData = {numberNextRecommsCalls: 2, loading: false,
+  loadMore(index) {assert.equal(index, 0); sameDetailLoads++;}};
+const unrelatedOwner = {getAttribute: () => 'otherList', querySelector: () => null};
+const detailOwner = {getAttribute: () => 'recommendations',
+  querySelector: () => null, querySelectorAll: () => [], scrollIntoView() {}};
+const sameDetailContext = {...browseContext, Date: {now: () => clock},
+  window: {Alpine: {$data: owner => owner === detailOwner ? detailData :
+    {loadMore() {assert.fail('must not trigger an unrelated list');}}}},
+  document: {...browseContext.document, querySelector: () => null,
+    querySelectorAll: selector => selector === '[x-data]' ? [unrelatedOwner, detailOwner] : []},
+};
+assert.equal(vm.runInNewContext(recommendationScript, sameDetailContext), true);
+assert.equal(sameDetailContext.window.__picaMissAvRecommendationHost, detailOwner);
+advance(3000);
+assert.equal(vm.runInNewContext(recommendationScript, sameDetailContext), true);
+assert.equal(sameDetailLoads, 1, 'a stalled intersection triggers the current detail owner once');
+vm.runInNewContext(recommendationScript, sameDetailContext);
+assert.equal(sameDetailLoads, 1);
+assert.equal(vm.runInNewContext(script('missAvBrowseMore'), sameDetailContext), true);
+assert.equal(sameDetailLoads, 2, 'load-more must use the same detail recommendation owner');
+detailData.numberNextRecommsCalls = 0;
+const exhaustedDetail = JSON.parse(vm.runInNewContext(script('missAvBrowseSnapshot'), sameDetailContext));
+assert.equal(exhaustedDetail.hasListHost, true);
+assert.equal(exhaustedDetail.more, false, 'the detail owner controls exhaustion, not unrelated loaders');
+
 assert.deepEqual(evaluate('missAvPlayerBootstrap'), { ready: false });
 assert.equal(engine.loadCalls.length, 0, 'must wait for source to exist');
 
@@ -375,7 +403,7 @@ assert.equal(video.pauseCalls, 1);
 assert.equal(context.window.__picaMissAvPlayer.suspended, true);
 
 const event = (x, overrides = {}) => ({
-  target: video, pointerId: 1, isPrimary: true, clientX: x, clientY: 200,
+  target: video, pointerId: 1, isPrimary: true, clientX: x, clientY: 270,
   prevented: false, stopped: false,
   preventDefault() { this.prevented = true; },
   stopImmediatePropagation() { this.stopped = true; },
@@ -422,6 +450,22 @@ for (const fullscreen of [null, host]) {
     assert.equal(video.playbackRate, 1.5, 'release restores the actual original speed');
   }
 }
+
+resetGestures();
+context.document.fullscreenElement = null;
+assert.equal(control('fullscreen', true), true, 'Flutter fullscreen also enables zoom');
+press(460, {clientY: 200}); release(460, {clientY: 200}); advance(100);
+press(460, {clientY: 200}); release(460, {clientY: 200});
+assert.equal(context.window.__picaMissAvPlayer.zoom, 1.5);
+assert.match(video.style.transform, /scale\(1.5\)/);
+press(460, {clientY: 200});
+gestureHandlers.get('pointermove')(event(810, {clientY: 600}));
+release(810, {clientY: 600});
+assert.equal(context.window.__picaMissAvPlayer.panX, 225, 'pan is bounded by scaled frame');
+assert.equal(context.window.__picaMissAvPlayer.panY, 125);
+assert.equal(control('fullscreen', false), true);
+assert.equal(context.window.__picaMissAvPlayer.zoom, 1, 'exit restores framing without pausing');
+assert.equal(context.window.__picaMissAvPlayer.panX, 0);
 for (const cancel of ['pointercancel', 'blur', 'visibilitychange']) {
   resetGestures(); video.playbackRate = 0.75;
   press(810); advance(450);
@@ -450,7 +494,7 @@ for (const name of ['click', 'dblclick']) {
   const input = event(460);
   gestureHandlers.get(name)(input);
   assert.equal(input.prevented, true, `${name} cannot invoke Plyr fullscreen or an extra pause`);
-  const controlInput = event(460, {target: {closest: () => ({})}});
+  const controlInput = event(460, {target: {closest: selector => selector.includes('overlaid') ? null : ({})}});
   gestureHandlers.get(name)(controlInput);
   assert.equal(controlInput.prevented, false, 'player controls keep their default behavior');
   assert.equal(controlInput.stopped, false, 'capture handlers must let events reach player control buttons');
@@ -467,6 +511,55 @@ assert.ok(hostRegistrations > previousRegistrations,
 video.currentTime = 30;
 resetGestures(); tap(810); tap(810);
 assert.equal(video.currentTime, 40, 'gestures survive a late player wrapper');
+
+const makeElement = tag => ({
+  tagName: tag.toUpperCase(), attributes: new Map(), children: [], listeners: new Map(),
+  style: {setProperty() {}},
+  setAttribute(name, value) {this.attributes.set(name, value);},
+  getAttribute(name) {return this.attributes.get(name) || null;},
+  appendChild(child) {this.children.push(child); child.parentElement = this;},
+  contains(child) {return child === this || this.children.some(node => node.contains(child));},
+  addEventListener(name, callback) {this.listeners.set(name, callback);},
+  remove() {},
+});
+const bar = makeElement('div'), nativeRewind = makeElement('button');
+nativeRewind.setAttribute('data-plyr', 'rewind');
+const progress = makeElement('div'), mute = makeElement('button'), volume = makeElement('div');
+mute.setAttribute('data-plyr', 'mute');
+volume.appendChild(mute);
+bar.appendChild(progress); bar.appendChild(nativeRewind); bar.appendChild(volume);
+bar.querySelector = selector => {
+  if (selector === 'svg use') return {getAttribute: name => name === 'xlink:href' ? '/sprite.svg#plyr-play' : null};
+  if (selector === '[data-plyr="mute"]') return mute;
+  return bar.children.find(node => selector.includes(`[data-plyr="${node.getAttribute('data-plyr')}"]`) ||
+    selector.includes(`[data-pica-seek="${node.getAttribute('data-pica-seek')}"]`)) || null;
+};
+bar.insertBefore = (button, reference) => {
+  const index = reference === null ? bar.children.length : bar.children.indexOf(reference);
+  assert.notEqual(index, -1, 'the insertion target must be a direct control-bar child');
+  bar.children.splice(index, 0, button);
+};
+let layoutCss;
+context.document.head.appendChild = element => {layoutCss = element.textContent;};
+context.document.createElement = makeElement;
+context.document.createElementNS = (_, tag) => makeElement(tag);
+uiHost = {...host, querySelector: selector => selector === '.plyr__controls' ? bar : null};
+evaluate('missAvPlayerBootstrap');
+evaluate('missAvPlayerBootstrap');
+const seekButtons = bar.children.filter(node => node.getAttribute('data-pica-seek'));
+assert.equal(seekButtons.length, 1, 'the existing rewind is retained; repeated setup adds no duplicates');
+assert.equal(bar.children.includes(nativeRewind), true);
+assert.equal(bar.children.includes(volume), true, 'existing bottom controls remain intact');
+assert.equal(bar.children.indexOf(seekButtons[0]) < bar.children.indexOf(volume), true);
+assert.equal(seekButtons[0].children[0].children[0].getAttribute('href'), '/sprite.svg#plyr-fast-forward',
+  'new seek icons reuse the current Plyr sprite URL');
+assert.match(layoutCss, /flex:1 0 100%/);
+assert.match(layoutCss, /order:-1/);
+assert.match(layoutCss, /\.plyr__volume input\[type=range\]\{min-width:0!important/,
+  'the compact volume slider cannot overflow into settings or fullscreen');
+video.currentTime = 50;
+seekButtons[0].listeners.get('click')({stopPropagation() {}});
+assert.equal(video.currentTime, 60, 'the added bottom control seeks without toggling playback');
 
 const calls = [];
 const requestContext = {

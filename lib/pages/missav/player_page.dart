@@ -239,10 +239,6 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     }
   }
 
-  Future<void> _seek(double offset) async {
-    await _playerCommand('seek', offset);
-  }
-
   Future<void> _pickSubtitle() async {
     final run = _generation;
     try {
@@ -615,6 +611,12 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       if (document == MissAvDocumentState.ready &&
           result?['initialized'] == true) {
         if (!_ready) {
+          await _playerCommand('fullscreen', _fullscreen);
+          if (!_current(run)) return;
+          final primary = Theme.of(context).colorScheme.primary.toARGB32();
+          await _playerCommand('color',
+              '#${(primary & 0xffffff).toRadixString(16).padLeft(6, '0')}');
+          if (!_current(run)) return;
           Log.info('MissAV', 'Player initialized');
           setState(() => _ready = true);
         }
@@ -699,6 +701,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   void _fullscreenChanged(bool value) {
     if (!mounted || _fullscreen == value) return;
     setState(() => _fullscreen = value);
+    unawaited(_playerCommand('fullscreen', value));
     _updateSystemUi(value);
   }
 
@@ -784,17 +787,13 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
           appBar: _fullscreen
               ? null
               : AppBar(
-                  title: Text(widget.video.brief.id.toUpperCase()),
+                  title: Text(
+                      widget.video.brief.title.isEmpty
+                          ? widget.video.brief.id.toUpperCase()
+                          : widget.video.brief.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis),
                   actions: [
-                      IconButton(
-                          tooltip: '后退 10 秒',
-                          onPressed:
-                              _ready ? () => unawaited(_seek(-10)) : null,
-                          icon: const Icon(Icons.replay_10)),
-                      IconButton(
-                          tooltip: '前进 10 秒',
-                          onPressed: _ready ? () => unawaited(_seek(10)) : null,
-                          icon: const Icon(Icons.forward_10)),
                       PopupMenuButton<String>(
                           tooltip: '播放设置',
                           onSelected: _selectPlaybackOption,

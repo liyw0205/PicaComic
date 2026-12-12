@@ -3,7 +3,7 @@ import 'dart:io' as io;
 
 import 'package:dio/dio.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart'
-    show InAppWebViewController;
+    show InAppWebViewController, CookieManager, WebUri;
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
@@ -179,6 +179,23 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
   var sessionSyncInProgress = false;
   var verified = false;
   Timer? sessionPoll;
+  Set<String>? previousClearanceValues;
+  if (App.isMobile) {
+    try {
+      previousClearanceValues = {
+        for (final cookie
+            in SingleInstanceCookieJar.instance?.loadForRequest(uri) ??
+                <io.Cookie>[])
+          if (cookie.name == 'cf_clearance') cookie.value,
+        for (final cookie in await CookieManager.instance()
+            .getCookies(url: WebUri(url))
+            .timeout(const Duration(seconds: 3)))
+          if (cookie.name == 'cf_clearance') cookie.value?.toString() ?? '',
+      };
+    } catch (_) {
+      // Without a trustworthy baseline use the verified-document fallback.
+    }
+  }
 
   void cancelSession() {
     completionGate.tryComplete();
@@ -213,6 +230,7 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
         uri: uri,
         readCookies: readCookies,
         isVerifiedPage: isVerifiedPage,
+        previousClearanceValues: previousClearanceValues,
       );
       if (cookies == null || completionGate.completed || !isCurrent()) return;
       final ua = await readUserAgent().timeout(const Duration(seconds: 3));

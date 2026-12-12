@@ -573,7 +573,8 @@ void main() {
       expect(find.text('信息'), findsOneWidget);
       expect(find.text('题材 / Genres'), findsOneWidget);
       expect(find.byKey(const Key('missav-play')), findsOneWidget);
-      expect(find.text('下载'), findsNothing);
+      expect(find.byKey(const Key('missav-download')), findsOneWidget);
+      expect(find.byKey(const Key('missav-share')), findsOneWidget);
       final tag = find.text('Virtual reality');
       final previousPlatform = InAppWebViewPlatform.instance;
       InAppWebViewPlatform.instance = MissAvTestWebViewPlatform();
@@ -693,7 +694,7 @@ void main() {
     expect(requestsAfterRefresh, 1);
     expect(writes, 1);
     expect(find.text('已收藏'), findsOneWidget);
-    expect(tester.widget<OutlinedButton>(favorite).onPressed, isNull);
+    expect(tester.widget<InkWell>(favorite).onTap, isNull);
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(tester.takeException(), isNull);
   });

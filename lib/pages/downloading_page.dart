@@ -307,10 +307,7 @@ class _DownloadingTileState extends State<_DownloadingTile> {
   String getProgressText() {
     if (pagesCount == null) {
       if (comic == DownloadManager().downloading.first) {
-        return (comic.type == DownloadType.rule34video
-                ? "获取视频信息..."
-                : "获取图片信息...")
-            .tl;
+        return (comic.type.isVideo ? "获取视频信息..." : "获取图片信息...").tl;
       } else {
         return "";
       }

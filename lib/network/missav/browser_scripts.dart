@@ -95,6 +95,30 @@ const missAvAuthenticated = _missAvDocumentGuard +
   });
 })()''';
 
+const missAvDetailSnapshot = _missAvDocumentGuard +
+    r'''(() => {
+  const state=window.__picaMissAvDocumentState();
+  if(state.pending || state.foreign || state.challenge || state.error || state.widget)
+    return JSON.stringify({...state,url:location.href});
+  document.querySelector('video.player')?.pause();
+  return JSON.stringify({url:location.href,html:document.documentElement.outerHTML});
+})()''';
+
+const missAvMediaSnapshot = _missAvDocumentGuard +
+    r'''(() => {
+  const state=window.__picaMissAvDocumentState();
+  if(state.pending || state.foreign || state.challenge || state.error || state.widget)
+    return JSON.stringify(state);
+  document.querySelector('video.player')?.pause();
+  let url=null;
+  try{if(typeof source==='string')url=source;}catch{}
+  try{if(!url && typeof hls!=='undefined')url=hls?.url;}catch{}
+  if(!url)url=window.hls?.url;
+  try{const parsed=new URL(url);if(parsed.protocol==='https:' && !parsed.username && !parsed.password)
+    return JSON.stringify({url:parsed.href});}catch{}
+  return JSON.stringify({pending:true});
+})()''';
+
 const missAvAccountProbe = _missAvDocumentGuard +
     r'''
 const state=window.__picaMissAvDocumentState();
@@ -126,14 +150,28 @@ const missAvPrepareRecommendations = _missAvDocumentGuard +
     r'''(() => {
   const state=window.__picaMissAvDocumentState();
   if(state.pending || state.foreign || state.challenge || state.error || state.widget)return false;
-  if(window.__picaMissAvRecommendationsPositioned)return true;
   const owners=[...document.querySelectorAll('[x-data]')]
-    .filter(e=>{try{return typeof window.Alpine?.$data(e)?.loadMore==='function';}catch{return false;}});
-  const target=document.querySelector('.thumbnail.group') || owners[0];
+    .map(e=>{try{return {element:e,data:window.Alpine?.$data(e)};}catch{return {};}})
+    .filter(x=>typeof x.data?.loadMore==='function');
+  const host=owners.find(x=>'numberNextRecommsCalls' in x.data ||
+    /recomm/i.test(x.element.getAttribute?.('x-data')||'')) ||
+    owners.find(x=>x.element.querySelector?.('.thumbnail.group')) || owners[0];
+  window.__picaMissAvRecommendationHost=host?.element || null;
+  const target=host?.element || document.querySelector('.thumbnail.group');
   if(!target || target===document.body)return false;
-  document.querySelector('video.player')?.pause();
-  target.scrollIntoView({block:'start'});
-  window.__picaMissAvRecommendationsPositioned=true;
+  if(!window.__picaMissAvRecommendationsPositioned){
+    document.querySelector('video.player')?.pause();
+    target.scrollIntoView({block:'start'});
+    window.__picaMissAvRecommendationsPositioned=Date.now();
+  }else if(host && !host.element.querySelector?.('.thumbnail.group') &&
+      Date.now()-window.__picaMissAvRecommendationsPositioned>2500 &&
+      !window.__picaMissAvRecommendationsTriggered &&
+      !Object.entries(host.data).some(([k,v])=>/loading/i.test(k) &&
+        (v===true || Array.isArray(v)&&v.some(x=>x===true)))){
+    window.__picaMissAvRecommendationsTriggered=true;
+    // Trigger the same detail-page owner once if its intersection hook stalls.
+    Promise.resolve(host.data.loadMore(0)).catch(()=>{});
+  }
   return true;
 })()''';
 
@@ -144,13 +182,15 @@ const missAvBrowseSnapshot = _missAvDocumentGuard +
   const state=window.__picaMissAvDocumentState();
   if(state.pending || state.foreign || state.challenge || state.error)
     return JSON.stringify({...state,url:location.href});
-  const cards = [...document.querySelectorAll('.thumbnail.group')];
+  const listRoot=window.__picaMissAvRecommendationHost || document;
+  const cards = [...listRoot.querySelectorAll('.thumbnail.group')];
   const owners = [...document.querySelectorAll('[x-data]')]
     .map(e => {try{return {element:e,data:window.Alpine?.$data(e)};}catch{return {};}}).filter(x => x.data);
   const controls = [...document.querySelectorAll('button,a')].filter(e =>
     [...e.attributes].some(a => /^(?:@|x-on:)/.test(a.name) && /loadMore/.test(a.value))
       && !e.disabled && e.getClientRects().length);
-  const host = owners.find(x => typeof x.data.loadMore === 'function');
+  const host = owners.find(x => x.element===window.__picaMissAvRecommendationHost) ||
+    owners.find(x => typeof x.data.loadMore === 'function');
   const loading = !!host && Object.entries(host.data).some(([k,v]) =>
     /loading/i.test(k) && (v === true || Array.isArray(v) && v.some(v => v === true)));
   const flags = host ? Object.entries(host.data).filter(([k]) => /end|more|reach/i.test(k)) : [];
@@ -194,6 +234,12 @@ const missAvBrowseMore = _missAvDocumentGuard +
     r'''(() => {
   const state=window.__picaMissAvDocumentState();
   if(state.pending || state.foreign || state.challenge || state.error || state.widget)return false;
+  const recommendationHost=window.__picaMissAvRecommendationHost;
+  if(recommendationHost){
+    const data=window.Alpine?.$data(recommendationHost);
+    if(typeof data?.loadMore!=='function')return false;
+    Promise.resolve(data.loadMore(0)).catch(()=>{});return true;
+  }
   const controls=[...document.querySelectorAll('button,a')].filter(e =>
     [...e.attributes].some(a=>/^(?:@|x-on:)/.test(a.name)&&/loadMore/.test(a.value))
       && !e.disabled && e.getClientRects().length);
@@ -291,7 +337,15 @@ const missAvPlayerBootstrap = _missAvDocumentGuard +
   if(!(engine && typeof Hls==='function') && !nativeHls)
     return JSON.stringify({ready:false,waiting:'hls'});
   const state=window.__picaMissAvPlayer={video,error:null,suspended:false,
-    engine,uiReady:false,uiBlocked:false,played:false,networkRetries:0,mediaRetries:0};
+    engine,uiReady:false,uiBlocked:false,played:false,networkRetries:0,mediaRetries:0,
+    fullscreen:window.__picaMissAvFullscreen===true,zoom:1,panX:0,panY:0};
+  state.applyZoom=()=>{
+    const rect=(video.closest('.plyr')||video).getBoundingClientRect();
+    const limitX=rect.width*(state.zoom-1)/2,limitY=rect.height*(state.zoom-1)/2;
+    state.panX=Math.max(-limitX,Math.min(limitX,state.panX));
+    state.panY=Math.max(-limitY,Math.min(limitY,state.panY));
+    video.style.transform=`translate(${state.panX}px,${state.panY}px) scale(${state.zoom})`;
+  };
   const layout=new Map();
   const setStyle=(node,key,value)=>{
     let properties=layout.get(node);
@@ -352,7 +406,7 @@ const missAvPlayerBootstrap = _missAvDocumentGuard +
       const controlTarget=e=>!!e.target?.closest?.('.plyr__controls,.plyr__control,button,input,a,[role="slider"]');
       const area=e=>{
         if(state.uiBlocked || controlTarget(e))return null;
-        const rect=video.getBoundingClientRect();
+        const rect=host.getBoundingClientRect?.()||video.getBoundingClientRect();
         if(rect.width<=0 || rect.height<=0 || e.clientX<rect.left || e.clientX>rect.right ||
             e.clientY<rect.top || e.clientY>rect.bottom)return null;
         if(video.controls && e.clientY>rect.bottom-54)return null;
@@ -363,10 +417,16 @@ const missAvPlayerBootstrap = _missAvDocumentGuard +
         if(video.paused){state.suspended=false;video.play()?.catch(()=>{});}
         else video.pause();
       };
-      const tap=zone=>{
+      const tap=(zone,x,y)=>{
         const now=Date.now();
-        if(lastTap?.zone===zone && now-lastTap.time<=350){
-          if(zone===1){toggle();lastTap=null;}
+        const rect=host.getBoundingClientRect?.()||video.getBoundingClientRect();
+        const center=zone===1 && Math.abs(x-(rect.left+rect.width/2))<=32 &&
+          Math.abs(y-(rect.top+rect.height/2))<=32;
+        const action=zone===1 && (state.fullscreen || document.fullscreenElement) && !center?'zoom':zone;
+        if(lastTap?.zone===action && now-lastTap.time<=350){
+          if(action==='zoom'){
+            state.zoom=state.zoom===1?1.5:1;state.panX=state.panY=0;state.applyZoom();lastTap=null;
+          }else if(zone===1){toggle();lastTap=null;}
           else {
             const duration=video.duration,offset=zone===0?-10:10;
             if(Number.isFinite(duration) && duration>0){
@@ -375,14 +435,15 @@ const missAvPlayerBootstrap = _missAvDocumentGuard +
             }
             lastTap={zone,time:now};
           }
-        }else{lastTap={zone,time:now};controls?.toggleControls?.(true);}
+        }else{lastTap={zone:action,time:now};controls?.toggleControls?.(true);}
       };
       const options={capture:true,passive:false};
       host.addEventListener('pointerdown',e=>{
         const zone=area(e);if(zone===null)return;
         consume(e);
         if(e.isPrimary===false || press){restoreSpeed();return;}
-        press={id:e.pointerId,zone,x:e.clientX,y:e.clientY,moved:false,held:false};
+        press={id:e.pointerId,zone,x:e.clientX,y:e.clientY,moved:false,held:false,
+          panX:state.panX,panY:state.panY};
         host.setPointerCapture?.(e.pointerId);
         if(zone!==1)hold=setTimeout(()=>{
           hold=null;if(!press || press.moved)return;
@@ -397,6 +458,10 @@ const missAvPlayerBootstrap = _missAvDocumentGuard +
           press.moved=true;clearTimeout(hold);hold=null;lastTap=null;
           if(originalSpeed!==null){video.playbackRate=originalSpeed;originalSpeed=null;}
         }
+        if(press.moved && state.zoom>1 && !press.held){
+          state.panX=press.panX+e.clientX-press.x;state.panY=press.panY+e.clientY-press.y;
+          state.applyZoom();
+        }
       },options);
       host.addEventListener('pointerup',e=>{
         if(!press || press.id!==e.pointerId)return;
@@ -404,11 +469,18 @@ const missAvPlayerBootstrap = _missAvDocumentGuard +
         const completed=press;
         clearTimeout(hold);hold=null;press=null;
         if(originalSpeed!==null){video.playbackRate=originalSpeed;originalSpeed=null;}
-        if(!completed.held && !completed.moved && area(e)===completed.zone)tap(completed.zone);
+        if(!completed.held && !completed.moved && area(e)===completed.zone)tap(completed.zone,e.clientX,e.clientY);
       },options);
       host.addEventListener('pointercancel',restoreSpeed,options);
       host.addEventListener('lostpointercapture',()=>{if(press)restoreSpeed();},options);
       for(const event of ['click','dblclick','contextmenu'])host.addEventListener(event,e=>{
+        if(!state.uiBlocked && e.target?.closest?.('.plyr__control--overlaid')){
+          consume(e);
+          if(event==='click' && (!state.overlayTap || Date.now()-state.overlayTap>350)){
+            state.overlayTap=Date.now();toggle();
+          }
+          return;
+        }
         if(area(e)!==null)consume(e);
       },options);
       host.addEventListener('click',e=>{if(!state.uiBlocked)e.stopPropagation();});
@@ -417,8 +489,32 @@ const missAvPlayerBootstrap = _missAvDocumentGuard +
     }
     const style=state.layoutStyle=document.createElement('style');
     style.textContent='html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;background:#000!important;overflow:hidden!important}'+
-      '.plyr{width:100%!important;height:100%!important;max-width:none!important}video{width:100%!important;height:100%!important;object-fit:contain!important}';
+      '.plyr{width:100%!important;height:100%!important;max-width:none!important;overflow:hidden!important}video{width:100%!important;height:100%!important;object-fit:contain!important;transform-origin:center;touch-action:none}'+
+      '.plyr__video-wrapper{width:100%!important;height:100%!important;padding:0!important;overflow:hidden!important}'+
+      '.plyr__controls{flex-wrap:wrap!important;justify-content:flex-start!important;gap:4px!important}.plyr__controls>.plyr__volume{margin-left:auto!important}.plyr__controls>.plyr__progress__container,.plyr__controls>.plyr__progress{order:-1!important;flex:1 0 100%!important;min-width:0!important;margin:0 0 8px!important}'+
+      '.plyr__controls .plyr__volume input[type=range]{min-width:0!important;width:100%!important;flex:1 1 0!important;margin-left:4px!important}'+
+      '.plyr__controls>.plyr__control{flex-shrink:0}.plyr__controls .plyr__time{margin:0 4px!important}'+
+      '@media(max-width:480px){.plyr__controls{padding:12px 8px!important}.plyr__controls .plyr__control{padding:7px!important}.plyr__controls .plyr__control svg{width:18px;height:18px}.plyr__controls .plyr__volume{min-width:0!important;max-width:88px!important}.plyr__controls .plyr__time{font-size:12px!important}}'+
+      '@media(max-width:360px){.plyr__controls .plyr__volume{max-width:56px!important}}';
     document.head.appendChild(style);
+    const bar=host.querySelector?.('.plyr__controls');
+    if(bar)for(const [name,offset,icon,label]of [
+      ['rewind',-10,'rewind','后退 10 秒'],['fast-forward',10,'fast-forward','前进 10 秒']]){
+      if(bar.querySelector(`[data-plyr="${name}"],[data-pica-seek="${offset}"]`))continue;
+      const button=document.createElement('button');button.type='button';button.className='plyr__control';
+      button.setAttribute('data-pica-seek',String(offset));button.setAttribute('aria-label',label);button.title=label;
+      const existingUse=bar.querySelector('svg use');
+      const reference=existingUse?.getAttribute('href') || existingUse?.getAttribute('xlink:href') || '#plyr-play';
+      const prefix=reference.slice(0,reference.lastIndexOf('#')+1) || '#';
+      const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('aria-hidden','true');
+      const use=document.createElementNS('http://www.w3.org/2000/svg','use');use.setAttribute('href',prefix+'plyr-'+icon);
+      svg.appendChild(use);button.appendChild(svg);
+      button.addEventListener('click',e=>{e.stopPropagation();
+        if(Number.isFinite(video.duration)&&video.duration>0){video.currentTime=Math.max(0,Math.min(video.duration,video.currentTime+offset));state.seekRevision=(state.seekRevision||0)+1;}});
+      const mute=bar.querySelector('[data-plyr="mute"]');
+      bar.insertBefore(button,[...bar.children].find(child=>child===mute || child.contains(mute)) || null);
+    }
+    state.applyZoom();
     for(let node=host;node?.parentElement;node=node.parentElement){
       for(const sibling of node.parentElement.children){if(sibling!==node)setStyle(sibling,'display','none');}
       for(const [k,v]of Object.entries({width:'100%',height:'100%',margin:'0',padding:'0',position:'relative','max-width':'none'}))
@@ -477,6 +573,14 @@ const missAvReadPlaybackState = r'''(() => {
 const missAvPlayerControl = r'''(command,value) => {
   if(location.origin!=='https://missav.ai')return false;
   const state=window.__picaMissAvPlayer;
+  if(command==='fullscreen'){
+    window.__picaMissAvFullscreen=value===true;
+    if(state){state.fullscreen=value===true;if(!value){state.zoom=1;state.panX=state.panY=0;state.applyZoom?.();}}
+    return true;
+  }
+  if(command==='color' && /^#[0-9a-f]{6}$/i.test(value)){
+    document.documentElement.style.setProperty('--plyr-color-main',value);return true;
+  }
   const video=state?.video||document.querySelector('video.player');
   if(!video)return false;
   if(command==='seek'||command==='seekTo'){

@@ -8,8 +8,10 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/state_controller.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
 import 'package:pica_comic/network/missav/browser_session.dart';
+import 'package:pica_comic/network/missav/browser_bridge.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
@@ -267,6 +269,7 @@ class MissAvBrowseBody extends StatefulWidget {
 class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   late MissAvNetwork _network = widget.network ?? MissAvNetwork();
   final _videos = <MissAvVideoBrief>[];
+  Future<Map<String, dynamic>?> Function(String, bool)? _sharedRecommendations;
   CancelToken? _request;
   InAppWebViewController? _controller;
   Timer? _poll;
@@ -290,7 +293,6 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   bool _verificationWidget = false;
   bool get _browserInteractive => _verifying || _verificationWidget;
   String _lastSnapshot = 'not received';
-  int _browserRequestId = 0;
   MissAvDocumentGate _documentGate = MissAvDocumentGate();
   bool _current(int run) => mounted && run == _generation && _network.available;
   String get _initialUrl {
@@ -383,6 +385,13 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   void initState() {
     super.initState();
     _append(widget.initialVideos);
+    if (widget.asSliver &&
+        widget.excludeVideoId != null &&
+        _network.available) {
+      _sharedRecommendations = _network.browserSessions
+          ?.forSource(_network.source!)
+          ?.readRecommendations;
+    }
     _network.source?.requestEpoch.addListener(_sourceChanged);
     MissAvNetwork.sessionChanges.addListener(_sessionChanged);
     HistoryManager.readingChanges.addListener(_historyChanged);
@@ -411,6 +420,13 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
         _network.source?.isLogin != true) {
       _loading = false;
       _error = 'Login expired';
+    } else if (widget.asSliver && _videos.isNotEmpty) {
+      // Reuse recommendations already returned with this exact detail page.
+      _loading = false;
+      if (_sharedRecommendations != null)
+        unawaited(_readSharedRecommendations());
+    } else if (_sharedRecommendations != null) {
+      unawaited(_readSharedRecommendations());
     } else if (_freshFavoriteCache) {
       _loading = false;
     } else if (!widget.rendered) {
@@ -425,6 +441,72 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
 
   void _historyChanged() {
     if (mounted && _playbackFilter != MissAvPlaybackFilter.all) setState(() {});
+  }
+
+  Future<void> _readSharedRecommendations({bool more = false}) async {
+    final read = _sharedRecommendations;
+    final id = widget.excludeVideoId;
+    if (read == null || id == null) return;
+    final run = _generation;
+    final started = DateTime.now();
+    var trigger = more;
+    try {
+      while (_current(run)) {
+        final snapshot =
+            await read(id, trigger).timeout(const Duration(seconds: 4));
+        trigger = false;
+        if (!_current(run)) return;
+        if (snapshot?['challenge'] == true) {
+          _fail(CloudflareException(_initialUrl).toString());
+          return;
+        }
+        if (snapshot?['error'] != null || snapshot?['foreign'] == true) {
+          _fail('相关推荐暂时不可用，请重试');
+          return;
+        }
+        if (snapshot?['url'] is String &&
+            MissAvParser.idOf(snapshot!['url'] as String) != id) {
+          _fail('相关推荐页面已变更，请重试');
+          return;
+        }
+        final values = MissAvParser.videoList(
+            snapshot?['html'] as String? ?? '',
+            pageUrl: _initialUrl);
+        final elapsed = DateTime.now().difference(started);
+        if (snapshot?['widget'] == true || snapshot?['pending'] == true) {
+          if (elapsed > const Duration(seconds: 12)) {
+            _fail('相关推荐暂时不可用，请重试');
+            return;
+          }
+        } else if (values.isNotEmpty &&
+                snapshot?['loading'] != true &&
+                (!more ||
+                    snapshot?['more'] != true ||
+                    values.any((v) => !_videos.any((old) => old.id == v.id))) ||
+            snapshot != null &&
+                snapshot['loading'] != true &&
+                snapshot['hasListHost'] == true &&
+                snapshot['more'] != true &&
+                elapsed > const Duration(seconds: 8)) {
+          setState(() {
+            if (!more) _videos.clear();
+            _append(values);
+            _loading = _loadingMore = false;
+            _error = null;
+            _more = snapshot?['more'] == true;
+            _next = null;
+          });
+          return;
+        }
+        if (elapsed > const Duration(seconds: 12)) {
+          _fail('相关推荐加载超时，请重试');
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+    } catch (_) {
+      if (_current(run)) _fail('相关推荐加载失败，请重试');
+    }
   }
 
   Future<void> _prepareBrowser() async {
@@ -570,6 +652,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       setState(() {
         _verifying = false;
         _loading = false;
+        _loadingMore = false;
         _error = message;
       });
   }
@@ -663,15 +746,27 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
               (uri.queryParameters[e.key] ?? (e.key == 'page' ? '1' : null)) !=
               e.value)) return;
       final count = snapshot['cards'] is int ? snapshot['cards'] as int : 0;
+      if (widget.asSliver && count == 0) {
+        if (snapshot['hasListHost'] != true &&
+            elapsed > const Duration(seconds: 8)) {
+          _fail('未找到当前影片的相关推荐，请重试');
+          return;
+        }
+        if (snapshot['more'] == true) {
+          if (elapsed > const Duration(seconds: 12)) _fail('相关推荐暂时不可用，请重试');
+          return;
+        }
+      }
       _stable = count == _lastCount ? _stable + 1 : 0;
       _lastCount = count;
       if (snapshot['loading'] == true && (_loadingMore || count == 0) ||
           _stable < 2 ||
-          DateTime.now().difference(_started) < const Duration(seconds: 4))
-        return;
+          DateTime.now().difference(_started) <
+              Duration(seconds: widget.asSliver ? 2 : 4)) return;
       if (count == 0 &&
           snapshot['hasListHost'] != true &&
-          snapshot['sdkReady'] != true) return;
+          snapshot['sdkReady'] != true &&
+          (!widget.asSliver || elapsed < const Duration(seconds: 8))) return;
       final values = MissAvParser.videoList(snapshot['html'] as String? ?? '',
           pageUrl: url);
       if (count > 0 && values.isEmpty) {
@@ -732,7 +827,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
               _current(run) &&
               _error == null &&
               identical(_controller, controller),
-          fetch: (request) => _fetchInBrowser(controller, request),
+          fetch: (request) => fetchMissAvInBrowser(controller, request),
           invalidate: _stopBrowser));
       setState(() {
         if (!_loadingMore) _videos.clear();
@@ -762,72 +857,17 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     }
   }
 
-  Future<MissAvBrowserResponse> _fetchInBrowser(
-      InAppWebViewController controller, MissAvBrowserRequest request) async {
-    final id = ++_browserRequestId;
-    var pending = true;
-    unawaited(request.cancelToken.whenCancel.then((_) async {
-      if (!pending) return;
-      try {
-        await controller.evaluateJavascript(
-            source: 'window.__picaMissAvRequests?.get($id)?.abort();');
-      } catch (_) {}
-    }));
-    final data = request.data;
-    final body = data == null
-        ? null
-        : data is String
-            ? data
-            : request.form && data is Map
-                ? Uri(
-                    queryParameters: data
-                        .map((key, value) => MapEntry('$key', '$value'))).query
-                : jsonEncode(data);
-    try {
-      Log.info('MissAV',
-          'Browser request: ${request.method} ${Uri.parse(request.url).path}');
-      final result = await controller
-          .callAsyncJavaScript(functionBody: missAvBrowserFetch, arguments: {
-        'url': request.url,
-        'method': request.method,
-        'headers': {
-          if (data != null)
-            'Content-Type': request.form
-                ? Headers.formUrlEncodedContentType
-                : Headers.jsonContentType,
-          ...request.headers
-        },
-        'body': body,
-        'requestId': id,
-        'timeoutMs': request.timeout.inMilliseconds
-      }).timeout(request.timeout + const Duration(seconds: 3));
-      final value = result?.value;
-      if (result?.error != null ||
-          value is! Map ||
-          value['url'] is! String ||
-          value['body'] is! String ||
-          value['status'] is! int) {
-        throw StateError('Invalid browser response');
-      }
-      Log.info('MissAV',
-          'Browser response: ${request.method} ${Uri.parse(request.url).path}; HTTP ${value['status']}');
-      return MissAvBrowserResponse(
-          url: value['url'] as String,
-          status: value['status'] as int,
-          body: value['body'] as String,
-          challenge: value['challenge'] == true,
-          blocked: value['blocked'] == true,
-          retryAfter: value['retryAfter'] is String
-              ? value['retryAfter'] as String
-              : null);
-    } finally {
-      pending = false;
-    }
-  }
-
   Future<void> _nextPage() async {
     if (_loading || !_more || _removingId != null || !_network.available)
       return;
+    if (_sharedRecommendations != null) {
+      setState(() {
+        _loading = _loadingMore = true;
+        _error = null;
+      });
+      await _readSharedRecommendations(more: true);
+      return;
+    }
     if (!widget.rendered) {
       await _load();
       return;
@@ -873,6 +913,17 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
 
   Future<void> _refresh() async {
     if (_removingId != null) return;
+    if (_sharedRecommendations != null) {
+      if (_loading || !_network.available) return;
+      ++_generation;
+      setState(() {
+        _loading = true;
+        _loadingMore = false;
+        _error = null;
+      });
+      await _readSharedRecommendations();
+      return;
+    }
     if (_loading && _browserPrepared) return;
     await stopMissAvPreview();
     if (!mounted) return;

@@ -41,12 +41,17 @@ class MissAvBrowserConnection {
       required this.source,
       required this.isCurrent,
       required this.fetch,
+      this.readMedia,
+      this.readRecommendations,
       this.invalidate});
   final Object owner;
   final ComicSource source;
   final bool Function() isCurrent;
   final Future<MissAvBrowserResponse> Function(MissAvBrowserRequest) fetch;
   final Future<void> Function()? invalidate;
+  final Future<String?> Function(String videoId)? readMedia;
+  final Future<Map<String, dynamic>?> Function(String videoId, bool more)?
+      readRecommendations;
 }
 
 /// Reuse a mounted, received first-party document, never a saved controller.

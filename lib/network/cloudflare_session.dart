@@ -112,6 +112,7 @@ Future<List<Cookie>?> verifiedCloudflareCookies({
   required Uri uri,
   required Future<List<Cookie>> Function() readCookies,
   required Future<bool> Function() isVerifiedPage,
+  Set<String>? previousClearanceValues,
 }) async {
   final snapshot = await readCookies();
   final now = DateTime.now();
@@ -145,6 +146,13 @@ Future<List<Cookie>?> verifiedCloudflareCookies({
       cookie.name == 'cf_clearance' && cookie.value.trim().isNotEmpty)) {
     return null;
   }
-  if (!await isVerifiedPage()) return null;
+  final renewed = previousClearanceValues != null &&
+      cookies.any((cookie) =>
+          cookie.name == 'cf_clearance' &&
+          cookie.value.trim().isNotEmpty &&
+          !previousClearanceValues.contains(cookie.value));
+  // A newly issued clearance proves completion even while the target reloads.
+  // An unchanged cookie still requires a received non-challenge document.
+  if (!renewed && !await isVerifiedPage()) return null;
   return cookies;
 }

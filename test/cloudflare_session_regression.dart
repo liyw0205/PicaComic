@@ -77,6 +77,23 @@ Future<void> main() async {
   check(cookies?.single == clearance, 'Verified cookie metadata was lost');
   check(
       await verifiedCloudflareCookies(
+              uri: uri,
+              readCookies: () async => [clearance],
+              previousClearanceValues: {'old-clearance'},
+              isVerifiedPage: () async =>
+                  throw StateError('Business page must not be awaited')) !=
+          null,
+      'Renewed clearance did not close verification immediately');
+  check(
+      await verifiedCloudflareCookies(
+              uri: uri,
+              readCookies: () async => [clearance],
+              previousClearanceValues: {'verified'},
+              isVerifiedPage: () async => false) ==
+          null,
+      'An unchanged old clearance falsely completed verification');
+  check(
+      await verifiedCloudflareCookies(
             uri: uri,
             readCookies: () async => [clearance],
             isVerifiedPage: () async => false,

@@ -18,6 +18,9 @@ import 'package:pica_comic/network/htmanga_network/ht_download_model.dart';
 import 'package:pica_comic/network/nhentai_network/download.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
+import 'package:pica_comic/network/missav/download.dart';
+import 'package:pica_comic/pages/missav/offline_player.dart';
+import 'package:pica_comic/pages/missav/video_page.dart';
 import 'package:pica_comic/pages/rule34video/video_page.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart';
 import 'package:pica_comic/network/jm_network/jm_network.dart';
@@ -51,7 +54,13 @@ import 'saved_comments_page.dart';
 extension ReadComic on DownloadedItem {
   Future<void> read({int? ep}) async {
     final comic = this;
-    if (comic is R34DownloadedVideo) {
+    if (comic is MissAvDownloadedVideo) {
+      final root = DownloadManager().path;
+      if (root == null) return;
+      await Navigator.of(App.globalContext!).push(MaterialPageRoute<void>(
+          builder: (_) => MissAvOfflinePlayer(
+              path: comic.filePath(root), title: comic.name)));
+    } else if (comic is R34DownloadedVideo) {
       await openR34VideoPlayer(App.globalContext!, comic.video,
           downloaded: comic, allowNetwork: false);
     } else if (comic.type == DownloadType.picacg) {
@@ -163,7 +172,7 @@ extension ReadComic on DownloadedItem {
 }
 
 List<DownloadedItem> comicExportItems(Iterable<DownloadedItem> comics) =>
-    comics.where((comic) => comic.type != DownloadType.rule34video).toList();
+    comics.where((comic) => !comic.type.isVideo).toList();
 
 class DownloadPageLogic extends StateController {
   ///是否正在加载
@@ -403,8 +412,7 @@ class DownloadPage extends StatelessWidget {
       DownloadedItem? comic, DownloadPageLogic logic) async {
     if (comic == null) {
       for (int i = 0; i < logic.selected.length; i++) {
-        if (logic.selected[i] &&
-            logic.comics[i].type != DownloadType.rule34video) {
+        if (logic.selected[i] && !logic.comics[i].type.isVideo) {
           comic = logic.comics[i];
         }
       }
@@ -414,7 +422,7 @@ class DownloadPage extends StatelessWidget {
           message: logic.selectedNum == 0 ? "请选择一个漫画".tl : "视频不能导出为漫画格式".tl);
       return;
     }
-    if (comic.type == DownloadType.rule34video) {
+    if (comic.type.isVideo) {
       showToast(message: "视频不能导出为漫画格式".tl);
       return;
     }
@@ -560,7 +568,7 @@ class DownloadPage extends StatelessWidget {
                   });
                 },
               ),
-              if (logic.comics[index].type != DownloadType.rule34video)
+              if (!logic.comics[index].type.isVideo)
                 DesktopMenuEntry(
                   text: "导出".tl,
                   onClick: () =>
@@ -610,13 +618,13 @@ class DownloadPage extends StatelessWidget {
                     });
                   }),
                 ),
-              if (logic.comics[index].type != DownloadType.rule34video)
+              if (!logic.comics[index].type.isVideo)
                 DesktopMenuEntry(
                   text: "导出为pdf".tl,
                   onClick: () =>
                       unawaited(exportAsPdf(logic.comics[index], logic)),
                 ),
-              if (logic.comics[index].type != DownloadType.rule34video)
+              if (!logic.comics[index].type.isVideo)
                 DesktopMenuEntry(
                   text: "导出为CBZ".tl,
                   onClick: () =>
@@ -1054,6 +1062,11 @@ class DownloadPage extends StatelessWidget {
                                             (comic as R34DownloadedVideo)
                                                 .video
                                                 .toBrief()),
+                                      DownloadType.missav =>
+                                        FavoriteItem.custom(
+                                            (comic as MissAvDownloadedVideo)
+                                                .video
+                                                .brief),
                                     });
                               }
                             }
@@ -1409,7 +1422,10 @@ class DownloadedComicTile extends ComicTile {
 
 void _toComicInfoPage(DownloadedItem comic) {
   var context = App.mainNavigatorKey!.currentContext!;
-  if (comic is R34DownloadedVideo) {
+  if (comic is MissAvDownloadedVideo) {
+    context
+        .to(() => MissAvVideoPage(id: comic.video.brief.id, downloaded: comic));
+  } else if (comic is R34DownloadedVideo) {
     context.to(() => R34VideoPage(
         id: comic.video.id, downloaded: comic, allowNetwork: false));
   } else if (comic is DownloadedComic) {

@@ -471,15 +471,7 @@ class MissAvNetwork {
     }
     try {
       final body = result.data.data ?? '';
-      final video = MissAvParser.detail(body, result.data.realUri.toString());
-      final token = MissAvParser.csrf(body);
-      if (video.itemId != null) {
-        source!.data['missavAccountProbePath'] =
-            '/api/items/${video.itemId}/view';
-        _csrfTokens.remove(video.itemId);
-        if (_csrfTokens.length >= 32) _csrfTokens.clear();
-        if (token?.isNotEmpty == true) _csrfTokens[video.itemId!] = token!;
-      }
+      final video = parseDetailDocument(body, result.data.realUri.toString());
       if (!alternateNames || video.links.isEmpty) return Res(video);
       final otherLanguage = selectedLanguage == 'en' ? 'cn' : 'en';
       final counterpart = await getDocument(
@@ -512,6 +504,19 @@ class MissAvNetwork {
     } on FormatException {
       return const Res.error('无法解析 MissAV 影片详情');
     }
+  }
+
+  MissAvVideo parseDetailDocument(String body, String url) {
+    final video = MissAvParser.detail(body, url);
+    final token = MissAvParser.csrf(body);
+    if (video.itemId != null && available) {
+      source!.data['missavAccountProbePath'] =
+          '/api/items/${video.itemId}/view';
+      _csrfTokens.remove(video.itemId);
+      if (_csrfTokens.length >= 32) _csrfTokens.clear();
+      if (token?.isNotEmpty == true) _csrfTokens[video.itemId!] = token!;
+    }
+    return video;
   }
 
   Future<Res<MissAvFavoriteState>> getFavoriteState(String itemId,

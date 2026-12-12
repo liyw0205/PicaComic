@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/foundation/state_controller.dart';
 import 'package:pica_comic/components/components.dart';
@@ -9,6 +11,10 @@ import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/network/missav/download.dart';
+import 'package:pica_comic/network/missav/media.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
@@ -19,13 +25,16 @@ import 'browse_page.dart';
 import 'language_button.dart';
 import 'player_page.dart';
 import 'tile.dart';
+import 'rendered_detail.dart';
+import 'offline_player.dart';
 
 class MissAvVideoPage extends StatefulWidget {
   const MissAvVideoPage(
-      {required this.id, this.cover, this.network, super.key});
+      {required this.id, this.cover, this.network, this.downloaded, super.key});
   final String id;
   final String? cover;
   final MissAvNetwork? network;
+  final MissAvDownloadedVideo? downloaded;
 
   @override
   State<MissAvVideoPage> createState() => _MissAvVideoPageState();
@@ -39,19 +48,31 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
   bool _loading = true, _saving = false, _favoriteAdded = false;
   int _generation = 0;
   CancelToken? _request;
+  bool _rendered = false;
+  MissAvDownloadedVideo? _downloaded;
+  CancelToken? _downloadRequest;
+  bool _preparingDownload = false;
+  String? _downloadError;
 
   @override
   void initState() {
     super.initState();
     _network.source?.requestEpoch.addListener(_sourceChanged);
     MissAvNetwork.sessionChanges.addListener(_sessionChanged);
-    unawaited(_load());
+    if (widget.downloaded != null) {
+      _downloaded = widget.downloaded;
+      _video = widget.downloaded!.video;
+      _loading = false;
+    } else {
+      unawaited(_load());
+    }
   }
 
   void _sourceChanged() {
     if (_network.available) return;
     ++_generation;
     _request?.cancel();
+    _downloadRequest?.cancel();
     if (mounted)
       setState(() {
         _loading = false;
@@ -63,6 +84,7 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
   void dispose() {
     ++_generation;
     _request?.cancel();
+    _downloadRequest?.cancel();
     _network.source?.requestEpoch.removeListener(_sourceChanged);
     MissAvNetwork.sessionChanges.removeListener(_sessionChanged);
     super.dispose();
@@ -80,7 +102,7 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
   }
 
   Future<void> _load() async {
-    if (_saving) return;
+    if (_saving || _preparingDownload) return;
     final run = ++_generation;
     await stopMissAvPreview();
     if (!mounted || run != _generation) return;
@@ -88,25 +110,40 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
     _request = CancelToken();
     setState(() {
       _loading = true;
+      _rendered = false;
       _error = null;
       _favoriteAdded = false;
       _favoriteError = null;
     });
+    if (_network.available &&
+        _network.browserSessions != null &&
+        _network.browserSessions!.forSource(_network.source!) == null) {
+      setState(() => _rendered = true);
+      return;
+    }
     final result = await _network.getDetail(widget.id,
         cancelToken: _request, alternateNames: true);
     if (!mounted || run != _generation) return;
     setState(() {
-      _loading = false;
       if (result.error) {
-        _error = result.errorMessage;
+        // A cleared native WebView session need not work with Dio's TLS client.
+        _rendered = _network.browserSessions != null &&
+            result.errorMessage?.contains('CloudflareException:') == true;
+        _loading = _rendered;
+        _error = _rendered ? null : result.errorMessage;
       } else {
+        _loading = false;
         _video = result.data;
       }
     });
-    if (!result.error && _network.available && HistoryManager().isOpen) {
+    if (!result.error) await _recordBrowsing(result.data);
+  }
+
+  Future<void> _recordBrowsing(MissAvVideo video) async {
+    if (_network.available && HistoryManager().isOpen) {
       try {
         await HistoryManager().addBrowsingHistory(
-            History.fromModel(model: result.data.brief, ep: 0, page: 0));
+            History.fromModel(model: video.brief, ep: 0, page: 0));
       } catch (error) {
         Log.warning(
             'MissAV', 'Browsing history save failed: ${error.runtimeType}');
@@ -140,57 +177,152 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
   }
 
   Future<void> _play() async {
-    if (!_network.available || _video == null) return;
+    if (_video == null) return;
+    final root = DownloadManager().path;
+    if (_downloaded != null && root != null) {
+      await Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => MissAvOfflinePlayer(
+              path: _downloaded!.filePath(root), title: _video!.brief.title)));
+      return;
+    }
+    if (!_network.available) return;
     await Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) => MissAvPlayerPage(video: _video!, network: _network)));
   }
 
+  Future<void> _download() async {
+    if (!_network.available || _video == null || _preparingDownload) return;
+    final run = _generation;
+    final video = _video!;
+    final manager = DownloadManager();
+    LoadingDialogController? dialog;
+    final token = _downloadRequest = CancelToken();
+    setState(() {
+      _preparingDownload = true;
+      _downloadError = null;
+    });
+    try {
+      await manager.init();
+      if (!mounted ||
+          run != _generation ||
+          token.isCancelled ||
+          !_network.available) return;
+      final id = missAvDownloadId(video.brief.id);
+      if (manager.isExists(id)) {
+        final saved = await manager.getComicOrNull(id);
+        if (!mounted || run != _generation || token.isCancelled) return;
+        if (saved is MissAvDownloadedVideo) setState(() => _downloaded = saved);
+        showToast(message: '已下载');
+      } else if (manager.downloading.any((item) => item.id == id)) {
+        if (manager.error && manager.downloading.first.id == id) {
+          manager.start();
+          showToast(message: '已重试下载');
+        } else {
+          showToast(message: '下载中');
+        }
+      } else {
+        dialog = showLoadingDialog(context,
+            message: '获取下载地址',
+            barrierDismissible: false,
+            onCancel: () => token.cancel());
+        final media = await resolveMissAvMedia(_network, video.url, token);
+        if (!mounted ||
+            run != _generation ||
+            token.isCancelled ||
+            !_network.available) return;
+        manager.addMissAvDownload(video, initialMediaUrl: media);
+        showToast(message: '已加入下载队列');
+      }
+    } catch (error) {
+      if (mounted && run == _generation && !token.isCancelled) {
+        setState(() => _downloadError =
+            error is CloudflareException ? error.toString() : '下载地址获取失败，请重试');
+      }
+    } finally {
+      dialog?.close();
+      if (mounted) setState(() => _preparingDownload = false);
+    }
+  }
+
   Future<void> _languageChanged(String value) async {
-    if (_saving) return;
+    if (_saving || _preparingDownload) return;
     await _network.setLanguage(value);
     if (mounted && _network.available) await _load();
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? Column(children: [
-                  Expanded(
-                      child: NetworkError(
-                          message: _error!,
-                          retry: _network.available ? _load : null)),
-                  if (_error!.toLowerCase().contains('login'))
-                    TextButton.icon(
-                        onPressed: _login,
-                        icon: const Icon(Icons.login),
-                        label: const Text('登录')),
-                ])
-              : _video == null
-                  ? const SizedBox()
-                  : _MissAvDetailContent(
-                      tag: _detailTag,
-                      recommendationKey: ValueKey((_video!.url, _generation)),
-                      video: _video!,
-                      fallbackCover: widget.cover,
-                      network: _network,
-                      favoriteAdded: _favoriteAdded,
-                      favoriteError: _favoriteError,
-                      saving: _saving,
-                      onRefresh: _load,
-                      onPlay: _play,
-                      onSave: _save,
-                      onLogin: _login,
-                      onLanguage: (value) => unawaited(_languageChanged(value)),
-                      onLink: (link) => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                              builder: (_) => MissAvBrowsePage(
-                                  path: link.url,
-                                  title: link.bilingualName,
-                                  rendered: true,
-                                  network: _network))),
-                    ));
+          body: Stack(children: [
+        Positioned.fill(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _error != null
+                    ? Column(children: [
+                        Expanded(
+                            child: NetworkError(
+                                message: _error!,
+                                retry: _network.available ? _load : null)),
+                        if (_error!.toLowerCase().contains('login'))
+                          TextButton.icon(
+                              onPressed: _login,
+                              icon: const Icon(Icons.login),
+                              label: const Text('登录')),
+                      ])
+                    : _video == null
+                        ? const SizedBox()
+                        : _MissAvDetailContent(
+                            tag: _detailTag,
+                            recommendationKey:
+                                ValueKey((_video!.url, _generation)),
+                            video: _video!,
+                            fallbackCover: widget.cover,
+                            network: _network,
+                            favoriteAdded: _favoriteAdded,
+                            favoriteError: _favoriteError,
+                            saving: _saving,
+                            onRefresh: _load,
+                            onPlay: _play,
+                            onSave: _save,
+                            onDownload: _download,
+                            preparingDownload: _preparingDownload,
+                            downloadError: _downloadError,
+                            localCover: _downloaded != null &&
+                                    DownloadManager().path != null
+                                ? File(
+                                    '${DownloadManager().path}/${_downloaded!.directory}/cover.jpg')
+                                : null,
+                            offline: widget.downloaded != null,
+                            onLogin: _login,
+                            onLanguage: (value) =>
+                                unawaited(_languageChanged(value)),
+                            onLink: (link) => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                    builder: (_) => MissAvBrowsePage(
+                                        path: link.url,
+                                        title: link.bilingualName,
+                                        rendered: true,
+                                        network: _network))),
+                          )),
+        if (_rendered)
+          Positioned.fill(
+              child: MissAvRenderedDetail(
+                  key: ValueKey((_generation, _network)),
+                  id: widget.id,
+                  network: _network,
+                  onDetail: (video) {
+                    setState(() {
+                      _video = video;
+                      _loading = false;
+                      _error = null;
+                    });
+                    unawaited(_recordBrowsing(video));
+                  },
+                  onError: (error) => setState(() {
+                        _loading = false;
+                        _error = error;
+                        _rendered = false;
+                      }))),
+      ]));
 }
 
 /// Reuse comic detail rendering; the parent retains request and mutation guards.
@@ -206,10 +338,15 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
       required this.onRefresh,
       required this.onPlay,
       required this.onSave,
+      required this.onDownload,
       required this.onLogin,
       required this.onLanguage,
       required this.onLink,
-      this.fallbackCover});
+      this.fallbackCover,
+      this.localCover,
+      this.preparingDownload = false,
+      this.downloadError,
+      this.offline = false});
 
   @override
   final String tag;
@@ -219,7 +356,11 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   final String? fallbackCover, favoriteError;
   final bool favoriteAdded;
   final bool saving;
-  final Future<void> Function() onRefresh, onPlay, onSave, onLogin;
+  final bool preparingDownload;
+  final String? downloadError;
+  final bool offline;
+  final File? localCover;
+  final Future<void> Function() onRefresh, onPlay, onSave, onLogin, onDownload;
   final ValueChanged<String> onLanguage;
   final ValueChanged<MissAvLink> onLink;
 
@@ -232,7 +373,7 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   @override
   String get sourceKey => missavKey;
   @override
-  String get downloadedId => 'missav:$id';
+  String get downloadedId => missAvDownloadId(id);
   @override
   String get url => video.url;
   @override
@@ -274,8 +415,7 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   @override
   void read(History? history) => unawaited(onPlay());
   @override
-  void download() =>
-      throw UnsupportedError('MissAV media download is unavailable');
+  void download() => unawaited(onDownload());
   @override
   void openFavoritePanel() => unawaited(onSave());
   @override
@@ -304,13 +444,16 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
                     controller: logic.controller,
                     slivers: [
                       SliverAppbar(title: Text(id.toUpperCase()), actions: [
-                        if (!saving)
+                        if (!saving && !preparingDownload)
                           MissAvLanguageButton(
                               network: network, onChanged: onLanguage),
                         IconButton(
                             tooltip: '刷新',
-                            onPressed:
-                                saving || !network.available ? null : onRefresh,
+                            onPressed: saving ||
+                                    preparingDownload ||
+                                    !network.available
+                                ? null
+                                : onRefresh,
                             icon: const Icon(Icons.refresh)),
                       ]),
                       buildComicInfo(logic, context),
@@ -327,6 +470,12 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   @override
   Widget buildCover(
       BuildContext context, ComicPageLogic logic, double height, double width) {
+    if (localCover?.existsSync() == true)
+      return SizedBox(
+          width: width,
+          height: height,
+          child: Image.file(localCover!, fit: BoxFit.contain));
+    if (offline) return SizedBox(width: width, height: height);
     if (cover == null) return super.buildCover(context, logic, height, width);
     return GestureDetector(
         key: const Key('missav-cover'),
@@ -353,6 +502,23 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
           crossAxisAlignment:
               center ? CrossAxisAlignment.center : CrossAxisAlignment.start,
           children: [
+            Wrap(spacing: 8, children: [
+              _action(context, favoriteAdded ? '已收藏' : '收藏',
+                  key: const Key('missav-favorite'),
+                  icon: favoriteAdded
+                      ? Icons.collections_bookmark
+                      : Icons.collections_bookmark_outlined,
+                  busy: saving,
+                  onTap:
+                      saving || favoriteAdded || video.itemId == null || offline
+                          ? null
+                          : onSave),
+              _action(context, '分享',
+                  key: const Key('missav-share'),
+                  icon: Icons.share,
+                  onTap: () =>
+                      Share.share('${video.brief.title}\n${video.url}')),
+            ]),
             Wrap(spacing: 12, runSpacing: 8, children: [
               FilledButton.icon(
                   key: const Key('missav-play'),
@@ -360,19 +526,24 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
                   icon: const Icon(Icons.play_arrow),
                   label: const Text('播放')),
               OutlinedButton.icon(
-                  key: const Key('missav-favorite'),
-                  onPressed: saving || favoriteAdded || video.itemId == null
+                  key: const Key('missav-download'),
+                  onPressed: offline || !network.available || preparingDownload
                       ? null
-                      : onSave,
-                  icon: saving
+                      : onDownload,
+                  icon: preparingDownload
                       ? const SizedBox.square(
                           dimension: 18,
                           child: CircularProgressIndicator(strokeWidth: 2))
-                      : Icon(favoriteAdded
-                          ? Icons.bookmark
-                          : Icons.bookmark_border),
-                  label: Text(favoriteAdded ? '已收藏' : '收藏')),
+                      : const Icon(Icons.download),
+                  label: Text(offline ? '已下载' : '下载')),
             ]),
+            if (downloadError != null)
+              SizedBox(
+                  height: 160,
+                  child: NetworkError(
+                      message: downloadError!,
+                      withAppbar: false,
+                      retry: onDownload)),
             if (favoriteError != null) ...[
               SizedBox(
                   height: 160,
@@ -386,13 +557,41 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
             ],
           ]);
 
+  Widget _action(BuildContext context, String label,
+          {required Key key,
+          required IconData icon,
+          Future<dynamic> Function()? onTap,
+          bool busy = false}) =>
+      SizedBox(
+          width: 64,
+          height: 72,
+          child: InkWell(
+              key: key,
+              onTap: onTap == null ? null : () => unawaited(onTap()),
+              borderRadius: BorderRadius.circular(8),
+              child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    busy
+                        ? const SizedBox.square(
+                            dimension: 24,
+                            child: CircularProgressIndicator(strokeWidth: 2))
+                        : Icon(icon,
+                            size: 24,
+                            color: Theme.of(context).colorScheme.primary),
+                    const SizedBox(height: 8),
+                    Text(label),
+                  ])));
+
   @override
-  Widget? recommendationBuilder(MissAvVideo data) => MissAvBrowseBody(
-      key: recommendationKey,
-      path: video.url,
-      network: network,
-      rendered: true,
-      asSliver: true,
-      excludeVideoId: video.brief.id,
-      initialVideos: video.recommendations);
+  Widget? recommendationBuilder(MissAvVideo data) => offline
+      ? null
+      : MissAvBrowseBody(
+          key: recommendationKey,
+          path: video.url,
+          network: network,
+          rendered: true,
+          asSliver: true,
+          excludeVideoId: video.brief.id,
+          initialVideos: video.recommendations);
 }

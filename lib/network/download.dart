@@ -28,6 +28,8 @@ import 'package:pica_comic/network/nhentai_network/download.dart';
 import 'package:pica_comic/network/picacg_network/picacg_download_model.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
+import 'package:pica_comic/network/missav/download.dart';
+import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/pages/download_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
@@ -1336,6 +1338,9 @@ DownloadingItem downloadingItemFromMap(
     case 8:
       return R34VideoDownloadingItem.fromMap(
           map, whenFinish, whenError, updateInfo);
+    case 9:
+      return MissAvDownloadingItem.fromMap(
+          map, whenFinish, whenError, updateInfo);
     default:
       throw UnimplementedError();
   }
@@ -1384,6 +1389,13 @@ extension AddDownloadExt on DownloadManager {
         video, quality, _onFinish, _onError, _saveInfo));
   }
 
+  void addMissAvDownload(MissAvVideo video,
+      {int quality = 720, String? initialMediaUrl}) {
+    _enqueue(MissAvDownloadingItem(
+        video, quality, _onFinish, _onError, _saveInfo,
+        initialMediaUrl: initialMediaUrl));
+  }
+
   bool addCustomDownload(ComicInfoData comic, List<int> downloadEps) {
     var id = generateId(comic.sourceKey, comic.comicId);
     return _enqueue(CustomDownloadingItem(
@@ -1391,6 +1403,15 @@ extension AddDownloadExt on DownloadManager {
   }
 
   void addFavoriteDownload(FavoriteItem comic) {
+    if (comic.type.key == missavKey.hashCode) {
+      final id = missAvHistoryVideoId(comic.target);
+      if (id == null) throw StateError('Invalid MissAV target');
+      addMissAvDownload(MissAvVideo(
+          brief: MissAvVideoBrief(
+              id: id, title: comic.name, cover: comic.coverPath),
+          url: MissAvVideoUrl.urlFor(id)));
+      return;
+    }
     if (comic.type.key == rule34videoKey.hashCode) {
       addRule34VideoDownload(
           R34Video(
@@ -1422,7 +1443,9 @@ DownloadedItem? _getComicFromJson(String id, String json, DateTime time,
     [String? directory]) {
   DownloadedItem comic;
   try {
-    if (id.startsWith('rule34video-')) {
+    if (id.startsWith('missav-')) {
+      comic = MissAvDownloadedVideo.fromJson(jsonDecode(json));
+    } else if (id.startsWith('rule34video-')) {
       comic = R34DownloadedVideo.fromJson(jsonDecode(json));
     } else if (id.contains('-')) {
       comic = CustomDownloadedItem.fromJson(jsonDecode(json));

@@ -26,6 +26,24 @@ class MissAvVideoBrief extends CustomComic implements HistoryMixin {
 
   String get url => pageUrl ?? MissAvVideoUrl.urlFor(id);
 
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'cover': cover,
+        'duration': duration,
+        'info': info,
+        'pageUrl': pageUrl
+      };
+
+  factory MissAvVideoBrief.fromJson(Map<String, dynamic> json) =>
+      MissAvVideoBrief(
+          id: json['id'] as String,
+          title: json['title'] as String,
+          cover: json['cover'] as String,
+          duration: json['duration'] as String? ?? '',
+          info: json['info'] as String? ?? '',
+          pageUrl: json['pageUrl'] as String?);
+
   @override
   String get target => 'missav:$id';
 
@@ -104,6 +122,39 @@ class MissAvVideo {
   final String releaseDate;
   final List<MissAvLink> links;
   final List<MissAvVideoBrief> recommendations;
+
+  Map<String, dynamic> toJson() => {
+        'brief': brief.toJson(),
+        'url': url,
+        'itemId': itemId,
+        'description': description,
+        'releaseDate': releaseDate,
+        'links': [
+          for (final link in links)
+            {
+              'name': link.name,
+              'url': link.url,
+              'kind': link.kind,
+              'chineseName': link.chineseName,
+              'englishName': link.englishName
+            }
+        ]
+      };
+
+  factory MissAvVideo.fromJson(Map<String, dynamic> json) => MissAvVideo(
+          brief: MissAvVideoBrief.fromJson(
+              Map<String, dynamic>.from(json['brief'] as Map)),
+          url: json['url'] as String,
+          itemId: json['itemId'] as String?,
+          description: json['description'] as String? ?? '',
+          releaseDate: json['releaseDate'] as String? ?? '',
+          links: [
+            for (final value in json['links'] as List? ?? [])
+              MissAvLink(value['name'] as String, value['url'] as String,
+                  kind: value['kind'] as String? ?? '',
+                  chineseName: value['chineseName'] as String?,
+                  englishName: value['englishName'] as String?)
+          ]);
 }
 
 class MissAvFavoriteState {
