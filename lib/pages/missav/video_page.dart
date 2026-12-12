@@ -31,7 +31,7 @@ class MissAvVideoPage extends StatefulWidget {
 }
 
 class _MissAvVideoPageState extends State<MissAvVideoPage> {
-  late final _network = widget.network ?? MissAvNetwork();
+  late MissAvNetwork _network = widget.network ?? MissAvNetwork();
   final String _detailTag = 'MissAV detail ${Object().hashCode}';
   MissAvVideo? _video;
   String? _error, _favoriteError;
@@ -43,6 +43,7 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
   void initState() {
     super.initState();
     _network.source?.requestEpoch.addListener(_sourceChanged);
+    MissAvNetwork.sessionChanges.addListener(_sessionChanged);
     unawaited(_load());
   }
 
@@ -62,7 +63,19 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
     ++_generation;
     _request?.cancel();
     _network.source?.requestEpoch.removeListener(_sourceChanged);
+    MissAvNetwork.sessionChanges.removeListener(_sessionChanged);
     super.dispose();
+  }
+
+  void _sessionChanged() {
+    if (!mounted || !_network.canRenewSession) return;
+    setState(() {
+      _network = _network.renewedSession();
+      _saving = _favoriteAdded = false;
+      _favoriteError = _error = null;
+      _loading = false;
+    });
+    if (_video == null) unawaited(_load());
   }
 
   Future<void> _load() async {
@@ -162,6 +175,7 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
                               builder: (_) => MissAvBrowsePage(
                                   path: link.url,
                                   title: link.bilingualName,
+                                  rendered: true,
                                   network: _network))),
                     ));
 }

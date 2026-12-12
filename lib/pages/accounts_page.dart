@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 class AccountsPageLogic extends StateController {
   final _reLogin = <String, bool>{};
   final _loginAction = <String, bool>{};
+  final _logout = <String, bool>{};
 }
 
 class AccountsPage extends StatelessWidget {
@@ -68,7 +69,9 @@ class AccountsPage extends StatelessWidget {
         yield ListTile(
           title: Text("登录".tl),
           onTap: () async {
-            if (controller._loginAction[element.key] == true) return;
+            if (controller.isDisposed ||
+                controller._loginAction[element.key] == true ||
+                controller._logout[element.key] == true) return;
             if (element.account!.onLogin != null) {
               await element.account!.onLogin!(context);
             }
@@ -103,7 +106,8 @@ class AccountsPage extends StatelessWidget {
           onTap: () async {
             if (controller.isDisposed ||
                 controller._loginAction[element.key] == true ||
-                controller._reLogin[element.key] == true) {
+                controller._reLogin[element.key] == true ||
+                controller._logout[element.key] == true) {
               return;
             }
             controller._loginAction[element.key] = true;
@@ -145,7 +149,8 @@ class AccountsPage extends StatelessWidget {
             onTap: () async {
               if (controller.isDisposed ||
                   controller._reLogin[element.key] == true ||
-                  controller._loginAction[element.key] == true) {
+                  controller._loginAction[element.key] == true ||
+                  controller._logout[element.key] == true) {
                 return;
               }
               final account = element.data["account"];
@@ -188,17 +193,30 @@ class AccountsPage extends StatelessWidget {
         yield ListTile(
           title: Text("退出登录".tl),
           onTap: () async {
-            element.data["account"] = null;
-            element.account?.logout();
+            if (controller.isDisposed ||
+                controller._logout[element.key] == true ||
+                controller._loginAction[element.key] == true ||
+                controller._reLogin[element.key] == true) return;
+            controller._logout[element.key] = true;
+            controller.update();
             try {
+              await element.account?.logout();
+              element.data["account"] = null;
               await element.saveData();
             } catch (_) {
-              if (context.mounted) showToast(message: "保存失败".tl);
+              if (context.mounted && !controller.isDisposed)
+                showToast(message: '退出登录失败，请重试'.tl);
+            } finally {
+              controller._logout.remove(element.key);
+              if (!controller.isDisposed) controller.update();
+              StateController.findOrNull(tag: "me_page")?.update();
             }
-            if (!controller.isDisposed) controller.update();
-            StateController.findOrNull(tag: "me_page")?.update();
           },
-          trailing: const Icon(Icons.logout),
+          trailing: controller._logout[element.key] == true
+              ? const SizedBox.square(
+                  dimension: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.logout),
         );
       }
       yield const Divider();

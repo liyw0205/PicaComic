@@ -34,11 +34,13 @@ class MissAvBrowserConnection {
       {required this.owner,
       required this.source,
       required this.isCurrent,
-      required this.fetch});
+      required this.fetch,
+      this.invalidate});
   final Object owner;
   final ComicSource source;
   final bool Function() isCurrent;
   final Future<MissAvBrowserResponse> Function(MissAvBrowserRequest) fetch;
+  final Future<void> Function()? invalidate;
 }
 
 /// Reuse a mounted, received first-party document, never a saved controller.
@@ -52,6 +54,18 @@ class MissAvBrowserSessions {
   }
 
   void detach(Object owner) => _connections.remove(owner);
+
+  Future<void> invalidateSource(ComicSource source) async {
+    final removed = _connections.values
+        .where((connection) => identical(connection.source, source))
+        .toList();
+    for (final connection in removed) {
+      _connections.remove(connection.owner);
+    }
+    for (final connection in removed) {
+      await connection.invalidate?.call();
+    }
+  }
 
   MissAvBrowserConnection? forSource(ComicSource source) {
     for (final connection in _connections.values.toList().reversed) {

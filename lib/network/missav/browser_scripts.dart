@@ -41,6 +41,40 @@ class MissAvDocumentGate {
   }
 }
 
+const missAvAuthenticated = r'''(() => {
+  if (location.origin !== 'https://missav.ai' || document.readyState === 'loading') return false;
+  const status = typeof performance !== 'undefined'
+    ? performance.getEntriesByType('navigation')[0]?.responseStatus || 0 : 0;
+  if (status >= 400 || /\b5\d\d\s*:/.test(document.title) ||
+      /^(Just a moment|\u8bf7\u7a0d[\u5019\u7b49]|\u8acb\u7a0d[\u5019\u7b49])/i.test(document.title.trim())) return false;
+  const visible = e => e.getClientRects().length &&
+    getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none';
+  if ([...document.querySelectorAll('#challenge-form,#challenge-stage,#cf-browser-verification')]
+      .some(e => e.textContent.trim() && visible(e))) return false;
+  for (const element of document.querySelectorAll('[x-data]')) {
+    try {
+      const data = window.Alpine?.$data(element);
+      if (data && 'user' in data) {
+        const user = data.user;
+        if (user && typeof user === 'object' && !Array.isArray(user) &&
+            ['id','uuid','user_uuid','email','username'].some(key =>
+              typeof user[key] === 'number' ? user[key] > 0 :
+              typeof user[key] === 'string' && user[key].trim())) return true;
+      }
+    } catch {}
+  }
+  return [...document.querySelectorAll('a[href],form[action],button')].some(e => {
+    if (!visible(e)) return false;
+    const action = e.getAttribute('href') || e.getAttribute('action') || '';
+    try {
+      const url = new URL(action, location.href);
+      if (url.origin === location.origin && /\/logout\/?$/.test(url.pathname)) return true;
+    } catch {}
+    return [...e.attributes].some(a => /^(?:@|x-on:)/.test(a.name) &&
+      /\blogout\s*\(/i.test(a.value));
+  });
+})()''';
+
 // Execute only in a first-party MissAV document. The site's SDK retains its
 // own signatures, cookies and HLS handling; none are reproduced in Dart.
 const missAvBrowseSnapshot = r'''(() => {

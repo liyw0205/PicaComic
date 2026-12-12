@@ -8,6 +8,18 @@ import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/accounts_page.dart';
 import 'package:pica_comic/tools/translations.dart';
 
+class _LogoutSource extends ComicSource {
+  _LogoutSource(Future<void> Function() logout)
+      : super.named(
+            name: 'Logout test',
+            key: 'logout-test',
+            filePath: 'built-in',
+            account: AccountConfig.named(logout: logout));
+  int saves = 0;
+  @override
+  Future<void> saveData() async => saves++;
+}
+
 ComicSource accountSource(LoginFunction? login) => ComicSource.named(
       name: 'Test account',
       key: 'account-test',
@@ -143,6 +155,51 @@ void main() {
     await showAccounts(tester, accountSource(null));
     expect(find.text('重新登录'), findsNothing);
     expect(find.text('退出登录'), findsOneWidget);
+    await clearAccounts(tester);
+  });
+
+  testWidgets('logout awaits cleanup and prevents duplicate submissions',
+      (tester) async {
+    final pending = Completer<void>();
+    var calls = 0;
+    final source = _LogoutSource(() {
+      calls++;
+      return pending.future;
+    })
+      ..data['account'] = 'web';
+    await showAccounts(tester, source);
+    await tester.tap(find.text('退出登录'));
+    await tester.tap(find.text('退出登录'));
+    await tester.pump();
+    expect(calls, 1);
+    expect(source.saves, 0);
+    expect(source.isLogin, isTrue);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    pending.complete();
+    await tester.pump();
+    expect(source.saves, 1);
+    expect(source.isLogin, isFalse);
+    await clearAccounts(tester);
+  });
+
+  testWidgets('failed logout remains retryable without claiming success',
+      (tester) async {
+    var calls = 0;
+    final source = _LogoutSource(() async {
+      if (++calls == 1) throw StateError('native cleanup failed');
+    })
+      ..data['account'] = 'web';
+    await showAccounts(tester, source);
+    await tester.tap(find.text('退出登录'));
+    await tester.pump();
+    expect(source.isLogin, isTrue);
+    expect(source.saves, 0);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('退出登录失败，请重试'), findsOneWidget);
+    await tester.tap(find.text('退出登录'));
+    await tester.pump();
+    expect(calls, 2);
+    expect(source.isLogin, isFalse);
     await clearAccounts(tester);
   });
 

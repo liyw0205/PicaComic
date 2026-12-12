@@ -34,13 +34,30 @@ class MissAvBrowsePage extends StatefulWidget {
 }
 
 class _MissAvBrowsePageState extends State<MissAvBrowsePage> {
-  late final _network = widget.network ?? MissAvNetwork();
+  late MissAvNetwork _network = widget.network ?? MissAvNetwork();
   late String _path = _network.sitePath(widget.path);
   String _sort = '', _filter = '';
   List<MissAvLink> _navigation = [];
   bool get _home => MissAvSite.routeKey(_path).isEmpty;
   bool get _homeNavigation => MissAvSite.routeKey(widget.path).isEmpty;
   bool get _favorites => MissAvSite.routeKey(_path) == 'saved';
+
+  @override
+  void initState() {
+    super.initState();
+    MissAvNetwork.sessionChanges.addListener(_sessionChanged);
+  }
+
+  void _sessionChanged() {
+    if (mounted && _network.canRenewSession)
+      setState(() => _network = _network.renewedSession());
+  }
+
+  @override
+  void dispose() {
+    MissAvNetwork.sessionChanges.removeListener(_sessionChanged);
+    super.dispose();
+  }
 
   Future<void> _languageChanged(String value) async {
     await _network.setLanguage(value);
@@ -89,6 +106,7 @@ class _MissAvBrowsePageState extends State<MissAvBrowsePage> {
                         builder: (_) => MissAvBrowsePage(
                             path: _network.sitePath(MissAvNetwork.favoritePath),
                             title: 'MissAV 收藏',
+                            rendered: true,
                             network: _network)))),
         ]),
         body: Column(children: [
@@ -133,7 +151,7 @@ class _MissAvBrowsePageState extends State<MissAvBrowsePage> {
                 ])),
           Expanded(
               child: MissAvBrowseBody(
-                  key: ValueKey((_path, _sort, _filter)),
+                  key: ValueKey((_path, _sort, _filter, _network)),
                   network: _network,
                   path: _path,
                   rendered: _homeNavigation || widget.rendered,
@@ -227,7 +245,7 @@ class MissAvBrowseBody extends StatefulWidget {
 }
 
 class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
-  late final _network = widget.network ?? MissAvNetwork();
+  late MissAvNetwork _network = widget.network ?? MissAvNetwork();
   final _videos = <MissAvVideoBrief>[];
   CancelToken? _request;
   InAppWebViewController? _controller;
@@ -262,7 +280,13 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   void initState() {
     super.initState();
     _network.source?.requestEpoch.addListener(_sourceChanged);
-    if (!widget.rendered) {
+    MissAvNetwork.sessionChanges.addListener(_sessionChanged);
+    if (_favorites &&
+        _network.source?.account != null &&
+        _network.source?.isLogin != true) {
+      _loading = false;
+      _error = 'Login expired';
+    } else if (!widget.rendered) {
       unawaited(_load(reset: true));
     } else if (!_network.available || _initialUrl.isEmpty) {
       _loading = false;
@@ -290,9 +314,46 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     _poll?.cancel();
     if (mounted)
       setState(() {
-        _error = '漫画源已关闭或已变更';
+        if (_favorites) _videos.clear();
+        _verifying = false;
+        _error = _network.sessionResetting ? '站点会话正在重置' : '漫画源已关闭或已变更';
         _loading = false;
       });
+    unawaited(_stopBrowser());
+  }
+
+  Future<void> _stopBrowser() async {
+    final controller = _controller;
+    _controller = null;
+    if (controller == null) return;
+    try {
+      await controller.stopLoading().timeout(const Duration(seconds: 2));
+      await controller
+          .evaluateJavascript(
+              source:
+                  'window.__picaMissAvRequests?.forEach(c=>c.abort());document.querySelectorAll("video").forEach(v=>v.pause());')
+          .timeout(const Duration(seconds: 2));
+      await controller
+          .loadUrl(urlRequest: URLRequest(url: WebUri('about:blank')))
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      // A source change can dispose the platform view before the stop finishes.
+    }
+  }
+
+  void _sessionChanged() {
+    if (!mounted || !_network.canRenewSession) return;
+    _network = _network.renewedSession();
+    _removingId = null;
+    if (_favorites && _network.source?.isLogin != true) {
+      setState(() {
+        _videos.clear();
+        _loading = _more = _verifying = _browserPrepared = false;
+        _error = 'Login expired';
+      });
+    } else {
+      unawaited(_refresh());
+    }
   }
 
   @override
@@ -302,6 +363,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     _request?.cancel();
     _poll?.cancel();
     _network.source?.requestEpoch.removeListener(_sourceChanged);
+    MissAvNetwork.sessionChanges.removeListener(_sessionChanged);
     super.dispose();
   }
 
@@ -504,7 +566,8 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
               !_verifying &&
               _error == null &&
               identical(_controller, controller),
-          fetch: (request) => _fetchInBrowser(controller, request)));
+          fetch: (request) => _fetchInBrowser(controller, request),
+          invalidate: _stopBrowser));
       setState(() {
         _append(values);
         _loading = false;
@@ -622,6 +685,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
 
   Future<void> _refresh() async {
     if (_removingId != null) return;
+    if (_loading && _browserPrepared) return;
     _network.browserSessions?.detach(this);
     if (!widget.rendered) {
       await _load(reset: true);
@@ -696,6 +760,29 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     if (mounted && _network.available) await _refresh();
   }
 
+  Future<void> _resetSession() async {
+    final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+                title: const Text('重置站点会话'),
+                content: const Text('将退出 MissAV 并清除本站验证状态。'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: const Text('取消')),
+                  FilledButton.icon(
+                      onPressed: () => Navigator.pop(context, true),
+                      icon: const Icon(Icons.restart_alt),
+                      label: const Text('重置')),
+                ]));
+    if (confirmed != true || !mounted || _network.sessionResetting) return;
+    try {
+      await _network.logout(resetSession: true);
+    } catch (_) {
+      if (mounted) showToast(message: '会话清理失败，请重试');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final key = _browserKey;
@@ -733,12 +820,18 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
                           if (widget.header != null) widget.header!,
                           if (_favorites)
                             SliverToBoxAdapter(
-                                child: Align(
-                                    alignment: Alignment.centerRight,
-                                    child: TextButton.icon(
-                                        onPressed: _login,
-                                        icon: const Icon(Icons.login),
-                                        label: const Text('网页登录')))),
+                                child: Wrap(
+                                    alignment: WrapAlignment.end,
+                                    children: [
+                                  TextButton.icon(
+                                      onPressed: _login,
+                                      icon: const Icon(Icons.login),
+                                      label: const Text('网页登录')),
+                                  TextButton.icon(
+                                      onPressed: _resetSession,
+                                      icon: const Icon(Icons.restart_alt),
+                                      label: const Text('重置站点会话'))
+                                ])),
                           SliverPadding(
                               padding: const EdgeInsets.all(16),
                               sliver: MissAvGrid(
@@ -804,7 +897,7 @@ class MissAvCategoryPage extends StatefulWidget {
 }
 
 class _MissAvCategoryPageState extends State<MissAvCategoryPage> {
-  late final _network = widget.network ?? MissAvNetwork();
+  late MissAvNetwork _network = widget.network ?? MissAvNetwork();
   final _links = <MissAvLink>[];
   String _kind = 'genres';
   String? _next, _error;
@@ -815,6 +908,7 @@ class _MissAvCategoryPageState extends State<MissAvCategoryPage> {
   void initState() {
     super.initState();
     _network.source?.requestEpoch.addListener(_sourceChanged);
+    MissAvNetwork.sessionChanges.addListener(_sessionChanged);
     unawaited(_load());
   }
 
@@ -834,7 +928,17 @@ class _MissAvCategoryPageState extends State<MissAvCategoryPage> {
     ++_generation;
     _request?.cancel();
     _network.source?.requestEpoch.removeListener(_sourceChanged);
+    MissAvNetwork.sessionChanges.removeListener(_sessionChanged);
     super.dispose();
+  }
+
+  void _sessionChanged() {
+    if (mounted && _network.canRenewSession)
+      setState(() {
+        _network = _network.renewedSession();
+        _loading = false;
+        _error = null;
+      });
   }
 
   Future<void> _load({bool more = false}) async {
@@ -944,6 +1048,7 @@ class _MissAvCategoryPageState extends State<MissAvCategoryPage> {
                                   builder: (_) => MissAvBrowsePage(
                                       path: link.url,
                                       title: link.bilingualName,
+                                      rendered: true,
                                       network: _network))));
                     }))),
       ]));

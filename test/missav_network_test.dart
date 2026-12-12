@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -10,6 +11,7 @@ import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/network/missav/browser_session.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _listFixture = '''
@@ -116,6 +118,114 @@ void main() {
             return ResponseBody.fromString(_listFixture, 200);
           }));
     expect((await client.getList('/cn/new', 1)).error, isFalse);
+  });
+
+  test('logout invalidates browsers and responses, keeps CF and other sources',
+      () async {
+    final current = _WebSessionSource()
+      ..data['account'] = 'web'
+      ..data['missavPrivateLists'] = {'old': 'private'};
+    ComicSource.sources = [current];
+    final sessions = MissAvBrowserSessions();
+    var invalidated = false;
+    sessions.attach(MissAvBrowserConnection(
+        owner: Object(),
+        source: current,
+        isCurrent: () => true,
+        fetch: (_) => throw StateError('stale browser used'),
+        invalidate: () async => invalidated = true));
+    final client = MissAvNetwork.forTesting(
+        source: current,
+        browserSessions: sessions,
+        dioFactory: (_) => throw StateError('no request during logout'));
+    jar.saveCookies([
+      Cookie('session', 'private')
+        ..domain = 'missav.ai'
+        ..path = '/',
+      Cookie('cf_clearance', 'verified')
+        ..domain = '.missav.ai'
+        ..path = '/',
+      Cookie('session', 'other')
+        ..domain = 'other.test'
+        ..path = '/',
+    ]);
+    final guard = jar.responseCookieGuard(Uri.parse(MissAvNetwork.baseUrl));
+    final native = Completer<List<Cookie>>();
+    final pending = client.logout(clearNativeCookies: (stored, reset) {
+      expect(reset, isFalse);
+      expect(invalidated, isTrue);
+      expect(stored.map((cookie) => cookie.name), contains('session'));
+      return native.future;
+    });
+    expect(identical(client.logout(), pending), isTrue);
+    expect(client.available, isFalse);
+    expect(guard(), isFalse);
+    expect(sessions.forSource(current), isNull);
+    native.complete([
+      Cookie('cf_clearance', 'verified')
+        ..domain = '.missav.ai'
+        ..path = '/'
+    ]);
+    await pending;
+    expect(current.isLogin, isFalse);
+    expect(current.data.containsKey('missavPrivateLists'), isFalse);
+    expect(client.available, isFalse);
+    expect(client.renewedSession().available, isTrue);
+    expect(guard(), isFalse);
+    expect(jar.loadForRequestCookieHeader(Uri.parse(MissAvNetwork.baseUrl)),
+        'cf_clearance=verified');
+    expect(jar.loadForRequestCookieHeader(Uri.parse('https://other.test/')),
+        'session=other');
+    expect(current.saves, 1);
+  });
+
+  test(
+      'failed native cleanup is retryable and does not clear the account marker',
+      () async {
+    final current = _WebSessionSource()..data['account'] = 'web';
+    ComicSource.sources = [current];
+    final client = MissAvNetwork.forTesting(
+        source: current, dioFactory: (_) => throw StateError('not requested'));
+    await expectLater(
+        client.logout(
+            clearNativeCookies: (_, __) async =>
+                throw StateError('native failed')),
+        throwsStateError);
+    expect(current.isLogin, isTrue);
+    expect(client.sessionResetting, isFalse);
+    await client
+        .renewedSession()
+        .logout(clearNativeCookies: (_, __) async => []);
+    expect(current.isLogin, isFalse);
+  });
+
+  test('a late login publisher cannot resurrect an account after logout',
+      () async {
+    final current = _WebSessionSource()..data['account'] = 'web';
+    ComicSource.sources = [current];
+    final saveStarted = Completer<void>();
+    final oldSave = Completer<void>();
+    current.onSave = () async {
+      if (current.saves == 1) {
+        saveStarted.complete();
+        await oldSave.future;
+      }
+    };
+    final publisher = MissAvNetwork.publishWebSession(
+        source: current,
+        cookies: [Cookie('user_uuid', 'old-account')..domain = 'missav.ai'],
+        userAgent: 'WebView UA',
+        isCurrent: () => true);
+    await saveStarted.future;
+    final client = MissAvNetwork.forTesting(
+        source: current,
+        dioFactory: (_) => throw StateError('no request expected'));
+    await client.logout(clearNativeCookies: (_, __) async => []);
+    oldSave.complete();
+    expect(await publisher, isFalse);
+    expect(current.isLogin, isFalse);
+    expect(jar.loadForRequestCookieHeader(Uri.parse(MissAvNetwork.baseUrl)),
+        isEmpty);
   });
 
   test('list challenge exposes verification and retry reuses cookies and UA',

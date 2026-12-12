@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/network/app_dio.dart';
@@ -15,6 +17,7 @@ import 'parser.dart';
 import 'web_session.dart';
 import 'site.dart';
 import 'browser_session.dart';
+import 'native_session.dart';
 
 export 'site.dart';
 
@@ -32,6 +35,21 @@ class MissAvNetwork {
       : source = source,
         _epoch = source.requestEpoch.value,
         _createDio = dioFactory;
+
+  MissAvNetwork._renew(this.source, this._createDio, this.browserSessions)
+      : _epoch = source?.requestEpoch.value;
+
+  MissAvNetwork renewedSession() =>
+      MissAvNetwork._renew(source, _createDio, browserSessions);
+
+  static final sessionChanges = ValueNotifier<int>(0);
+  static final _logouts = <ComicSource, Future<void>>{};
+  bool get sessionResetting => _logouts.containsKey(source);
+  bool get canRenewSession =>
+      source != null &&
+      identical(ComicSource.find(missavKey), source) &&
+      appdata.appSettings.isComicSourceEnabled(missavKey) &&
+      !sessionResetting;
 
   final ComicSource? source;
   final int? _epoch;
@@ -91,6 +109,7 @@ class MissAvNetwork {
       source != null &&
       identical(ComicSource.find(missavKey), source) &&
       appdata.appSettings.isComicSourceEnabled(missavKey) &&
+      !sessionResetting &&
       source!.requestEpoch.value == _epoch;
 
   BaseOptions _options({String? referer}) => BaseOptions(
@@ -492,12 +511,54 @@ class MissAvNetwork {
     return const Res(true);
   }
 
-  void logout() {
-    _csrfTokens.clear();
-    SingleInstanceCookieJar.instance?.deleteUri(Uri.parse(baseUrl));
+  Future<void> logout(
+      {bool resetSession = false,
+      Future<List<Cookie>> Function(List<Cookie>, bool)? clearNativeCookies}) {
     final current = source;
-    if (current != null) {
+    if (current == null) return Future.value();
+    if (!identical(ComicSource.find(missavKey), current)) {
+      return Future.error(StateError('MissAV source changed'));
+    }
+    final running = _logouts[current];
+    if (running != null) return running;
+    final completed = Completer<void>();
+    _logouts[current] = completed.future;
+    unawaited(_logoutSource(current, resetSession, clearNativeCookies)
+        .then(completed.complete, onError: completed.completeError));
+    return completed.future;
+  }
+
+  Future<void> _logoutSource(
+      ComicSource current,
+      bool resetSession,
+      Future<List<Cookie>> Function(List<Cookie>, bool)?
+          clearNativeCookies) async {
+    final jar = SingleInstanceCookieJar.instance;
+    final release = jar?.pauseResponseCookiesForDomains(missAvCookieDomains);
+    _csrfTokens.clear();
+    final invalidated = browserSessions?.invalidateSource(current);
+    current.invalidateRequests();
+    try {
+      await invalidated;
+      final stored = jar?.loadCookiesForDomains(missAvCookieDomains) ?? [];
+      final retained = clearNativeCookies == null
+          ? await clearMissAvNativeSession(
+              storedCookies: stored, resetSession: resetSession)
+          : await clearNativeCookies(stored, resetSession);
+      jar?.replaceCookiesForDomains(missAvCookieDomains, retained);
+      final previous = current.data['account'];
       current.data['account'] = null;
+      current.data.remove('missavPrivateLists');
+      try {
+        await current.saveData();
+      } catch (_) {
+        current.data['account'] = previous;
+        rethrow;
+      }
+    } finally {
+      release?.call();
+      _logouts.remove(current);
+      sessionChanges.value++;
     }
   }
 
@@ -535,7 +596,9 @@ class MissAvNetwork {
     bool authenticated = true,
   }) async {
     final jar = SingleInstanceCookieJar.instance;
+    final epoch = source.requestEpoch.value;
     if (jar == null ||
+        _logouts.containsKey(source) ||
         !isCurrent() ||
         userAgent.trim().isEmpty ||
         (authenticated && !hasMissAvSessionCookies(cookies))) {
@@ -554,12 +617,18 @@ class MissAvNetwork {
       if (authenticated) data['account'] = 'web';
       data['userAgent'] = userAgent.trim();
       await source.saveData();
-      if (!isCurrent() || !identical(source.data, data)) return false;
+      if (!isCurrent() ||
+          !identical(source.data, data) ||
+          source.requestEpoch.value != epoch ||
+          _logouts.containsKey(source)) return false;
       committed = captureCookieList(cookies);
       return committed;
     } finally {
       try {
-        if (!committed && identical(source.data, data)) {
+        if (!committed &&
+            identical(source.data, data) &&
+            source.requestEpoch.value == epoch &&
+            !_logouts.containsKey(source)) {
           for (final key in keys) {
             if (previous.containsKey(key)) {
               data[key] = previous[key];

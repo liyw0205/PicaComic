@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -12,80 +10,17 @@ import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/pages/missav/browse_page.dart';
 import 'package:pica_comic/pages/missav/player_page.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'support/missav_webview_fixture.dart';
 
-class _Controller extends PlatformInAppWebViewController {
-  _Controller()
-      : super.implementation(
-            const PlatformInAppWebViewControllerCreationParams(id: 1));
-  Map<String, Object?> snapshot = {'pending': true};
-  final requests = <Map<String, dynamic>>[];
+class _SessionSource extends ComicSource {
+  _SessionSource()
+      : super.named(
+            name: 'MissAV',
+            key: missavKey,
+            filePath: 'built-in',
+            account: AccountConfig.named(logout: () {}));
   @override
-  Future<dynamic> evaluateJavascript(
-          {required String source, ContentWorld? contentWorld}) async =>
-      jsonEncode(snapshot);
-  @override
-  Future<CallAsyncJavaScriptResult?> callAsyncJavaScript(
-      {required String functionBody,
-      Map<String, dynamic> arguments = const {},
-      ContentWorld? contentWorld}) async {
-    requests.add(arguments);
-    return CallAsyncJavaScriptResult(value: {
-      'url': arguments['url'],
-      'status': 200,
-      'body': '<meta property="og:title" content="Browser detail">',
-    });
-  }
-
-  @override
-  void dispose({bool isKeepAlive = false}) {}
-}
-
-class _Platform extends InAppWebViewPlatform {
-  final controller = _Controller();
-  int creations = 0;
-  @override
-  PlatformInAppWebViewWidget createPlatformInAppWebViewWidget(
-          PlatformInAppWebViewWidgetCreationParams params) =>
-      _PlatformWidget(params, this);
-}
-
-class _PlatformWidget extends PlatformInAppWebViewWidget {
-  _PlatformWidget(super.params, this.platform) : super.implementation();
-  final _Platform platform;
-  @override
-  T controllerFromPlatform<T>(PlatformInAppWebViewController controller) =>
-      InAppWebViewController.fromPlatform(platform: controller) as T;
-  @override
-  Widget build(BuildContext context) =>
-      _View(params: params, platform: platform);
-  @override
-  void dispose() {}
-}
-
-class _View extends StatefulWidget {
-  const _View({required this.params, required this.platform});
-  final PlatformInAppWebViewWidgetCreationParams params;
-  final _Platform platform;
-  @override
-  State<_View> createState() => _ViewState();
-}
-
-class _ViewState extends State<_View> {
-  @override
-  void initState() {
-    super.initState();
-    widget.platform.creations++;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        widget.params.onWebViewCreated?.call(
-            widget.params.controllerFromPlatform!(widget.platform.controller));
-      }
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) =>
-      const SizedBox(key: Key('fixture-browser'));
+  Future<void> saveData() async {}
 }
 
 void main() {
@@ -94,7 +29,7 @@ void main() {
   late Appdata previousData;
   late List<ComicSource> previousSources;
   late InAppWebViewPlatform? previousPlatform;
-  late _Platform platform;
+  late MissAvTestWebViewPlatform platform;
   late MissAvNetwork network;
 
   setUp(() {
@@ -103,14 +38,13 @@ void main() {
     previousPlatform = InAppWebViewPlatform.instance;
     appdata = Appdata();
     appdata.appSettings.setComicSourceEnabled(missavKey, true);
-    final source =
-        ComicSource.named(name: 'MissAV', key: missavKey, filePath: 'built-in');
+    final source = _SessionSource();
     ComicSource.sources = [source];
     network = MissAvNetwork.forTesting(
         source: source,
         dioFactory: (options) => Dio(options),
         browserSessions: MissAvBrowserSessions());
-    platform = _Platform();
+    platform = MissAvTestWebViewPlatform();
     InAppWebViewPlatform.instance = platform;
   });
   tearDown(() {
@@ -137,6 +71,46 @@ void main() {
       await tester.pump();
     }
   }
+
+  testWidgets('standalone favorites starts its own first-party browser',
+      (tester) async {
+    network.source!.data['account'] = 'web';
+    expect(network.browserSessions!.forSource(network.source!), isNull);
+    await tester.pumpWidget(MaterialApp(
+        home: MissAvBrowsePage(
+            path: '/cn/saved', rendered: true, network: network)));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    expect(platform.creations, 1);
+    expect(find.byKey(const Key('fixture-browser')), findsOneWidget);
+    expect(find.text('需要进行Cloudflare验证'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+      'logout removes old browsers and rebuilds an anonymous favorites page',
+      (tester) async {
+    network.source!.data['account'] = 'web';
+    await tester.pumpWidget(MaterialApp(
+        home: MissAvBrowsePage(
+            path: '/cn/saved', rendered: true, network: network)));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    expect(platform.creations, 1);
+    final pending = network.logout(clearNativeCookies: (_, __) async => []);
+    await tester.pump();
+    await pending;
+    await tester.pump();
+    expect(find.byKey(const Key('fixture-browser')), findsNothing);
+    expect(find.text('网页登录'), findsOneWidget);
+    expect(network.source!.isLogin, isFalse);
+    expect(find.text('漫画源已关闭或已变更'), findsNothing);
+    expect(platform.creations, 1);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('verification stays in the same interactive browser and recovers',
       (tester) async {

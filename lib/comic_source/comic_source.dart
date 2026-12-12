@@ -404,7 +404,7 @@ class AccountConfig {
 
   final String? registerWebsite;
 
-  final void Function() logout;
+  final FutureOr<void> Function() logout;
 
   final bool allowReLogin;
 

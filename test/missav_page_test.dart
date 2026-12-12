@@ -5,9 +5,11 @@ import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/comic_source/built_in/missav.dart' as built_in;
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
@@ -18,6 +20,7 @@ import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/favorites/network_favorite_page.dart';
 import 'package:pica_comic/pages/show_image_page.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'support/missav_webview_fixture.dart';
 
 class _FixtureAdapter implements HttpClientAdapter {
   _FixtureAdapter(this.respond);
@@ -69,6 +72,18 @@ void main() {
   tearDown(() {
     ComicSource.sources = previousSources;
     appdata = previousData;
+  });
+
+  testWidgets('independent MissAV favorites opts into first-party rendering',
+      (tester) async {
+    late MissAvBrowsePage page;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) {
+      page = built_in.missav.favoriteData!.overridePageBuilder!(context)
+          as MissAvBrowsePage;
+      return const SizedBox();
+    })));
+    expect(page.rendered, isTrue);
+    expect(page.path, MissAvNetwork.favoritePath);
   });
 
   testWidgets(
@@ -276,11 +291,25 @@ void main() {
       expect(find.byKey(const Key('missav-play')), findsOneWidget);
       expect(find.text('下载'), findsNothing);
       final tag = find.text('Virtual reality');
+      final previousPlatform = InAppWebViewPlatform.instance;
+      InAppWebViewPlatform.instance = MissAvTestWebViewPlatform();
+      addTearDown(() {
+        if (previousPlatform != null)
+          InAppWebViewPlatform.instance = previousPlatform;
+      });
       await tester.ensureVisible(tag);
       await tester.tap(tag);
-      await tester.pumpAndSettle();
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
       expect(find.byType(MissAvBrowsePage), findsOneWidget);
+      expect(
+          tester
+              .widget<MissAvBrowsePage>(find.byType(MissAvBrowsePage))
+              .rendered,
+          isTrue);
       expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
     });
   }
 

@@ -92,7 +92,7 @@ final missav = ComicSource.named(
 );
 
 Widget _missavFavoritePage(BuildContext context) => const MissAvBrowsePage(
-    path: MissAvNetwork.favoritePath, title: 'MissAV 收藏');
+    path: MissAvNetwork.favoritePath, title: 'MissAV 收藏', rendered: true);
 
 Future<void> _missavInit(ComicSource source) async {
   if (source.data['pageEntriesVersion'] == 1) return;
@@ -135,13 +135,6 @@ Future<void> _missavWebLogin(BuildContext context) async {
   final userAgent = await network.browserUserAgent();
   if (!network.available || source.requestEpoch.value != epoch) return;
 
-  const authenticatedScript = '''(() => {
-    if (location.origin !== 'https://missav.ai' ||
-        document.readyState === 'loading') return false;
-    return [...document.querySelectorAll(
-      'a[href*="logout"], form[action*="logout"]')].some(e =>
-        e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
-  })()''';
   final flow = MissAvWebLoginFlow();
   Timer? poll;
   InAppWebViewController? activeController;
@@ -157,7 +150,7 @@ Future<void> _missavWebLogin(BuildContext context) async {
     try {
       await flow.probe(
         readAuthentication: () => controller
-            .evaluateJavascript(source: authenticatedScript)
+            .evaluateJavascript(source: missAvAuthenticated)
             .timeout(const Duration(seconds: 3)),
         readCookies: () => controller.getHttpCookies(MissAvNetwork.baseUrl),
         readUserAgent: () =>
@@ -214,8 +207,4 @@ Future<void> _missavWebLogin(BuildContext context) async {
   }
 }
 
-void _missavLogout() {
-  MissAvNetwork().logout();
-  final source = ComicSource.find(missavKey);
-  if (source != null) unawaited(source.saveData());
-}
+Future<void> _missavLogout() => MissAvNetwork().logout();

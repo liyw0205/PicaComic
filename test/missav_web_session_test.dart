@@ -62,6 +62,24 @@ void main() {
         isTrue);
   });
 
+  test('user_uuid is a candidate only with a verified user document', () async {
+    final cookies = [Cookie('user_uuid', 'account-id')..domain = '.missav.ai'];
+    expect(hasMissAvSessionCookies(cookies), isTrue);
+    var authenticated = false;
+    var closes = 0;
+    final flow = MissAvWebLoginFlow();
+    Future<bool> probe() => flow.probe(
+        readAuthentication: () async => authenticated,
+        readCookies: () async => cookies,
+        readUserAgent: () async => 'WebView UA',
+        publish: (_, __) async => true,
+        close: () => closes++);
+    expect(await probe(), isFalse);
+    authenticated = true;
+    expect(await probe(), isTrue);
+    expect(closes, 1);
+  });
+
   test('serializes concurrent probes and releases a failed publisher',
       () async {
     final flow = MissAvWebLoginFlow();

@@ -23,6 +23,7 @@ class MissAvPlayerPage extends StatefulWidget {
 
 class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     with WidgetsBindingObserver {
+  late MissAvNetwork _network = widget.network;
   InAppWebViewController? _controller;
   Timer? _poll;
   DateTime _started = DateTime.now();
@@ -44,15 +45,16 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    widget.network.source?.requestEpoch.addListener(_sourceChanged);
-    if (!widget.network.available) _error = '漫画源已关闭或已变更';
-    if (widget.network.available) unawaited(_prepareBrowser());
+    _network.source?.requestEpoch.addListener(_sourceChanged);
+    MissAvNetwork.sessionChanges.addListener(_sessionChanged);
+    if (!_network.available) _error = '漫画源已关闭或已变更';
+    if (_network.available) unawaited(_prepareBrowser());
   }
 
   Future<void> _prepareBrowser() async {
     final run = _generation;
-    final userAgent = await widget.network.browserUserAgent();
-    if (!mounted || run != _generation || !widget.network.available) return;
+    final userAgent = await _network.browserUserAgent();
+    if (!mounted || run != _generation || !_network.available) return;
     setState(() {
       _browserUserAgent = userAgent;
       _browserPrepared = true;
@@ -60,11 +62,21 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   }
 
   void _sourceChanged() {
-    if (widget.network.available) return;
+    if (_network.available) return;
     ++_generation;
     _poll?.cancel();
     unawaited(_pause());
     if (mounted) setState(() => _error = '漫画源已关闭或已变更');
+  }
+
+  void _sessionChanged() {
+    if (!mounted || !_network.canRenewSession) return;
+    setState(() {
+      _network = _network.renewedSession();
+      _browserPrepared = false;
+      _controller = null;
+      _error = '站点会话已重置，请重载播放器';
+    });
   }
 
   @override
@@ -99,8 +111,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   }
 
   Future<void> _probe() async {
-    if (_reading || !_active || _error != null || !widget.network.available)
-      return;
+    if (_reading || !_active || _error != null || !_network.available) return;
     final controller = _controller;
     if (controller == null) return;
     final run = _generation;
@@ -208,7 +219,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   }
 
   void _retry() {
-    if (!widget.network.available) return;
+    if (!_network.available) return;
     unawaited(_pause());
     ++_generation;
     _poll?.cancel();
@@ -230,7 +241,8 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     ++_generation;
     _poll?.cancel();
     unawaited(_pause());
-    widget.network.source?.requestEpoch.removeListener(_sourceChanged);
+    _network.source?.requestEpoch.removeListener(_sourceChanged);
+    MissAvNetwork.sessionChanges.removeListener(_sessionChanged);
     WidgetsBinding.instance.removeObserver(this);
     if (_fullscreen) {
       _systemUi = _systemUi.then((_) async {
@@ -274,9 +286,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
               top: !_fullscreen,
               bottom: !_fullscreen,
               child: Stack(children: [
-                if (widget.network.available &&
-                    _browserPrepared &&
-                    _error == null)
+                if (_network.available && _browserPrepared && _error == null)
                   Positioned.fill(
                       child: AppWebview(
                     key: ValueKey(_webviewKey),
@@ -297,7 +307,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
                   Positioned.fill(
                       child: NetworkError(
                           message: _error!,
-                          retry: widget.network.available ? _retry : null,
+                          retry: _network.available ? _retry : null,
                           withAppbar: false))
                 else if (!_ready && !_verifying)
                   const Positioned.fill(

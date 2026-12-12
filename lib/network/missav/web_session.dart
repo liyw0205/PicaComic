@@ -8,8 +8,9 @@ bool hasMissAvSessionCookies(Iterable<Cookie> cookies) {
   return cookies.any((cookie) {
     var domain = cookie.domain?.toLowerCase();
     if (domain?.startsWith('.') == true) domain = domain!.substring(1);
-    return RegExp(r'session|sess|auth|remember|login', caseSensitive: false)
-            .hasMatch(cookie.name) &&
+    return (cookie.name == 'user_uuid' ||
+            RegExp(r'session|sess|auth|remember|login', caseSensitive: false)
+                .hasMatch(cookie.name)) &&
         cookie.value.isNotEmpty &&
         (domain == null ||
             domain == 'missav.ai' ||
