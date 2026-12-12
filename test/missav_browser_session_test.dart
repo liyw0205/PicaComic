@@ -7,6 +7,7 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/network/missav/browser_session.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
 
 void main() {
   late Appdata previousData;
@@ -14,6 +15,8 @@ void main() {
   late ComicSource source;
   late MissAvBrowserSessions sessions;
   late MissAvNetwork network;
+  late DateTime now;
+  late int verificationRevision;
 
   setUp(() {
     previousData = appdata;
@@ -23,7 +26,12 @@ void main() {
     source =
         ComicSource.named(name: 'MissAV', key: missavKey, filePath: 'built-in');
     ComicSource.sources = [source];
-    sessions = MissAvBrowserSessions();
+    now = DateTime(2026, 12, 12);
+    verificationRevision = 0;
+    sessions = MissAvBrowserSessions(
+        policy: SourceNetworkPolicy(now: () => now),
+        now: () => now,
+        verificationRevision: (_) => verificationRevision);
     network = MissAvNetwork.forTesting(
         source: source,
         browserSessions: sessions,
@@ -164,16 +172,19 @@ void main() {
   test('favorite reads merge, and cancelling one reader preserves the other',
       () async {
     final response = Completer<MissAvBrowserResponse>();
+    final started = Completer<void>();
     var requests = 0;
     late CancelToken upstream;
     attach((request) {
       requests++;
       upstream = request.cancelToken;
+      started.complete();
       return response.future;
     });
     final firstToken = CancelToken(), secondToken = CancelToken();
     final first = network.getList('/cn/saved', 1, cancelToken: firstToken);
     final second = network.getList('/cn/saved', 1, cancelToken: secondToken);
+    await started.future;
     expect(requests, 1);
     firstToken.cancel();
     expect((await first).error, isTrue);
@@ -189,17 +200,89 @@ void main() {
   test('cancelling the final favorite reader cancels its shared upstream',
       () async {
     final response = Completer<MissAvBrowserResponse>();
+    final started = Completer<void>();
     late CancelToken upstream;
     attach((request) {
       upstream = request.cancelToken;
+      started.complete();
       return response.future;
     });
     final token = CancelToken();
     final result = network.getList('/cn/saved', 1, cancelToken: token);
+    await started.future;
     token.cancel();
     expect((await result).error, isTrue);
     expect(upstream.isCancelled, isTrue);
     response.complete(const MissAvBrowserResponse(
         url: 'https://missav.ai/cn/saved?page=1', status: 200, body: ''));
+  });
+
+  test('429 cooldown survives browser replacement and honors Retry-After',
+      () async {
+    var requests = 0;
+    final owner = Object();
+    attach((request) async {
+      requests++;
+      return MissAvBrowserResponse(
+          url: request.url, status: 429, body: '', retryAfter: '120');
+    }, owner: owner);
+    expect((await network.getDocument('/cn/new')).errorMessage,
+        startsWith('HTTP 429'));
+    sessions.detach(owner);
+    // No browser is mounted: cooldown must still prevent an HTTP fallback.
+    expect((await network.renewedSession().getDocument('/cn/genres')).error,
+        isTrue);
+    attach((request) async {
+      requests++;
+      return MissAvBrowserResponse(
+          url: request.url, status: 200, body: 'ready');
+    });
+    now = now.add(const Duration(seconds: 119));
+    expect((await network.getDocument('/cn/actresses')).error, isTrue);
+    expect(requests, 1);
+    now = now.add(const Duration(seconds: 2));
+    expect((await network.getDocument('/cn/actresses')).data.data, 'ready');
+    expect(requests, 2);
+  });
+
+  test('HTTP date cooldown is isolated by account epoch and source', () async {
+    attach((request) async => MissAvBrowserResponse(
+        url: request.url,
+        status: 429,
+        body: '',
+        retryAfter: 'Sat, 12 Dec 2026 00:02:00 GMT'));
+    await network.getDocument('/cn/new');
+    expect(sessions.blockedResponse(source, 'https://missav.ai/cn/saved'),
+        isNotNull);
+    final other =
+        ComicSource.named(name: 'Other', key: missavKey, filePath: 'other');
+    expect(
+        sessions.blockedResponse(other, 'https://missav.ai/cn/saved'), isNull);
+    source.invalidateRequests();
+    expect(
+        sessions.blockedResponse(source, 'https://missav.ai/cn/saved'), isNull);
+  });
+
+  test('challenge pauses subsequent reads until verification, not rate limits',
+      () async {
+    var requests = 0;
+    attach((request) async {
+      requests++;
+      return MissAvBrowserResponse(
+          url: request.url, status: 403, body: '', challenge: true);
+    });
+    await network.getDocument('/cn/new');
+    expect((await network.getDocument('/cn/saved')).error, isTrue);
+    expect(requests, 1);
+    verificationRevision++;
+    expect(
+        sessions.blockedResponse(source, 'https://missav.ai/cn/saved'), isNull);
+    attach((request) async => MissAvBrowserResponse(
+        url: request.url, status: 429, body: '', retryAfter: '60'));
+    await network.getDocument('/cn/new');
+    sessions.clearChallenge(source);
+    expect(
+        sessions.blockedResponse(source, 'https://missav.ai/cn/saved')!.status,
+        429);
   });
 }

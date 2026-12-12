@@ -531,6 +531,23 @@ class HistoryManager {
         return saveData();
       });
 
+  Future<void> addHistoryBatch(Iterable<History> values) =>
+      DataMaintenance.run(() {
+        final items = values.toList(growable: false);
+        if (items.isEmpty) return Future<void>.value();
+        _transaction(() {
+          for (final item in items) {
+            _insertHistory(item, updateTime: false);
+            _insertBrowsingHistory(item);
+          }
+        });
+        for (final item in items) {
+          _rememberHistoryPresence(item.target, true);
+        }
+        _readingChanged();
+        return saveData();
+      }, operationName: 'history-batch-add');
+
   Future<void> addBrowsingHistory(History history) => DataMaintenance.run(() {
         _insertBrowsingHistory(history);
         _refreshMePage();

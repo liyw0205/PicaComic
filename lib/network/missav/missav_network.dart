@@ -143,8 +143,13 @@ class MissAvNetwork {
       bool isolatedCookies = false,
       CancelToken? cancelToken}) async {
     if (!available) return const Res.error('漫画源已关闭或已变更');
+    if (cancelToken?.isCancelled == true)
+      return const Res.error('Request cancelled');
     final url = MissAvParser.siteUrl(path);
     if (url == null) return const Res.error('Invalid MissAV URL');
+    final blocked =
+        isolatedCookies ? null : browserSessions?.blockedResponse(source!, url);
+    if (blocked != null) return _browserResponse<T>(blocked);
     final browser =
         isolatedCookies ? null : browserSessions?.forSource(source!);
     if (browser != null) {
@@ -228,42 +233,58 @@ class MissAvNetwork {
     source!.requestEpoch.addListener(invalidate);
     try {
       if (cancellation.isCancelled) return const Res.error('Request cancelled');
-      final result = await browser.fetch(MissAvBrowserRequest(
-          url: url,
-          method: method,
-          data: data,
-          form: form,
-          headers: headers,
-          cancelToken: cancellation,
-          timeout: timeout ?? const Duration(seconds: 20)));
+      final result = await browserSessions!.fetch(
+          browser,
+          MissAvBrowserRequest(
+              url: url,
+              method: method,
+              data: data,
+              form: form,
+              headers: headers,
+              cancelToken: cancellation,
+              timeout: timeout ?? const Duration(seconds: 20)));
       if (!available) return const Res.error('漫画源已关闭或已变更');
       if (cancellation.isCancelled) return const Res.error('Request cancelled');
       if (!browser.isCurrent())
         return const Res.error('Browser session changed');
-      final realUrl = MissAvParser.siteUrl(result.url);
-      if (realUrl == null)
-        return const Res.error('Invalid MissAV response URL');
-      if (result.challenge ||
-          isCloudflareChallengePage(result.body, result.status)) {
-        return Res.error(CloudflareException(realUrl).toString());
-      }
-      if (result.status == 401 || result.status == 419)
-        return Res(null, errorMessage: 'Login expired', subData: result.status);
-      if (result.status >= 400) return Res.error('HTTP ${result.status}');
-      if (result.status < 200 || result.status >= 300)
-        return const Res.error('Invalid HTTP response');
-      return Res(Response<T>(
-          requestOptions: RequestOptions(path: realUrl),
-          statusCode: result.status,
-          data: result.body as T));
-    } catch (_) {
+      return _browserResponse<T>(result);
+    } catch (error) {
       if (!available) return const Res.error('漫画源已关闭或已变更');
       if (cancellation.isCancelled) return const Res.error('Request cancelled');
+      if (error is SourceNetworkException &&
+          error.kind == SourceNetworkErrorKind.circuitOpen) {
+        return const Res.error('请求暂时冷却，请稍后重试');
+      }
       // A sent browser write must never be replayed through a second transport.
       return const Res.error('Browser request failed');
     } finally {
       source!.requestEpoch.removeListener(invalidate);
     }
+  }
+
+  Res<Response<T>> _browserResponse<T>(MissAvBrowserResponse result) {
+    final realUrl = MissAvParser.siteUrl(result.url);
+    if (realUrl == null) return const Res.error('Invalid MissAV response URL');
+    if (result.challenge ||
+        isCloudflareChallengePage(result.body, result.status)) {
+      return Res.error(CloudflareException(realUrl).toString());
+    }
+    if (result.status == 401 || result.status == 419)
+      return Res(null, errorMessage: 'Login expired', subData: result.status);
+    if (result.blocked && result.status == 409) {
+      return const Res.error('网页内验证尚未完成，请在当前页面完成验证');
+    }
+    if (result.status == 429) {
+      return Res(null,
+          errorMessage: 'HTTP 429：请求过于频繁，请稍后重试', subData: result.retryAfter);
+    }
+    if (result.status >= 400) return Res.error('HTTP ${result.status}');
+    if (result.status < 200 || result.status >= 300)
+      return const Res.error('Invalid HTTP response');
+    return Res(Response<T>(
+        requestOptions: RequestOptions(path: realUrl),
+        statusCode: result.status,
+        data: result.body as T));
   }
 
   Future<Res<Response<String>>> getDocument(String path,

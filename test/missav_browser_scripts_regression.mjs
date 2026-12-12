@@ -4,9 +4,9 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../lib/network/missav/browser_scripts.dart', import.meta.url), 'utf8');
 const script = (name) => {
-  const match = source.match(new RegExp(`const ${name} = r'''([\\s\\S]*?)''';`));
+  const match = source.match(new RegExp(`const ${name} =\\s*(?:(\\w+)\\s*\\+\\s*)?r'''([\\s\\S]*?)''';`));
   assert.ok(match, `missing ${name}`);
-  return match[1];
+  return (match[1] ? script(match[1]) : '') + match[2];
 };
 
 const handlers = new Map();
@@ -78,7 +78,7 @@ const context = {
     title: 'MissAV',
     readyState: 'complete',
     head: { appendChild() {} },
-    createElement: () => ({ style: { setProperty() {} }, textContent: '' }),
+    createElement: () => ({ style: { setProperty() {} }, textContent: '', remove() {} }),
     querySelector: (selector) => selector === 'video.player' ? video : null,
     querySelectorAll: () => [],
     addEventListener(name, callback) { documentHandlers.set(name, callback); },
@@ -470,8 +470,8 @@ assert.equal(video.currentTime, 40, 'gestures survive a late player wrapper');
 
 const calls = [];
 const requestContext = {
-  location: {origin: 'https://missav.ai'},
-  document: {readyState: 'interactive', cookie: 'XSRF-TOKEN=fresh%20token'},
+  ...browseContext,
+  document: {...browseContext.document, readyState: 'interactive', cookie: 'XSRF-TOKEN=fresh%20token'},
   window: {}, URL, AbortController, Map, setTimeout, clearTimeout,
   url: 'https://missav.ai/api/items/item-123/save', method: 'POST',
   headers: {Cookie: 'never-forward', 'User-Agent': 'never-forward',
@@ -501,4 +501,64 @@ const abortResult = browserFetch(abortContext);
 abortContext.window.__picaMissAvRequests.get(1).abort();
 await assert.rejects(abortResult, /aborted/);
 assert.equal(abortContext.window.__picaMissAvRequests.size, 0);
+
+const styleState = () => {
+  const values = new Map();
+  return {
+    setProperty(key, value, priority = '') {values.set(key, {value, priority});},
+    getPropertyValue(key) {return values.get(key)?.value || '';},
+    getPropertyPriority(key) {return values.get(key)?.priority || '';},
+    removeProperty(key) {values.delete(key);},
+  };
+};
+const sibling = {style: styleState()};
+sibling.style.setProperty('display', 'block');
+const safeHost = {...host, style: styleState(), parentElement: {
+  style: styleState(), parentElement: null, children: [],
+}};
+safeHost.parentElement.children = [safeHost, sibling];
+const safeVideo = {...video, closest: () => safeHost, playCalls: 0};
+const safeEngine = {...engine, media: safeVideo, on() {}};
+let widgetVisible = false, observed, styleRemovals = 0;
+const widget = {textContent: '', matches: () => true,
+  getClientRects: () => widgetVisible && sibling.style.getPropertyValue('display') !== 'none' ? [{}] : []};
+const originalOpen = () => 'original';
+const safeContext = {...context,
+  window: {hls: safeEngine, open: originalOpen, addEventListener() {}},
+  hls: safeEngine,
+  document: {...context.document, documentElement: {},
+    createElement: () => ({textContent: '', remove() {styleRemovals++;}}),
+    querySelector: selector => selector.includes('video.player') ? safeVideo : null,
+    querySelectorAll: selector => selector.includes('iframe[src') ? [widget] : []},
+  getComputedStyle: () => ({visibility: 'visible', display: 'block'}),
+  MutationObserver: class {constructor(callback) {observed = callback;} observe() {}},
+};
+const safeRead = () => JSON.parse(vm.runInNewContext(script('missAvPlayerBootstrap'), safeContext));
+assert.equal(safeRead().initialized, true);
+assert.equal(sibling.style.getPropertyValue('display'), 'none');
+assert.equal(safeContext.window.open, originalOpen, 'never replace window.open');
+safeHost.style.setProperty('width', '42px');
+widgetVisible = true;
+observed([{target: widget, addedNodes: [widget]}]);
+assert.equal(sibling.style.getPropertyValue('display'), 'block', 'dynamic widget restores hidden siblings');
+assert.equal(safeHost.style.getPropertyValue('width'), '42px', 'preserve later page-owned styles');
+assert.ok(styleRemovals > 0, 'remove only the injected layout stylesheet');
+assert.equal(safeRead().widget, true);
+assert.notEqual(safeRead().challenge, true, 'inline widget is not a whole-page challenge');
+const widgetProbe = await probeAccount(() => assert.fail('no background account probe during verification'), {
+  ...safeContext,
+});
+assert.equal(widgetProbe.authenticated, null);
+const widgetFetch = await browserFetch({...requestContext, ...safeContext,
+  fetch: () => assert.fail('no business request during inline verification')});
+assert.equal(widgetFetch.status, 409);
+assert.notEqual(widgetFetch.challenge, true);
+widgetVisible = false;
+assert.equal(safeRead().initialized, true, 'resume the existing player after the widget clears');
+assert.equal(safeVideo.playCalls, 1, 'restoring layout does not repeat autoplay');
+
+const limited = await browserFetch({...requestContext, fetch: async url => ({url, status: 429,
+  text: async () => '', headers: {get: key => key === 'retry-after' ? '120' : null}})});
+assert.equal(limited.retryAfter, '120');
+assert.notEqual(limited.challenge, true);
 process.stdout.write('MissAV player bootstrap regression passed.\n');

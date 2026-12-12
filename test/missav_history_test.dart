@@ -14,6 +14,7 @@ import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/network/missav/playback_store.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/history_page.dart';
 import 'package:pica_comic/pages/missav/player_page.dart';
@@ -163,6 +164,94 @@ void main() {
     ]) {
       expect(missAvHistoryVideoId(invalid), isNull);
     }
+  });
+
+  test('played history survives checkpoint eviction, expiry and restart',
+      () async {
+    history.captureWrites = false;
+    final source = network.source!;
+    final store = MissAvPlaybackStore(source);
+    final old = DateTime.now().subtract(const Duration(days: 60));
+    await history.addHistory(History(HistoryType(missavKey.hashCode), old,
+        'Old played video', '', '', 0, 0, 'missav:ssis-001'));
+    for (var i = 0; i <= MissAvPlaybackStore.maxEntries; i++) {
+      await store.saveCheckpoint('video-$i', 20000, 100000, played: true);
+    }
+    expect(store.hasPlayed('ssis-001'), isTrue);
+    expect(store.readCheckpoint('video-0'), isNull);
+    await history.addBrowsingHistory(
+        History.fromModel(model: _video.brief, ep: 0, page: 0));
+    expect(store.hasPlayed('video-100'), isFalse);
+    await history.addHistory(History(HistoryType.picacg, old, 'Wrong source',
+        '', '', 0, 0, 'missav:wrong-source'));
+    expect(store.hasPlayed('wrong-source'), isFalse);
+    history.close();
+    history = _History()..captureWrites = false;
+    HistoryManager.cache = history;
+    await history.init(
+        databasePath: '${root.path}/history.db', importLegacy: false);
+    expect(MissAvPlaybackStore(source).hasPlayed('ssis-001'), isTrue);
+    source.data.remove(MissAvPlaybackStore.checkpointKey);
+    expect(store.hasPlayed('ssis-001'), isTrue);
+    await history.remove('missav:ssis-001');
+    expect(store.hasPlayed('ssis-001'), isFalse);
+  });
+
+  test('legacy played checkpoints migrate once, including expired evidence',
+      () async {
+    history.captureWrites = false;
+    final source = network.source!;
+    final old = DateTime.now()
+        .subtract(const Duration(days: 60))
+        .millisecondsSinceEpoch;
+    source.data[MissAvPlaybackStore.checkpointKey] = {
+      'version': 1,
+      'entries': {
+        'ssis-001': {
+          'positionMs': 20000,
+          'durationMs': 100000,
+          'savedAt': old,
+          'played': true
+        },
+        'browse-only': {
+          'positionMs': 20000,
+          'durationMs': 100000,
+          'savedAt': old
+        },
+        '../invalid': {
+          'positionMs': 20000,
+          'durationMs': 100000,
+          'savedAt': old,
+          'played': true
+        },
+      }
+    };
+    final store = MissAvPlaybackStore(source);
+    await Future.wait(
+        [store.migratePlayedHistory(), store.migratePlayedHistory()]);
+    expect(store.hasPlayed('ssis-001'), isTrue);
+    expect(store.hasPlayed('browse-only'), isFalse);
+    expect(history.count(), 1);
+    expect(
+        history.findSync('missav:ssis-001')!.time.millisecondsSinceEpoch, old);
+    expect(DataMaintenance.lastStats?.operation, 'history-batch-add');
+    expect(DataMaintenance.lastStats?.syncRequests, 1);
+    expect(store.readCheckpoint('ssis-001'), isNull);
+    await history.clearHistory();
+    await MissAvPlaybackStore(source).migratePlayedHistory();
+    expect(store.hasPlayed('ssis-001'), isFalse);
+    expect(history.count(), 0);
+  });
+
+  test('closed history is not queried or marked as migrated', () async {
+    history.close();
+    final store = MissAvPlaybackStore(network.source!);
+    expect(store.hasPlayed('ssis-001'), isFalse);
+    await store.migratePlayedHistory();
+    expect(
+        network.source!.data
+            .containsKey(MissAvPlaybackStore.historyMigrationKey),
+        isFalse);
   });
 
   testWidgets('detail forwards browsing only on each successful load',

@@ -66,6 +66,11 @@ class CloudflareException implements DioException {
 }
 
 final _cloudflareVerificationCoordinator = CloudflareVerificationCoordinator();
+final _verificationRevisions = <String, int>{};
+int _verificationRevision = 0;
+
+int cloudflareVerificationRevision(Uri uri) =>
+    _verificationRevisions[uri.origin] ?? 0;
 
 String _userAgentKey(Uri uri) => 'cloudflare.userAgent.${uri.origin}';
 
@@ -152,7 +157,14 @@ Future<void> passCloudflare(
     await _cloudflareVerificationCoordinator.run(
       uri,
       () => _passCloudflareOnce(uri),
-      onVerified: onFinished,
+      onVerified: () {
+        _verificationRevisions.remove(uri.origin);
+        _verificationRevisions[uri.origin] = ++_verificationRevision;
+        while (_verificationRevisions.length > 64) {
+          _verificationRevisions.remove(_verificationRevisions.keys.first);
+        }
+        onFinished();
+      },
     );
   } catch (error) {
     Log.warning(

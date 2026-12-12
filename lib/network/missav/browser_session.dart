@@ -1,5 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
 
 class MissAvBrowserRequest {
   const MissAvBrowserRequest(
@@ -23,10 +25,14 @@ class MissAvBrowserResponse {
       {required this.url,
       required this.status,
       required this.body,
-      this.challenge = false});
+      this.challenge = false,
+      this.retryAfter,
+      this.blocked = false});
   final String url, body;
   final int status;
   final bool challenge;
+  final String? retryAfter;
+  final bool blocked;
 }
 
 class MissAvBrowserConnection {
@@ -45,8 +51,101 @@ class MissAvBrowserConnection {
 
 /// Reuse a mounted, received first-party document, never a saved controller.
 class MissAvBrowserSessions {
+  MissAvBrowserSessions(
+      {SourceNetworkPolicy? policy,
+      DateTime Function()? now,
+      int Function(Uri)? verificationRevision})
+      : policy = policy ?? SourceNetworkPolicy.instance,
+        _now = now ?? DateTime.now,
+        _verificationRevision =
+            verificationRevision ?? cloudflareVerificationRevision;
   static final shared = MissAvBrowserSessions();
+  final SourceNetworkPolicy policy;
+  final DateTime Function() _now;
+  final int Function(Uri) _verificationRevision;
   final _connections = <Object, MissAvBrowserConnection>{};
+  final _cooldowns = <(ComicSource, int, String), _BrowserCooldown>{};
+
+  (ComicSource, int, String) _key(ComicSource source, String url) =>
+      (source, source.requestEpoch.value, Uri.parse(url).origin);
+
+  MissAvBrowserResponse? blockedResponse(ComicSource source, String url) {
+    _cooldowns.removeWhere((key, value) =>
+        key.$2 != key.$1.requestEpoch.value ||
+        !value.until.isAfter(_now()) ||
+        value.challenge &&
+            value.verificationRevision !=
+                _verificationRevision(Uri.parse(key.$3)));
+    final cooldown = _cooldowns[_key(source, url)];
+    if (cooldown == null) return null;
+    return MissAvBrowserResponse(
+        url: url,
+        status: cooldown.challenge ? 403 : 429,
+        body: '',
+        challenge: cooldown.challenge,
+        blocked: true,
+        retryAfter: '${cooldown.until.difference(_now()).inSeconds + 1}');
+  }
+
+  void clearChallenge(ComicSource source) => _cooldowns.removeWhere(
+      (key, value) => identical(key.$1, source) && value.challenge);
+
+  Future<MissAvBrowserResponse> fetch(
+      MissAvBrowserConnection connection, MissAvBrowserRequest request) async {
+    final source = connection.source;
+    final epoch = source.requestEpoch.value;
+    final blocked = blockedResponse(source, request.url);
+    if (blocked != null) return blocked;
+    final options = RequestOptions(
+        path: request.url,
+        method: request.method,
+        extra: {
+          'sourceKey': 'missav-browser:${identityHashCode(source)}:$epoch'
+        });
+    final lease = await policy.beforeRequest(options,
+        cancelFuture: request.cancelToken.whenCancel);
+    try {
+      if (source.requestEpoch.value != epoch ||
+          request.cancelToken.isCancelled ||
+          !connection.isCurrent()) {
+        throw StateError('Browser session changed');
+      }
+      final queuedBlock = blockedResponse(source, request.url);
+      if (queuedBlock != null) {
+        lease.release();
+        return queuedBlock;
+      }
+      final result = await connection.fetch(request);
+      if (source.requestEpoch.value != epoch ||
+          request.cancelToken.isCancelled ||
+          !connection.isCurrent()) {
+        throw StateError('Browser session changed');
+      }
+      final challenge = result.challenge ||
+          isCloudflareChallengePage(result.body, result.status);
+      if (challenge || result.status == 429) {
+        final delay = policy
+            .retryAfter(ResponseBody.fromString('', result.status, headers: {
+          if (result.retryAfter != null) 'retry-after': [result.retryAfter!]
+        }));
+        final until = _now().add(delay ?? const Duration(seconds: 30));
+        final key = _key(source, request.url);
+        final previous = _cooldowns[key];
+        if (previous == null || until.isAfter(previous.until)) {
+          _cooldowns[key] = _BrowserCooldown(
+              until, challenge, _verificationRevision(Uri.parse(request.url)));
+        }
+        while (_cooldowns.length > 32) {
+          _cooldowns.remove(_cooldowns.keys.first);
+        }
+      }
+      policy.reportResponse(lease, result.status);
+      return result;
+    } catch (error) {
+      policy.reportFailure(lease, error);
+      rethrow;
+    }
+  }
 
   void attach(MissAvBrowserConnection connection) {
     _connections.remove(connection.owner);
@@ -56,6 +155,7 @@ class MissAvBrowserSessions {
   void detach(Object owner) => _connections.remove(owner);
 
   Future<void> invalidateSource(ComicSource source) async {
+    _cooldowns.removeWhere((key, _) => identical(key.$1, source));
     final removed = _connections.values
         .where((connection) => identical(connection.source, source))
         .toList();
@@ -77,4 +177,11 @@ class MissAvBrowserSessions {
     }
     return null;
   }
+}
+
+class _BrowserCooldown {
+  const _BrowserCooldown(this.until, this.challenge, this.verificationRevision);
+  final DateTime until;
+  final bool challenge;
+  final int verificationRevision;
 }

@@ -1,4 +1,5 @@
 import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/foundation/history.dart';
 
 import 'models.dart';
 
@@ -45,6 +46,8 @@ class MissAvPlaybackStore {
 
   static const checkpointKey = 'missavPlaybackCheckpoints';
   static const preferencesKey = 'missavPlaybackPreferences';
+  static const historyMigrationKey = 'missavPlaybackHistoryMigrated';
+  static final _migrations = <ComicSource, Future<void>>{};
   static const retention = Duration(days: 30);
   static const resumeThreshold = Duration(seconds: 15);
   static const endThreshold = Duration(seconds: 30);
@@ -54,6 +57,81 @@ class MissAvPlaybackStore {
   Future<void> _writes = Future<void>.value();
 
   bool get _current => identical(ComicSource.find(missavKey), source);
+
+  bool hasPlayed(String id) {
+    final history = HistoryManager.cache;
+    if (!_current || !_validId(id)) return false;
+    final item =
+        history?.isOpen == true ? history!.findSync('missav:$id') : null;
+    if (item?.type.value == missavKey.hashCode) return true;
+    return (history?.isOpen != true || source.data[historyMigrationKey] != 1) &&
+        readCheckpoint(id)?.played == true;
+  }
+
+  /// Consume old playback evidence once; deleted history must not reappear
+  /// from a checkpoint that remains available for resume.
+  Future<void> migratePlayedHistory() {
+    final running = _migrations[source];
+    if (running != null) return running;
+    final history = HistoryManager.cache;
+    if (!_current ||
+        history?.isOpen != true ||
+        source.data[historyMigrationKey] == 1) return Future<void>.value();
+    final future = _migrate(history!).whenComplete(() {
+      _migrations.remove(source);
+    });
+    _migrations[source] = future;
+    return future;
+  }
+
+  Future<void> _migrate(HistoryManager history) async {
+    final migrated = <History>[];
+    final data = source.data[checkpointKey];
+    if (data is Map && data['version'] == 1 && data['entries'] is Map) {
+      for (final item in (data['entries'] as Map).entries.take(maxEntries)) {
+        if (!_current ||
+            !history.isOpen ||
+            !identical(HistoryManager.cache, history)) return;
+        final id = item.key, entry = item.value;
+        if (id is! String ||
+            !_validId(id) ||
+            entry is! Map ||
+            entry['played'] != true ||
+            entry['savedAt'] is! int ||
+            entry['positionMs'] is! int ||
+            entry['durationMs'] is! int) continue;
+        final savedAt = entry['savedAt'] as int;
+        final position = entry['positionMs'] as int;
+        final duration = entry['durationMs'] as int;
+        if (savedAt < 0 ||
+            savedAt > DateTime.now().millisecondsSinceEpoch ||
+            position < 0 ||
+            duration <= 0 ||
+            position > duration ||
+            history.findSync('missav:$id') != null) continue;
+        migrated.add(History(
+            HistoryType(missavKey.hashCode),
+            DateTime.fromMillisecondsSinceEpoch(savedAt),
+            id,
+            '',
+            '',
+            0,
+            0,
+            'missav:$id'));
+      }
+    }
+    if (migrated.isNotEmpty &&
+        _current &&
+        history.isOpen &&
+        identical(HistoryManager.cache, history)) {
+      await history.addHistoryBatch(migrated);
+    }
+    if (_current &&
+        history.isOpen &&
+        identical(HistoryManager.cache, history)) {
+      await _persist(historyMigrationKey, 1);
+    }
+  }
 
   MissAvPlaybackCheckpoint? readCheckpoint(String id) {
     if (!_current || !_validId(id)) return null;
@@ -105,6 +183,8 @@ class MissAvPlaybackStore {
       {DateTime? now, bool played = false}) async {
     if (!_current || !_validId(id) || !position.isFinite || !duration.isFinite)
       return;
+    await migratePlayedHistory();
+    if (!_current) return;
     final timestamp = (now ?? DateTime.now()).millisecondsSinceEpoch;
     final previous = source.data[checkpointKey];
     final entries = <String, dynamic>{};

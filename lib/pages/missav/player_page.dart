@@ -73,6 +73,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     final source = _network.source;
     if (source != null) {
       _playback = MissAvPlaybackStore(source);
+      unawaited(_playback!.migratePlayedHistory().catchError((Object _) {}));
       _preferences = _playback!.readPreferences();
       _subtitleOffsetMs = _preferences.subtitleOffsetMs;
       _subtitleFontSize = _preferences.subtitleFontSize;
@@ -583,7 +584,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
           .evaluateJavascript(source: missAvPlayerBootstrap)
           .timeout(const Duration(seconds: 3)));
       if (!_current(run)) return;
-      if (result?['challenge'] == true) {
+      if (result?['challenge'] == true || result?['widget'] == true) {
         _releaseScreenLease();
         if (!_verifying) {
           Log.info('MissAV', 'Verification in player browser');
@@ -602,6 +603,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
         return;
       }
       if (_verifying && document == MissAvDocumentState.ready) {
+        _network.browserSessions?.clearChallenge(_network.source!);
         _started = DateTime.now();
         setState(() => _verifying = false);
         Log.info('MissAV', 'Player verification document cleared');

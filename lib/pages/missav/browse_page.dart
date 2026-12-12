@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/state_controller.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
 import 'package:pica_comic/network/missav/browser_session.dart';
@@ -286,6 +287,8 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   String? _browserUserAgent;
   bool _browserPrepared = false;
   bool _verifying = false;
+  bool _verificationWidget = false;
+  bool get _browserInteractive => _verifying || _verificationWidget;
   String _lastSnapshot = 'not received';
   int _browserRequestId = 0;
   MissAvDocumentGate _documentGate = MissAvDocumentGate();
@@ -308,8 +311,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
         .where((video) =>
             _durationFilter.matches(video) &&
             (_playbackFilter == MissAvPlaybackFilter.all ||
-                _playbackFilter.matches(
-                    playback?.readCheckpoint(video.id)?.played == true)))
+                _playbackFilter.matches(playback?.hasPlayed(video.id) == true)))
         .where((video) =>
             !_favorites ||
             query.isEmpty ||
@@ -383,6 +385,13 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     _append(widget.initialVideos);
     _network.source?.requestEpoch.addListener(_sourceChanged);
     MissAvNetwork.sessionChanges.addListener(_sessionChanged);
+    HistoryManager.readingChanges.addListener(_historyChanged);
+    final source = _network.source;
+    if (source != null) {
+      unawaited(MissAvPlaybackStore(source)
+          .migratePlayedHistory()
+          .catchError((Object _) {}));
+    }
     final cachedRoute = MissAvParser.siteUrl(_network.sitePath(widget.path));
     final isFavoriteRoute =
         cachedRoute != null && MissAvSite.routeKey(cachedRoute) == 'saved';
@@ -414,6 +423,10 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     }
   }
 
+  void _historyChanged() {
+    if (mounted && _playbackFilter != MissAvPlaybackFilter.all) setState(() {});
+  }
+
   Future<void> _prepareBrowser() async {
     final run = _generation;
     final userAgent = await _network.browserUserAgent();
@@ -434,6 +447,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       setState(() {
         if (_favorites) _videos.clear();
         _verifying = false;
+        _verificationWidget = false;
         _error = _network.sessionResetting ? '站点会话正在重置' : '漫画源已关闭或已变更';
         _loading = false;
       });
@@ -482,6 +496,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     _poll?.cancel();
     _network.source?.requestEpoch.removeListener(_sourceChanged);
     MissAvNetwork.sessionChanges.removeListener(_sessionChanged);
+    HistoryManager.readingChanges.removeListener(_historyChanged);
     _favoriteSearch.dispose();
     super.dispose();
   }
@@ -537,6 +552,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     _stable = 0;
     _captured = false;
     _verifying = false;
+    _verificationWidget = false;
     _lastSnapshot = 'not received';
     Log.info('MissAV', 'Browser attached: ${Uri.parse(_expectedUrl).path}');
     _documentGate = MissAvDocumentGate();
@@ -563,7 +579,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       return;
     final run = _generation, controller = _controller!;
     final elapsed = DateTime.now().difference(_started);
-    if (!_verifying && elapsed > const Duration(seconds: 25)) {
+    if (!_browserInteractive && elapsed > const Duration(seconds: 25)) {
       if (_loadingMore && _videos.isNotEmpty) {
         setState(() {
           _loading = false;
@@ -615,13 +631,21 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
         }
         return;
       }
-      if (_verifying) {
+      if (snapshot['widget'] == true) {
+        if (!_verificationWidget) setState(() => _verificationWidget = true);
+        return;
+      }
+      if (_browserInteractive) {
         Log.info('MissAV',
             'Verification document cleared: ${Uri.parse(_expectedUrl).path}');
         _started = DateTime.now();
         _stable = 0;
         _lastCount = -1;
-        setState(() => _verifying = false);
+        _network.browserSessions?.clearChallenge(_network.source!);
+        setState(() {
+          _verifying = false;
+          _verificationWidget = false;
+        });
       }
       final url = snapshot['url'];
       if (url is! String || snapshot['ready'] == 'loading') return;
@@ -706,7 +730,6 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
           source: _network.source!,
           isCurrent: () =>
               _current(run) &&
-              !_verifying &&
               _error == null &&
               identical(_controller, controller),
           fetch: (request) => _fetchInBrowser(controller, request),
@@ -731,7 +754,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       Log.info('MissAV', 'Browser list ready: ${uri.path}; cards=$count');
     } catch (_) {
       if (_current(run) &&
-          !_verifying &&
+          !_browserInteractive &&
           DateTime.now().difference(_started) > const Duration(seconds: 25))
         _fail('网页数据读取失败');
     } finally {
@@ -792,7 +815,11 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
           url: value['url'] as String,
           status: value['status'] as int,
           body: value['body'] as String,
-          challenge: value['challenge'] == true);
+          challenge: value['challenge'] == true,
+          blocked: value['blocked'] == true,
+          retryAfter: value['retryAfter'] is String
+              ? value['retryAfter'] as String
+              : null);
     } finally {
       pending = false;
     }
@@ -874,6 +901,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       _expectedUrl = _initialUrl;
       _browserPrepared = false;
       _verifying = false;
+      _verificationWidget = false;
     });
     await _prepareBrowser();
   }
@@ -983,9 +1011,9 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
         _network.available &&
         _initialUrl.isNotEmpty) {
       return IgnorePointer(
-          ignoring: !_verifying,
+          ignoring: !_browserInteractive,
           child: ExcludeSemantics(
-              excluding: !_verifying,
+              excluding: !_browserInteractive,
               child: AppWebview(
                   key: ValueKey(key),
                   embedded: true,
@@ -1007,14 +1035,14 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
           SliverToBoxAdapter(
               child: ClipRect(
                   child: SizedBox(
-                      height: _verifying ? 420 : 1,
+                      height: _browserInteractive ? 420 : 1,
                       child: OverflowBox(
                           alignment: Alignment.topLeft,
                           minHeight: 420,
                           maxHeight: 420,
                           child: Stack(fit: StackFit.expand, children: [
                             browser,
-                            if (!_verifying)
+                            if (!_browserInteractive)
                               ColoredBox(
                                   color: Theme.of(context)
                                       .scaffoldBackgroundColor),
@@ -1054,7 +1082,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     return Stack(children: [
       // Keep a real viewport and active rendering; Offstage breaks lazy cards.
       if (browser != null) Positioned.fill(child: browser),
-      if (!_verifying)
+      if (!_browserInteractive)
         Positioned.fill(
             child: Material(
                 color: Theme.of(context).scaffoldBackgroundColor,

@@ -41,16 +41,38 @@ class MissAvDocumentGate {
   }
 }
 
-const missAvAuthenticated = r'''(() => {
-  if (location.origin !== 'https://missav.ai' || document.readyState === 'loading') return false;
+const _missAvDocumentGuard = r'''
+window.__picaMissAvDocumentState = () => {
+  if (!location.href || location.href === 'about:blank' || document.readyState === 'loading')
+    return {pending:true};
+  if (location.href.startsWith('chrome-error:')) return {error:'Page load failed'};
+  if (location.origin !== 'https://missav.ai') return {foreign:true};
   const status = typeof performance !== 'undefined'
     ? performance.getEntriesByType('navigation')[0]?.responseStatus || 0 : 0;
-  if (status >= 400 || /\b5\d\d\s*:/.test(document.title) ||
-      /^(Just a moment|\u8bf7\u7a0d[\u5019\u7b49]|\u8acb\u7a0d[\u5019\u7b49])/i.test(document.title.trim())) return false;
+  const errorPage = document.querySelector?.('#cf-error-details');
+  const gateway = Number(document.title.match(/\b(5\d\d)\s*:/)?.[1] ||
+    errorPage?.textContent.match(/Error code\s*(5\d\d)/i)?.[1] || 0);
+  if (status >= 500 || gateway >= 500) return {error:'HTTP '+(status >= 500 ? status : gateway)};
+  const visible = e => e.getClientRects?.().length &&
+    getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none';
+  const stages = [...document.querySelectorAll('#challenge-form,#challenge-running,#challenge-stage,#cf-browser-verification')]
+    .filter(e => e.textContent?.trim() && visible(e));
+  const content = document.querySelector?.('video.player,.thumbnail.group,main a[href*="/genres/"],main a[href*="/makers/"],main a[href*="/actresses/"]');
+  if (/^(Just a moment|\u8bf7\u7a0d[\u5019\u7b49]|\u8acb\u7a0d[\u5019\u7b49])/i.test(document.title.trim()) ||
+      stages.length && !content) return {challenge:true};
+  if (status >= 400) return {error:'HTTP '+status};
+  const widget = stages.length > 0 || [...document.querySelectorAll(
+    '.cf-turnstile,[data-sitekey],iframe[src*="challenges.cloudflare.com"],iframe[src*="/cdn-cgi/challenge-platform/"]')].some(visible);
+  return {widget};
+};
+''';
+
+const missAvAuthenticated = _missAvDocumentGuard +
+    r'''(() => {
+  const state = window.__picaMissAvDocumentState();
+  if (state.pending || state.foreign || state.challenge || state.error) return false;
   const visible = e => e.getClientRects().length &&
     getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none';
-  if ([...document.querySelectorAll('#challenge-form,#challenge-stage,#cf-browser-verification')]
-      .some(e => e.textContent.trim() && visible(e))) return false;
   for (const element of document.querySelectorAll('[x-data]')) {
     try {
       const data = window.Alpine?.$data(element);
@@ -73,12 +95,10 @@ const missAvAuthenticated = r'''(() => {
   });
 })()''';
 
-const missAvAccountProbe = r'''
-if(location.origin!=='https://missav.ai' || document.readyState==='loading')
-  return {authenticated:null};
-const status=performance.getEntriesByType('navigation')[0]?.responseStatus || 0;
-if(status>=400 || /^(Just a moment|\u8bf7\u7a0d|\u8acb\u7a0d)/i.test(document.title.trim()) ||
-   document.querySelector('#challenge-form,#challenge-stage,#cf-browser-verification'))
+const missAvAccountProbe = _missAvDocumentGuard +
+    r'''
+const state=window.__picaMissAvDocumentState();
+if(state.pending || state.foreign || state.challenge || state.error || state.widget)
   return {authenticated:null};
 const inline=[...document.querySelectorAll('[x-data],[x-init]')]
   .map(e=>(e.getAttribute('x-data') || '')+' '+(e.getAttribute('x-init') || '')).join('\n');
@@ -102,8 +122,10 @@ try {
 finally {clearTimeout(timer);}
 ''';
 
-const missAvPrepareRecommendations = r'''(() => {
-  if(location.origin!=='https://missav.ai' || document.readyState==='loading')return false;
+const missAvPrepareRecommendations = _missAvDocumentGuard +
+    r'''(() => {
+  const state=window.__picaMissAvDocumentState();
+  if(state.pending || state.foreign || state.challenge || state.error || state.widget)return false;
   if(window.__picaMissAvRecommendationsPositioned)return true;
   const owners=[...document.querySelectorAll('[x-data]')]
     .filter(e=>{try{return typeof window.Alpine?.$data(e)?.loadMore==='function';}catch{return false;}});
@@ -117,24 +139,11 @@ const missAvPrepareRecommendations = r'''(() => {
 
 // Execute only in a first-party MissAV document. The site's SDK retains its
 // own signatures, cookies and HLS handling; none are reproduced in Dart.
-const missAvBrowseSnapshot = r'''(() => {
-  if (!location.href || location.href === 'about:blank' || document.readyState === 'loading')
-    return JSON.stringify({pending:true});
-  if (location.href.startsWith('chrome-error:')) return JSON.stringify({error:'Page load failed'});
-  if (location.origin !== 'https://missav.ai') return JSON.stringify({foreign:true});
-  const status = typeof performance !== 'undefined' ?
-    performance.getEntriesByType('navigation')[0]?.responseStatus || 0 : 0;
-  const errorPage = document.querySelector?.('#cf-error-details');
-  const gateway = Number(document.title.match(/\b(5\d\d)\s*:/)?.[1] ||
-    errorPage?.textContent.match(/Error code\s*(5\d\d)/i)?.[1] || 0);
-  if (status >= 500 || gateway >= 500)
-    return JSON.stringify({error:'HTTP '+(status >= 500 ? status : gateway),url:location.href});
-  const challenge = /^(Just a moment|\u8bf7\u7a0d[\u5019\u7b49]|\u8acb\u7a0d[\u5019\u7b49])/i.test(document.title.trim())
-    || [...document.querySelectorAll('#challenge-form, #challenge-running, #cf-browser-verification, #challenge-stage')]
-      .some(e=>e.textContent.trim() && e.getClientRects().length &&
-        getComputedStyle(e).visibility!=='hidden' && getComputedStyle(e).display!=='none');
-  if (challenge) return JSON.stringify({challenge:true,url:location.href});
-  if (status >= 400) return JSON.stringify({error:'HTTP '+status,url:location.href});
+const missAvBrowseSnapshot = _missAvDocumentGuard +
+    r'''(() => {
+  const state=window.__picaMissAvDocumentState();
+  if(state.pending || state.foreign || state.challenge || state.error)
+    return JSON.stringify({...state,url:location.href});
   const cards = [...document.querySelectorAll('.thumbnail.group')];
   const owners = [...document.querySelectorAll('[x-data]')]
     .map(e => {try{return {element:e,data:window.Alpine?.$data(e)};}catch{return {};}}).filter(x => x.data);
@@ -175,14 +184,16 @@ const missAvBrowseSnapshot = r'''(() => {
     clone.querySelectorAll('script,iframe,video,form').forEach(e=>e.remove());
     return clone.outerHTML;
   }).join('');
-  return JSON.stringify({url:location.href,challenge,ready:document.readyState,
+  return JSON.stringify({url:location.href,challenge:false,widget:state.widget,ready:document.readyState,
     loading,cards:cards.length,html,navigation,next,
     more:!exhausted && (controls.length>0 || !!host),
     sdkReady:!!window.recombeeClient,hasListHost:!!host});
 })()''';
 
-const missAvBrowseMore = r'''(() => {
-  if(location.origin!=='https://missav.ai')return false;
+const missAvBrowseMore = _missAvDocumentGuard +
+    r'''(() => {
+  const state=window.__picaMissAvDocumentState();
+  if(state.pending || state.foreign || state.challenge || state.error || state.widget)return false;
   const controls=[...document.querySelectorAll('button,a')].filter(e =>
     [...e.attributes].some(a=>/^(?:@|x-on:)/.test(a.name)&&/loadMore/.test(a.value))
       && !e.disabled && e.getClientRects().length);
@@ -197,9 +208,15 @@ const missAvBrowseMore = r'''(() => {
   host.loadMore(0);return true;
 })()''';
 
-const missAvBrowserFetch = r'''
-if(location.origin!=='https://missav.ai' || document.readyState==='loading')
+const missAvBrowserFetch = _missAvDocumentGuard +
+    r'''
+const state=window.__picaMissAvDocumentState();
+if(state.pending || state.foreign || state.error)
   throw new Error('First-party document is not ready');
+if(state.challenge)
+  return {url,status:403,body:'',challenge:true,blocked:true};
+if(state.widget)
+  return {url,status:409,body:'',blocked:true};
 const target=new URL(url);
 if(target.origin!==location.origin || target.username || target.password)
   throw new Error('Invalid request origin');
@@ -226,31 +243,19 @@ try {
     signal:abort.signal,...(referrer?{referrer}:{})});
   if(new URL(response.url).origin!==location.origin)throw new Error('Foreign response');
   return {url:response.url,status:response.status,body:await response.text(),
-    challenge:response.headers.get('cf-mitigated')==='challenge'};
+    challenge:response.headers.get('cf-mitigated')==='challenge',
+    retryAfter:response.headers.get('retry-after')};
 } finally {
   clearTimeout(timer);pending.delete(requestId);
 }
 ''';
 
-const missAvPlayerBootstrap = r'''(() => {
-  if(!location.href || location.href==='about:blank' || document.readyState==='loading')
-    return JSON.stringify({pending:true});
-  if(location.href.startsWith('chrome-error:'))return JSON.stringify({error:'Page load failed'});
-  if(location.origin!=='https://missav.ai')return JSON.stringify({foreign:true});
-  const status=typeof performance!=='undefined' ?
-    performance.getEntriesByType('navigation')[0]?.responseStatus || 0 : 0;
-  const errorPage=document.querySelector?.('#cf-error-details');
-  const gateway=Number(document.title.match(/\b(5\d\d)\s*:/)?.[1] ||
-    errorPage?.textContent.match(/Error code\s*(5\d\d)/i)?.[1] || 0);
-  if(status>=500 || gateway>=500)
-    return JSON.stringify({error:'HTTP '+(status>=500?status:gateway)});
-  const challenge=/^(Just a moment|\u8bf7\u7a0d[\u5019\u7b49]|\u8acb\u7a0d[\u5019\u7b49])/i.test(document.title.trim())
-    || [...document.querySelectorAll('#challenge-form, #challenge-running, #cf-browser-verification, #challenge-stage')]
-      .some(e=>e.textContent.trim() && e.getClientRects().length &&
-        getComputedStyle(e).visibility!=='hidden' && getComputedStyle(e).display!=='none');
-  if(challenge)
-    return JSON.stringify({challenge:true});
-  if(status>=400)return JSON.stringify({error:'HTTP '+status});
+const missAvPlayerBootstrap = _missAvDocumentGuard +
+    r'''(() => {
+  window.__picaMissAvPlayer?.restoreUi?.();
+  const documentState=window.__picaMissAvDocumentState();
+  if(documentState.pending || documentState.foreign || documentState.challenge || documentState.error)
+    return JSON.stringify(documentState);
   const video=document.querySelector('video.player');
   let engine=window.hls;
   try{if(typeof hls!=='undefined')engine=hls;}catch{}
@@ -265,6 +270,10 @@ const missAvPlayerBootstrap = r'''(() => {
       .filter(height=>Number.isFinite(height)&&height>0))].sort((a,b)=>a-b),
     width:video.videoWidth,height:video.videoHeight});
   const existing=window.__picaMissAvPlayer;
+  if(documentState.widget){
+    if(existing){existing.uiBlocked=true;existing.restoreSpeed?.();}
+    return JSON.stringify({widget:true,ready:false});
+  }
   if(existing?.video===video){
     existing.setupUi?.();
     return JSON.stringify({...mediaState(),error:existing.error||null});
@@ -282,8 +291,42 @@ const missAvPlayerBootstrap = r'''(() => {
   if(!(engine && typeof Hls==='function') && !nativeHls)
     return JSON.stringify({ready:false,waiting:'hls'});
   const state=window.__picaMissAvPlayer={video,error:null,suspended:false,
-    engine,uiReady:false,played:false,networkRetries:0,mediaRetries:0};
+    engine,uiReady:false,uiBlocked:false,played:false,networkRetries:0,mediaRetries:0};
+  const layout=new Map();
+  const setStyle=(node,key,value)=>{
+    let properties=layout.get(node);
+    if(!properties){properties=new Map();layout.set(node,properties);}
+    if(!properties.has(key))properties.set(key,{value:node.style.getPropertyValue(key),
+      priority:node.style.getPropertyPriority(key),applied:value});
+    node.style.setProperty(key,value,'important');
+  };
+  state.restoreUi=()=>{
+    for(const [node,properties]of layout)for(const [key,old]of properties){
+      if(node.style.getPropertyValue(key)!==old.applied || node.style.getPropertyPriority(key)!=='important')continue;
+      if(old.value)node.style.setProperty(key,old.value,old.priority);
+      else node.style.removeProperty(key);
+    }
+    layout.clear();state.layoutStyle?.remove();state.layoutStyle=null;
+  };
+  if(typeof MutationObserver==='function'){
+    const selector='#challenge-form,#challenge-running,#challenge-stage,#cf-browser-verification,'+
+      '.cf-turnstile,[data-sitekey],iframe[src*="challenges.cloudflare.com"],iframe[src*="/cdn-cgi/challenge-platform/"]';
+    state.observer=new MutationObserver(records=>{
+      if(!records.some(record=>[record.target,record.target.parentElement,...record.addedNodes||[]]
+          .some(node=>node?.matches?.(selector) || node?.closest?.(selector) ||
+            node?.querySelector?.(selector))))return;
+      state.restoreUi();
+      const next=window.__picaMissAvDocumentState();
+      if(next.widget || next.challenge){state.uiBlocked=true;state.restoreSpeed?.();}
+    });
+    state.observer.observe(document.documentElement,{childList:true,characterData:true,subtree:true,
+      attributes:true,attributeFilter:['src','data-sitekey']});
+  }
   const setupUi=()=>{
+    state.restoreUi();
+    const next=window.__picaMissAvDocumentState();
+    state.uiBlocked=!!(next.pending || next.foreign || next.challenge || next.error || next.widget);
+    if(state.uiBlocked){state.restoreSpeed?.();return;}
     let controls=video.plyr || (window.player?.media===video?window.player:null);
     if(!controls && typeof Plyr==='function' && engine?.levels?.length){
       controls=window.player=new Plyr(video,{settings:['quality','speed'],
@@ -308,7 +351,7 @@ const missAvPlayerBootstrap = r'''(() => {
       };
       const controlTarget=e=>!!e.target?.closest?.('.plyr__controls,.plyr__control,button,input,a,[role="slider"]');
       const area=e=>{
-        if(controlTarget(e))return null;
+        if(state.uiBlocked || controlTarget(e))return null;
         const rect=video.getBoundingClientRect();
         if(rect.width<=0 || rect.height<=0 || e.clientX<rect.left || e.clientX>rect.right ||
             e.clientY<rect.top || e.clientY>rect.bottom)return null;
@@ -368,19 +411,18 @@ const missAvPlayerBootstrap = r'''(() => {
       for(const event of ['click','dblclick','contextmenu'])host.addEventListener(event,e=>{
         if(area(e)!==null)consume(e);
       },options);
-      host.addEventListener('click',e=>e.stopPropagation());
+      host.addEventListener('click',e=>{if(!state.uiBlocked)e.stopPropagation();});
       window.addEventListener('blur',restoreSpeed);
       document.addEventListener('visibilitychange',()=>{if(document.hidden)restoreSpeed();});
-      window.open=()=>null;
-      const style=document.createElement('style');
-      style.textContent='html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;background:#000!important;overflow:hidden!important}'+
-        '.plyr{width:100%!important;height:100%!important;max-width:none!important}video{width:100%!important;height:100%!important;object-fit:contain!important}';
-      document.head.appendChild(style);
     }
+    const style=state.layoutStyle=document.createElement('style');
+    style.textContent='html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;background:#000!important;overflow:hidden!important}'+
+      '.plyr{width:100%!important;height:100%!important;max-width:none!important}video{width:100%!important;height:100%!important;object-fit:contain!important}';
+    document.head.appendChild(style);
     for(let node=host;node?.parentElement;node=node.parentElement){
-      for(const sibling of node.parentElement.children){if(sibling!==node)sibling.style.setProperty('display','none','important');}
+      for(const sibling of node.parentElement.children){if(sibling!==node)setStyle(sibling,'display','none');}
       for(const [k,v]of Object.entries({width:'100%',height:'100%',margin:'0',padding:'0',position:'relative','max-width':'none'}))
-        node.style.setProperty(k,v,'important');
+        setStyle(node,k,v);
     }
     if(!state.played && !state.suspended && (video.readyState>=2 || engine?.levels?.length)){
       state.played=true;
