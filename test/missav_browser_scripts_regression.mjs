@@ -232,6 +232,78 @@ assert.equal(vm.runInNewContext(script('missAvOpenLogin'), {
   ...loginContext, window: {}, location: {origin: 'https://other.example'},
 }), false);
 
+const probeAccount = (fetch, overrides = {}) => vm.runInNewContext(
+  `(async () => {${script('missAvAccountProbe')}})()`, {
+    ...browseContext,
+    document: {...browseContext.document, querySelector: () => null},
+    performance: {getEntriesByType: () => [{responseStatus: 200}]},
+    fetch, AbortController, setTimeout, clearTimeout,
+    ...overrides,
+  });
+for (const user of [{name: null}, null]) {
+  const state = await probeAccount(async (path, options) => {
+    assert.equal(path, '/api/actresses/1016525/view');
+    assert.equal(options.credentials, 'same-origin');
+    return {ok: true, status: 200, url: 'https://missav.ai'+path,
+      json: async () => ({user})};
+  });
+  assert.equal(state.authenticated, user !== null);
+}
+for (const status of [403, 419, 502]) {
+  const state = await probeAccount(async () => ({ok: false, status,
+    url: 'https://missav.ai/api/actresses/1016525/view'}));
+  assert.equal(state.authenticated, null, 'transient failures are not logout');
+}
+const expiredAccount = await probeAccount(async () => ({ok: false, status: 401,
+  url: 'https://missav.ai/api/actresses/1016525/view'}));
+assert.equal(expiredAccount.authenticated, false);
+for (const overrides of [
+  {location: {origin: 'https://other.test', href: 'https://other.test'}},
+  {document: {...browseContext.document, title: 'Just a moment...'}},
+]) {
+  const state = await probeAccount(() => assert.fail('must not probe invalid documents'), overrides);
+  assert.equal(state.authenticated, null);
+}
+const discoveredProbe = await probeAccount(async path => {
+  assert.equal(path, '/api/items/fixture-123/view');
+  return {ok: true, status: 200, url: 'https://missav.ai'+path,
+    json: async () => ({user: {name: null}})};
+}, {document: {...browseContext.document, querySelector: () => null,
+  querySelectorAll: () => [{getAttribute: name => name === 'x-init'
+    ? "axios.get('/api/items/fixture-123/view')" : ''}]}});
+assert.equal(discoveredProbe.authenticated, true);
+
+let recommendationScrolls = 0, hiddenVideoPauses = 0;
+const recommendationOwner = {scrollIntoView: options => {
+  assert.equal(options.block, 'start');
+  recommendationScrolls++;
+}};
+const recommendationContext = {
+  ...browseContext,
+  window: {Alpine: {$data: () => ({loadMore() {}})}},
+  document: {...browseContext.document,
+    querySelectorAll: () => [recommendationOwner],
+    querySelector: selector => selector === 'video.player'
+      ? {pause: () => hiddenVideoPauses++} : null,
+  },
+};
+const recommendationScript = script('missAvPrepareRecommendations');
+assert.equal(vm.runInNewContext(recommendationScript, recommendationContext), true);
+assert.equal(vm.runInNewContext(recommendationScript, recommendationContext), true);
+assert.equal(recommendationScrolls, 1, 'polling must not repeatedly reset lazy-list scroll');
+assert.equal(hiddenVideoPauses, 1, 'the hidden detail must not start its feature video');
+assert.equal(vm.runInNewContext(recommendationScript, {
+  ...recommendationContext, window: {},
+  location: {origin: 'https://other.test'},
+}), false);
+assert.equal(vm.runInNewContext(recommendationScript, {
+  ...recommendationContext, window: {},
+  document: {...recommendationContext.document, readyState: 'loading'},
+}), false);
+assert.equal(vm.runInNewContext(recommendationScript, {
+  ...browseContext, document: {...browseContext.document, querySelector: () => null},
+}), false, 'missing recommendations remain retryable while the SDK initializes');
+
 assert.deepEqual(evaluate('missAvPlayerBootstrap'), { ready: false });
 assert.equal(engine.loadCalls.length, 0, 'must wait for source to exist');
 

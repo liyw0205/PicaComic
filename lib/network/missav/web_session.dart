@@ -1,4 +1,21 @@
 import 'dart:io';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart'
+    show InAppWebViewController;
+import 'browser_scripts.dart';
+
+Future<bool?> readMissAvBrowserAuthentication(InAppWebViewController controller,
+    {bool probe = true}) async {
+  final known = await controller
+      .evaluateJavascript(source: missAvAuthenticated)
+      .timeout(const Duration(seconds: 3));
+  if (isMissAvAuthenticatedResult(known)) return true;
+  if (!probe) return null;
+  final response = await controller
+      .callAsyncJavaScript(functionBody: missAvAccountProbe)
+      .timeout(const Duration(seconds: 5));
+  final value = decodeMissAvSnapshot(response?.value)?['authenticated'];
+  return value is bool ? value : null;
+}
 
 bool isMissAvAuthenticatedResult(Object? value) =>
     value == true || value == 'true' || value == '"true"';

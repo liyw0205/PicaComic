@@ -13,6 +13,40 @@ class AccountsPageLogic extends StateController {
   final _reLogin = <String, bool>{};
   final _loginAction = <String, bool>{};
   final _logout = <String, bool>{};
+  final _accountListeners = <(Listenable, VoidCallback)>[];
+
+  void watchAccounts() {
+    final sources = ComicSource.sources.toList();
+    for (final source in sources) {
+      final changes = source.account?.loginStateChanges;
+      if (changes == null) continue;
+      void changed() => update();
+      changes.addListener(changed);
+      _accountListeners.add((changes, changed));
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      for (final source in sources) {
+        if (isDisposed) return;
+        if (_loginAction[source.key] == true || _logout[source.key] == true)
+          continue;
+        try {
+          await source.account?.refreshLogin?.call();
+        } catch (_) {
+          // Unavailable account checks preserve the last confirmed state.
+        }
+        if (!isDisposed) update();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final (changes, listener) in _accountListeners) {
+      changes.removeListener(listener);
+    }
+    _accountListeners.clear();
+    super.dispose();
+  }
 }
 
 class AccountsPage extends StatelessWidget {
@@ -22,6 +56,7 @@ class AccountsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     var body = StateBuilder<AccountsPageLogic>(
       init: AccountsPageLogic(),
+      initState: (logic) => logic.watchAccounts(),
       builder: (logic) {
         return CustomScrollView(
           slivers: [
@@ -106,7 +141,7 @@ class AccountsPage extends StatelessWidget {
                   dimension: 24,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : const Icon(Icons.public),
+              : Icon(action.icon ?? Icons.public),
           onTap: () async {
             if (controller.isDisposed ||
                 controller._loginAction[element.key] == true ||

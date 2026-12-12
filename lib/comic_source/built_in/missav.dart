@@ -15,6 +15,7 @@ import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/missav/video_page.dart';
 import 'package:pica_comic/pages/missav/browse_page.dart';
 import 'package:pica_comic/pages/missav/tile.dart';
+import 'package:pica_comic/pages/missav/cookie_login.dart';
 import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/tools/translations.dart';
 
@@ -37,15 +38,22 @@ final missav = ComicSource.named(
     loginActions: [
       const AccountLoginAction(
           title: '网页登录', loggedInTitle: '重新网页登录', onLogin: _missavWebLogin),
+      const AccountLoginAction(
+          title: 'Cookie 登录',
+          loggedInTitle: '更换 Cookie',
+          icon: Icons.cookie_outlined,
+          onLogin: _missavCookieLogin),
     ],
+    refreshLogin: _missavRefreshAccount,
+    loginStateChanges: MissAvNetwork.accountChanges,
     logout: _missavLogout,
     infoItems: [
       AccountInfoItem(title: '登录状态', data: () => '已登录'.tl),
       AccountInfoItem(
         title: '登录方式',
-        data: () => ComicSource.find(missavKey)?.data['account'] == 'web'
-            ? '网页登录'.tl
-            : '账号密码'.tl,
+        data: () => ComicSource.find(missavKey)?.data['account'] == 'cookie'
+            ? 'Cookie'.tl
+            : '网页登录'.tl,
       ),
     ],
   ),
@@ -151,9 +159,7 @@ Future<void> _missavWebLogin(BuildContext context) async {
     if (!current() || flow.completed) return;
     try {
       await flow.probe(
-        readAuthentication: () => controller
-            .evaluateJavascript(source: missAvAuthenticated)
-            .timeout(const Duration(seconds: 3)),
+        readAuthentication: () => readMissAvBrowserAuthentication(controller),
         readCookies: () => controller.getHttpCookies(MissAvNetwork.baseUrl),
         readUserAgent: () =>
             controller.getUA().timeout(const Duration(seconds: 3)),
@@ -210,3 +216,8 @@ Future<void> _missavWebLogin(BuildContext context) async {
 }
 
 Future<void> _missavLogout() => MissAvNetwork().logout();
+
+Future<void> _missavRefreshAccount() => MissAvNetwork().refreshAccount();
+
+Future<void> _missavCookieLogin(BuildContext context) =>
+    showMissAvCookieLogin(context);

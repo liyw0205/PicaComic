@@ -411,13 +411,17 @@ class AccountConfig {
   final List<AccountInfoItem> infoItems;
 
   final List<AccountLoginAction> loginActions;
+  final Future<void> Function()? refreshLogin;
+  final Listenable? loginStateChanges;
 
   const AccountConfig(
       this.login, this.loginWebsite, this.registerWebsite, this.logout,
       {this.onLogin})
       : allowReLogin = true,
         infoItems = const [],
-        loginActions = const [];
+        loginActions = const [],
+        refreshLogin = null,
+        loginStateChanges = null;
 
   const AccountConfig.named({
     this.login,
@@ -428,16 +432,22 @@ class AccountConfig {
     this.allowReLogin = true,
     this.infoItems = const [],
     this.loginActions = const [],
+    this.refreshLogin,
+    this.loginStateChanges,
   });
 }
 
 class AccountLoginAction {
   const AccountLoginAction(
-      {required this.title, this.loggedInTitle, required this.onLogin});
+      {required this.title,
+      this.loggedInTitle,
+      required this.onLogin,
+      this.icon});
 
   final String title;
   final String? loggedInTitle;
   final Future<void> Function(BuildContext) onLogin;
+  final IconData? icon;
 }
 
 class AccountInfoItem {

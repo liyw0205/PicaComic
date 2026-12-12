@@ -18,6 +18,7 @@ import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/network/missav/playback_store.dart';
 import 'package:pica_comic/pages/missav/browse_page.dart';
 import 'package:pica_comic/pages/missav/player_page.dart';
+import 'package:pica_comic/pages/missav/tile.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'support/missav_webview_fixture.dart';
 
@@ -102,6 +103,50 @@ void main() {
       await tester.pump();
     }
   }
+
+  testWidgets(
+      'detail recommendations use dynamic cards in the outer scroll view',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: CustomScrollView(slivers: [
+      const SliverToBoxAdapter(child: Text('Detail fixture')),
+      MissAvBrowseBody(
+          path: '/cn/ssis-001',
+          rendered: true,
+          asSliver: true,
+          excludeVideoId: 'ssis-001',
+          network: network,
+          initialVideos: const [
+            MissAvVideoBrief(id: 'ssis-001', title: 'Self', cover: ''),
+            MissAvVideoBrief(
+                id: 'ssis-002', title: 'Initial recommendation', cover: ''),
+          ]),
+    ]))));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    expect(platform.creations, 1);
+    expect(find.byType(CustomScrollView), findsOneWidget);
+    expect(find.byTooltip('时长筛选'), findsNothing);
+    final grid = tester.widget<MissAvGrid>(find.byType(MissAvGrid));
+    expect(grid.videos.map((v) => v.id), ['ssis-002']);
+    platform.controller.snapshot = {
+      'url': 'https://missav.ai/cn/ssis-001',
+      'ready': 'complete',
+      'cards': 0,
+      'html': '',
+      'sdkReady': true,
+      'more': false,
+    };
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(seconds: 4)));
+    await poll(tester, 4);
+    expect(find.text('暂无推荐'), findsOneWidget);
+    expect(platform.creations, 1);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('standalone favorites starts its own first-party browser',
       (tester) async {

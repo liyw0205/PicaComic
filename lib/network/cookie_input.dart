@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 final _cookieAssignment = RegExp(
-  r'''(?:^|[\s;,{])['"]?([A-Za-z_][A-Za-z0-9_.-]*)['"]?\s*[:=]\s*(?:"([^"]*)"|'([^']*)'|([^\r\n;,}\]]*))''',
+  r'''(?:^|[\s;,{])['"]?([A-Za-z_][A-Za-z0-9_.-]*|[0-9][A-Za-z0-9_.-]*(?=['"]?\s*=))['"]?\s*[:=]\s*(?:"([^"]*)"|'([^']*)'|([^\r\n;,}\]]*))''',
 );
 final _cookieName = RegExp(r'^[A-Za-z0-9_.-]+$');
 final _cookieControls = RegExp(r'[\x00-\x1f\x7f]');

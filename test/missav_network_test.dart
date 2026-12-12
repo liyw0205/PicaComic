@@ -96,6 +96,178 @@ void main() {
           }),
       );
 
+  const cookieInput = 'missav_session=fixture-session; '
+      'remember_web_fixture=fixture-remember; 123opaque=fixture-companion';
+
+  test('cookie login preserves opaque fields and commits only verified users',
+      () async {
+    source = _WebSessionSource()..data['account'] = 'web';
+    ComicSource.sources = [source];
+    jar.saveCookies([
+      Cookie('old_auth', 'old')..domain = '.missav.ai',
+      Cookie('cf_clearance', 'clearance')..domain = '.missav.ai',
+      Cookie('other_auth', 'other')..domain = 'other.test',
+    ]);
+    var nativeWrites = 0;
+    final client = network((request) {
+      expect(request.uri.path, '/api/actresses/1016525/view');
+      expect(
+          request.headers['Cookie'], contains('123opaque=fixture-companion'));
+      expect(request.headers['Cookie'], contains('cf_clearance=clearance'));
+      expect(request.headers['Cookie'], isNot(contains('old_auth=old')));
+      return ResponseBody.fromString('{"user":{"name":null}}', 200, headers: {
+        'set-cookie': ['missav_session=rotated; Path=/; Secure; HttpOnly']
+      });
+    });
+    final result = await client.loginWithCookies(cookieInput,
+        replaceNativeCookies: (cookies) async {
+      nativeWrites++;
+      expect(cookies.firstWhere((c) => c.name == 'missav_session').value,
+          'rotated');
+    });
+    expect(result.error, false);
+    expect(nativeWrites, 1);
+    expect(source.data['account'], 'cookie');
+    expect(source.data['missavAccountRevision'], 1);
+    final saved = jar.loadForRequest(Uri.parse(MissAvNetwork.baseUrl));
+    expect(saved.map((c) => c.name), contains('123opaque'));
+    expect(saved.map((c) => c.name), isNot(contains('old_auth')));
+    expect(jar.loadForRequest(Uri.parse('https://other.test')).single.value,
+        'other');
+    expect(client.available, false);
+  });
+
+  test('opaque account cookies require verification and detect later expiry',
+      () async {
+    source = _WebSessionSource();
+    ComicSource.sources = [source];
+    var authenticated = true;
+    final client = network((request) {
+      expect(request.headers['Cookie'], '123opaque=fixture-account');
+      return ResponseBody.fromString(
+          authenticated ? '{"user":{"name":null}}' : '{"user":null}', 200);
+    });
+    final result = await client.loginWithCookies('123opaque=fixture-account',
+        replaceNativeCookies: (_) async {});
+    expect(result.error, false);
+    expect(source.data['account'], 'cookie');
+    authenticated = false;
+    await client.renewedSession().refreshAccount();
+    expect(source.isLogin, false);
+  });
+
+  test('CF clearance alone is not proof of account login', () async {
+    source = _WebSessionSource();
+    ComicSource.sources = [source];
+    final client =
+        network((_) => ResponseBody.fromString('{"user":null}', 200));
+    final result = await client.loginWithCookies('cf_clearance=fixture',
+        replaceNativeCookies: (_) async => fail('Anonymous native write'));
+    expect(result.error, true);
+    expect(source.isLogin, false);
+  });
+
+  for (final response in [
+    ResponseBody.fromString('{"user":null}', 200),
+    ResponseBody.fromString('{"success":true}', 200),
+    ResponseBody.fromString('<title>Just a moment...</title>', 403),
+    ResponseBody.fromString('Bad gateway', 502),
+  ]) {
+    test(
+        'unverified cookie import preserves the previous session ${response.statusCode}',
+        () async {
+      source = _WebSessionSource()..data['account'] = 'web';
+      ComicSource.sources = [source];
+      jar.saveCookies([Cookie('missav_session', 'old')..domain = '.missav.ai']);
+      final result = await network((_) => response).loginWithCookies(
+          cookieInput,
+          replaceNativeCookies: (_) async => fail('Unverified native write'));
+      expect(result.error, true);
+      expect(source.data['account'], 'web');
+      expect(jar.loadForRequest(Uri.parse(MissAvNetwork.baseUrl)).single.value,
+          'old');
+    });
+  }
+
+  test('failed native import rolls back and remains retryable', () async {
+    source = _WebSessionSource()..data['account'] = 'web';
+    ComicSource.sources = [source];
+    jar.saveCookies([Cookie('missav_session', 'old')..domain = '.missav.ai']);
+    final client =
+        network((_) => ResponseBody.fromString('{"user":{"name":null}}', 200));
+    var calls = 0;
+    final failed = await client.loginWithCookies(cookieInput,
+        replaceNativeCookies: (cookies) async {
+      if (++calls == 1) throw StateError('native write failed');
+      expect(cookies.single.value, 'old');
+    });
+    expect(failed.error, true);
+    expect(calls, 2);
+    expect(source.data['account'], 'web');
+    expect(jar.loadForRequest(Uri.parse(MissAvNetwork.baseUrl)).single.value,
+        'old');
+    expect(
+        (await client.loginWithCookies(cookieInput,
+                replaceNativeCookies: (_) async {}))
+            .error,
+        false);
+  });
+
+  test('a cancelled cookie check cannot publish or replace native cookies',
+      () async {
+    source = _WebSessionSource()..data['account'] = 'web';
+    ComicSource.sources = [source];
+    var current = true;
+    final client = network((_) {
+      current = false;
+      return ResponseBody.fromString('{"user":{"name":null}}', 200);
+    });
+    expect(
+        (await client.loginWithCookies(cookieInput,
+                isCurrent: () => current,
+                replaceNativeCookies: (_) async =>
+                    fail('Cancelled native write')))
+            .error,
+        true);
+    expect(source.data['account'], 'web');
+    expect(jar.loadForRequest(Uri.parse(MissAvNetwork.baseUrl)), isEmpty);
+  });
+
+  test('valid cookie state restores a missing local account marker', () async {
+    source = _WebSessionSource();
+    ComicSource.sources = [source];
+    jar.saveCookies([Cookie('missav_session', 'valid')..domain = '.missav.ai']);
+    await network((_) => ResponseBody.fromString('{"user":{"name":null}}', 200))
+        .refreshAccount();
+    expect(source.isLogin, true);
+  });
+
+  for (final status in [200, 401, 403, 419, 502]) {
+    test(
+        'account check distinguishes confirmed expiry from transient HTTP $status',
+        () async {
+      source = _WebSessionSource()
+        ..data['account'] = 'cookie'
+        ..data['missavPrivateLists'] = {'saved': 'cached'};
+      ComicSource.sources = [source];
+      jar.saveCookies([
+        Cookie('missav_session', 'valid')..domain = '.missav.ai',
+        Cookie('cf_clearance', 'clearance')..domain = '.missav.ai',
+      ]);
+      await network((_) => ResponseBody.fromString('{"user":null}', status))
+          .refreshAccount();
+      final expired = status == 200 || status == 401;
+      expect(source.isLogin, !expired);
+      expect(source.data.containsKey('missavPrivateLists'), !expired);
+      expect(
+          jar
+              .loadForRequest(Uri.parse(MissAvNetwork.baseUrl))
+              .firstWhere((c) => c.name == 'cf_clearance')
+              .value,
+          'clearance');
+    });
+  }
+
   test('anonymous rendered page publishes cookies with its real browser UA',
       () async {
     final browserSource = _WebSessionSource();

@@ -21,6 +21,11 @@ class _LogoutSource extends ComicSource {
   Future<void> saveData() async => saves++;
 }
 
+class _AccountChanges extends ValueNotifier<int> {
+  _AccountChanges() : super(0);
+  bool get observed => hasListeners;
+}
+
 ComicSource accountSource(LoginFunction? login) => ComicSource.named(
       name: 'Test account',
       key: 'account-test',
@@ -59,15 +64,45 @@ void main() {
     expect(find.text('已登录'), findsOneWidget);
     expect(find.text('登录状态'), findsOneWidget);
     expect(find.text('重新网页登录'), findsOneWidget);
+    expect(find.text('更换 Cookie'), findsOneWidget);
     expect(find.text('退出登录'), findsOneWidget);
     expect(find.text('登录'), findsNothing);
     await clearAccounts(tester);
     built_in.missav.data = {};
     await showAccounts(tester, built_in.missav);
     expect(find.text('网页登录'), findsOneWidget);
+    expect(find.text('Cookie 登录'), findsOneWidget);
     expect(find.text('已登录'), findsNothing);
     expect(find.text('登录'), findsNothing);
     await clearAccounts(tester);
+  });
+
+  testWidgets('account checks recover state and live changes expose logout',
+      (tester) async {
+    final changes = _AccountChanges();
+    var checks = 0;
+    late ComicSource source;
+    source = ComicSource.named(
+        name: 'Cookie account',
+        key: 'cookie-test',
+        filePath: 'built-in',
+        account: AccountConfig.named(
+            logout: () {},
+            refreshLogin: () async {
+              checks++;
+              source.data['account'] = 'cookie';
+            },
+            loginStateChanges: changes));
+    await showAccounts(tester, source);
+    expect(checks, 1);
+    expect(find.text('退出登录'), findsOneWidget);
+    source.data.remove('account');
+    changes.value++;
+    await tester.pump();
+    expect(find.text('退出登录'), findsNothing);
+    await clearAccounts(tester);
+    expect(changes.observed, false);
+    changes.dispose();
   });
 
   for (final asynchronous in [false, true]) {

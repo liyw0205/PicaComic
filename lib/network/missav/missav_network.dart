@@ -20,6 +20,7 @@ import 'site.dart';
 import 'browser_session.dart';
 import 'native_session.dart';
 import 'catalog_cache.dart';
+import 'login_cookies.dart';
 
 export 'site.dart';
 
@@ -45,7 +46,9 @@ class MissAvNetwork {
       MissAvNetwork._renew(source, _createDio, browserSessions);
 
   static final sessionChanges = ValueNotifier<int>(0);
+  static final accountChanges = ValueNotifier<int>(0);
   static final _logouts = <ComicSource, Future<void>>{};
+  static final _cookieImports = <ComicSource>{};
   bool get sessionResetting => _logouts.containsKey(source);
   bool get canRenewSession =>
       source != null &&
@@ -137,11 +140,13 @@ class MissAvNetwork {
       bool form = false,
       Map<String, String> headers = const {},
       Duration? timeout,
+      bool isolatedCookies = false,
       CancelToken? cancelToken}) async {
     if (!available) return const Res.error('漫画源已关闭或已变更');
     final url = MissAvParser.siteUrl(path);
     if (url == null) return const Res.error('Invalid MissAV URL');
-    final browser = browserSessions?.forSource(source!);
+    final browser =
+        isolatedCookies ? null : browserSessions?.forSource(source!);
     if (browser != null) {
       return _browserRequest<T>(browser, method, url,
           data: data,
@@ -162,7 +167,9 @@ class MissAvNetwork {
 
     source?.requestEpoch.addListener(invalidate);
     final jar = SingleInstanceCookieJar.instance;
-    if (jar != null) dio.interceptors.add(CookieManagerSql(jar));
+    if (jar != null && !isolatedCookies) {
+      dio.interceptors.add(CookieManagerSql(jar));
+    }
     dio.interceptors.add(CloudflareInterceptor(
       challengeHosts: const {'missav.ai'},
       userAgent: options.headers['User-Agent'] as String?,
@@ -178,7 +185,7 @@ class MissAvNetwork {
       if (!available) return const Res.error('漫画源已关闭或已变更');
       final status = response.statusCode ?? 0;
       if (status == 401 || status == 419) {
-        return const Res.error('Login expired');
+        return Res(null, errorMessage: 'Login expired', subData: status);
       }
       if (status >= 400) return Res.error('HTTP $status');
       return Res(response);
@@ -189,7 +196,8 @@ class MissAvNetwork {
       if (!available) return const Res.error('漫画源已关闭或已变更');
       if (error.response?.statusCode == 401 ||
           error.response?.statusCode == 419) {
-        return const Res.error('Login expired');
+        return Res(null,
+            errorMessage: 'Login expired', subData: error.response?.statusCode);
       }
       if (error.response?.statusCode != null) {
         return Res.error('HTTP ${error.response!.statusCode}');
@@ -240,7 +248,7 @@ class MissAvNetwork {
         return Res.error(CloudflareException(realUrl).toString());
       }
       if (result.status == 401 || result.status == 419)
-        return const Res.error('Login expired');
+        return Res(null, errorMessage: 'Login expired', subData: result.status);
       if (result.status >= 400) return Res.error('HTTP ${result.status}');
       if (result.status < 200 || result.status >= 300)
         return const Res.error('Invalid HTTP response');
@@ -445,6 +453,8 @@ class MissAvNetwork {
       final video = MissAvParser.detail(body, result.data.realUri.toString());
       final token = MissAvParser.csrf(body);
       if (video.itemId != null) {
+        source!.data['missavAccountProbePath'] =
+            '/api/items/${video.itemId}/view';
         _csrfTokens.remove(video.itemId);
         if (_csrfTokens.length >= 32) _csrfTokens.clear();
         if (token?.isNotEmpty == true) _csrfTokens[video.itemId!] = token!;
@@ -499,6 +509,209 @@ class MissAvNetwork {
           saved: body['saved'] as bool, authenticated: body['user'] is Map));
     } on FormatException {
       return const Res.error('收藏状态响应无效');
+    }
+  }
+
+  Future<Res<bool>> getAccountState({List<Cookie>? cookies}) async {
+    final configured = source?.data['missavAccountProbePath'];
+    final path = configured is String &&
+            RegExp(r'^/api/items/[A-Za-z0-9_-]{1,100}/view$')
+                .hasMatch(configured)
+        ? configured
+        : '/api/actresses/1016525/view';
+    final result = await _request<String>('GET', path,
+        timeout: const Duration(seconds: 8),
+        isolatedCookies: cookies != null,
+        headers: {
+          'Accept': 'application/json',
+          if (cookies != null)
+            'Cookie': cookies.map((c) => '${c.name}=${c.value}').join('; '),
+        });
+    if (result.error) {
+      if (result.subData == 401) return const Res(false);
+      return Res.fromErrorRes(result);
+    }
+    final authenticated = missAvResponseAuthentication(result.data.data ?? '');
+    if (authenticated == null) return const Res.error('账号状态响应无效');
+    final updated = <Cookie>[];
+    for (final value in result.data.headers['set-cookie'] ?? <String>[]) {
+      try {
+        updated.add(Cookie.fromSetCookieValue(value)..domain ??= 'missav.ai');
+      } on FormatException {
+        // A malformed optional cookie does not turn a user response into login.
+      }
+    }
+    return Res(authenticated, subData: updated);
+  }
+
+  Future<void> refreshAccount() async {
+    if (!available || _cookieImports.contains(source)) return;
+    final current = source!;
+    final revision = current.data['missavAccountRevision'];
+    var cookies =
+        SingleInstanceCookieJar.instance?.loadForRequest(Uri.parse(baseUrl)) ??
+            <Cookie>[];
+    try {
+      final importedAccount = current.data['account'] == 'cookie' &&
+          cookies.any((cookie) =>
+              isMissAvCookie(cookie) &&
+              !keepMissAvCookie(cookie) &&
+              cookie.value.isNotEmpty);
+      if (!hasMissAvSessionCookies(cookies) && !importedAccount) {
+        cookies = await readMissAvNativeCookies(Uri.parse(baseUrl))
+            .timeout(const Duration(seconds: 3));
+      }
+      if (!available || current.data['missavAccountRevision'] != revision)
+        return;
+      final browser = browserSessions?.forSource(current);
+      if (browser == null &&
+          !current.isLogin &&
+          !hasMissAvSessionCookies(cookies)) return;
+      final result =
+          await getAccountState(cookies: browser == null ? cookies : null);
+      if (!available ||
+          result.error ||
+          current.data['missavAccountRevision'] != revision) return;
+      if (result.data) {
+        if (!current.isLogin) {
+          await publishWebSession(
+              source: current,
+              cookies: cookies,
+              userAgent: await browserUserAgent() ?? webUA,
+              preserveAccount: true,
+              isCurrent: () => available);
+        }
+      } else {
+        await expireAccount();
+      }
+    } catch (_) {
+      // A challenge, unavailable native reader or timeout is not a logout.
+    }
+  }
+
+  Future<void> expireAccount() async {
+    if (!available || source?.isLogin != true) return;
+    final current = source!;
+    final data = current.data;
+    const keys = ['account', 'missavPrivateLists', 'missavAccountRevision'];
+    final previous = {
+      for (final key in keys)
+        if (data.containsKey(key)) key: data[key],
+    };
+    final epoch = current.requestEpoch.value;
+    current.data.remove('account');
+    current.data.remove('missavPrivateLists');
+    current.data['missavAccountRevision'] =
+        (current.data['missavAccountRevision'] as int? ?? 0) + 1;
+    final revision = current.data['missavAccountRevision'];
+    try {
+      await current.saveData();
+      if (available) accountChanges.value++;
+    } catch (_) {
+      if (current.requestEpoch.value == epoch &&
+          identical(current.data, data) &&
+          data['missavAccountRevision'] == revision) {
+        for (final key in keys) {
+          if (previous.containsKey(key)) {
+            data[key] = previous[key];
+          } else {
+            data.remove(key);
+          }
+        }
+      }
+      rethrow;
+    }
+  }
+
+  Future<Res<bool>> loginWithCookies(String input,
+      {bool Function()? isCurrent,
+      Future<void> Function(List<Cookie>)? replaceNativeCookies}) async {
+    final jar = SingleInstanceCookieJar.instance;
+    if (!available || jar == null) return const Res.error('站点会话不可用');
+    final current = source!;
+    if (!_cookieImports.add(current)) return const Res.error('登录正在处理中');
+    final epoch = current.requestEpoch.value;
+    bool active() => available && (isCurrent?.call() ?? true);
+    try {
+      final values = parseMissAvCookieInput(input);
+      final cookies = [
+        for (final entry in values.entries)
+          Cookie(entry.key, entry.value)
+            ..domain = '.missav.ai'
+            ..path = '/'
+            ..secure = true,
+      ];
+      if (cookies.isEmpty) {
+        return const Res.error('未读取到 Cookie');
+      }
+      final original = jar.loadCookiesForDomains(missAvCookieDomains);
+      final names = cookies.map((c) => c.name).toSet();
+      cookies.addAll(original
+          .where((c) => keepMissAvCookie(c) && !names.contains(c.name)));
+      final result = await getAccountState(cookies: cookies);
+      if (!active()) return const Res.error('登录已取消');
+      if (result.error) return Res.fromErrorRes(result);
+      if (!result.data) return const Res.error('Cookie 已失效或未登录');
+      final responseCookies = result.subData;
+      if (responseCookies is List<Cookie>) {
+        for (final cookie in responseCookies.where(isMissAvCookie)) {
+          cookies.removeWhere((c) => c.name == cookie.name);
+          final maxAge = cookie.maxAge;
+          if (maxAge != null) {
+            cookie.expires = DateTime.now().add(Duration(seconds: maxAge));
+          }
+          if (cookie.value.isNotEmpty &&
+              (cookie.expires == null ||
+                  cookie.expires!.isAfter(DateTime.now()))) {
+            cookies.add(cookie);
+          }
+        }
+      }
+      final replace = replaceNativeCookies ?? replaceMissAvNativeCookies;
+      var nativeOriginal = original;
+      if (replaceNativeCookies == null) {
+        final native = await readMissAvNativeCookies(Uri.parse(baseUrl))
+            .timeout(const Duration(seconds: 3));
+        nativeOriginal = {
+          for (final cookie in [...original, ...native].where(isMissAvCookie))
+            (cookie.name, cookie.domain, cookie.path): cookie,
+        }.values.toList();
+      }
+      final resume = jar.pauseResponseCookiesForDomains(missAvCookieDomains);
+      var committed = false, nativeChanged = false;
+      try {
+        await browserSessions?.invalidateSource(current);
+        if (!active()) return const Res.error('登录已取消');
+        nativeChanged = true;
+        await replace(cookies);
+        if (!active()) return const Res.error('登录已取消');
+        jar.replaceCookiesForDomains(missAvCookieDomains, cookies);
+        committed = await publishWebSession(
+            source: current,
+            cookies: cookies,
+            userAgent: await browserUserAgent() ?? webUA,
+            accountMethod: 'cookie',
+            isCurrent: active);
+        if (!committed) return const Res.error('登录状态保存失败');
+        current.invalidateRequests();
+        sessionChanges.value++;
+        return const Res(true);
+      } finally {
+        try {
+          if (!committed &&
+              current.requestEpoch.value == epoch &&
+              !_logouts.containsKey(current)) {
+            jar.replaceCookiesForDomains(missAvCookieDomains, original);
+            if (nativeChanged) await replace(nativeOriginal);
+          }
+        } finally {
+          resume();
+        }
+      }
+    } catch (_) {
+      return const Res.error('Cookie 登录失败，请重试');
+    } finally {
+      _cookieImports.remove(current);
     }
   }
 
@@ -635,6 +848,7 @@ class MissAvNetwork {
     } finally {
       release?.call();
       _logouts.remove(current);
+      accountChanges.value++;
       sessionChanges.value++;
     }
   }
@@ -672,14 +886,20 @@ class MissAvNetwork {
     required bool Function() isCurrent,
     bool authenticated = true,
     bool preserveAccount = false,
+    String accountMethod = 'web',
   }) async {
     final jar = SingleInstanceCookieJar.instance;
     final epoch = source.requestEpoch.value;
     if (jar == null ||
         _logouts.containsKey(source) ||
+        (_cookieImports.contains(source) && accountMethod != 'cookie') ||
         !isCurrent() ||
         userAgent.trim().isEmpty ||
-        (authenticated && !hasMissAvSessionCookies(cookies))) {
+        (authenticated &&
+            (accountMethod == 'cookie'
+                ? !cookies.any((cookie) =>
+                    isMissAvCookie(cookie) && cookie.value.isNotEmpty)
+                : !hasMissAvSessionCookies(cookies)))) {
       return false;
     }
     final data = source.data;
@@ -702,7 +922,7 @@ class MissAvNetwork {
     var committed = false;
     try {
       if (changingAccount) {
-        data['account'] = 'web';
+        data['account'] = accountMethod;
         data['missavAccountRevision'] =
             (data['missavAccountRevision'] as int? ?? 0) + 1;
         data.remove('missavPrivateLists');
@@ -714,6 +934,7 @@ class MissAvNetwork {
           source.requestEpoch.value != epoch ||
           _logouts.containsKey(source)) return false;
       committed = captureCookieList(cookies);
+      if (committed && changingAccount) accountChanges.value++;
       return committed;
     } finally {
       try {

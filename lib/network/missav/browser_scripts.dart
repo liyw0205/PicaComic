@@ -73,6 +73,48 @@ const missAvAuthenticated = r'''(() => {
   });
 })()''';
 
+const missAvAccountProbe = r'''
+if(location.origin!=='https://missav.ai' || document.readyState==='loading')
+  return {authenticated:null};
+const status=performance.getEntriesByType('navigation')[0]?.responseStatus || 0;
+if(status>=400 || /^(Just a moment|\u8bf7\u7a0d|\u8acb\u7a0d)/i.test(document.title.trim()) ||
+   document.querySelector('#challenge-form,#challenge-stage,#cf-browser-verification'))
+  return {authenticated:null};
+const inline=[...document.querySelectorAll('[x-data],[x-init]')]
+  .map(e=>(e.getAttribute('x-data') || '')+' '+(e.getAttribute('x-init') || '')).join('\n');
+const path=inline.match(/\/api\/(?:items|actresses)\/[A-Za-z0-9_-]{1,100}\/view\b/)?.[0]
+  || '/api/actresses/1016525/view';
+const abort=new AbortController();
+const timer=setTimeout(()=>abort.abort(),4000);
+try {
+  const response=await fetch(path,{credentials:'same-origin',cache:'no-store',
+    headers:{Accept:'application/json'},signal:abort.signal});
+  if(new URL(response.url,location.href).origin!==location.origin)
+    return {authenticated:null};
+  if(response.status===401)return {authenticated:false};
+  if(!response.ok)return {authenticated:null};
+  const data=await response.json();
+  if(!data || typeof data!=='object' || !Object.prototype.hasOwnProperty.call(data,'user'))
+    return {authenticated:null};
+  return {authenticated:data.user===null ? false :
+    typeof data.user==='object' && !Array.isArray(data.user) ? true : null};
+} catch {return {authenticated:null};}
+finally {clearTimeout(timer);}
+''';
+
+const missAvPrepareRecommendations = r'''(() => {
+  if(location.origin!=='https://missav.ai' || document.readyState==='loading')return false;
+  if(window.__picaMissAvRecommendationsPositioned)return true;
+  const owners=[...document.querySelectorAll('[x-data]')]
+    .filter(e=>{try{return typeof window.Alpine?.$data(e)?.loadMore==='function';}catch{return false;}});
+  const target=document.querySelector('.thumbnail.group') || owners[0];
+  if(!target || target===document.body)return false;
+  document.querySelector('video.player')?.pause();
+  target.scrollIntoView({block:'start'});
+  window.__picaMissAvRecommendationsPositioned=true;
+  return true;
+})()''';
+
 // Execute only in a first-party MissAV document. The site's SDK retains its
 // own signatures, cookies and HLS handling; none are reproduced in Dart.
 const missAvBrowseSnapshot = r'''(() => {

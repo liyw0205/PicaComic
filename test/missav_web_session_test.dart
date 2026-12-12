@@ -1,10 +1,58 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter_inappwebview/flutter_inappwebview.dart'
+    show InAppWebViewController, ContentWorld, CallAsyncJavaScriptResult;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/network/missav/web_session.dart';
 
+import 'support/missav_webview_fixture.dart';
+
+class _AuthenticationController extends MissAvTestWebViewController {
+  Object? authenticated;
+  Object? userState;
+  int probes = 0;
+
+  @override
+  Future<dynamic> evaluateJavascript(
+          {required String source, ContentWorld? contentWorld}) async =>
+      authenticated;
+
+  @override
+  Future<CallAsyncJavaScriptResult?> callAsyncJavaScript(
+      {required String functionBody,
+      Map<String, dynamic> arguments = const {},
+      ContentWorld? contentWorld}) async {
+    probes++;
+    return CallAsyncJavaScriptResult(value: {'authenticated': userState});
+  }
+}
+
 void main() {
+  test('public browsing does not add an account or favorite API probe',
+      () async {
+    final platform = _AuthenticationController()..authenticated = false;
+    final controller = InAppWebViewController.fromPlatform(platform: platform);
+    expect(await readMissAvBrowserAuthentication(controller, probe: false),
+        isNull);
+    platform.authenticated = true;
+    expect(
+        await readMissAvBrowserAuthentication(controller, probe: false), true);
+    expect(platform.probes, 0);
+  });
+
+  test('account probes preserve unknown state and detect explicit expiry',
+      () async {
+    final platform = _AuthenticationController()..authenticated = false;
+    final controller = InAppWebViewController.fromPlatform(platform: platform);
+    expect(await readMissAvBrowserAuthentication(controller), isNull);
+    platform.userState = false;
+    expect(await readMissAvBrowserAuthentication(controller), false);
+    platform.userState = true;
+    expect(await readMissAvBrowserAuthentication(controller), true);
+    expect(platform.probes, 3);
+  });
+
   test('recognizes native and string-valued JavaScript booleans', () {
     expect(isMissAvAuthenticatedResult(true), isTrue);
     expect(isMissAvAuthenticatedResult('true'), isTrue);

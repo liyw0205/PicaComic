@@ -82,6 +82,8 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
   Future<void> _load() async {
     if (_saving) return;
     final run = ++_generation;
+    await stopMissAvPreview();
+    if (!mounted || run != _generation) return;
     _request?.cancel();
     _request = CancelToken();
     setState(() {
@@ -169,6 +171,7 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
                   ? const SizedBox()
                   : _MissAvDetailContent(
                       tag: _detailTag,
+                      recommendationKey: ValueKey((_video!.url, _generation)),
                       video: _video!,
                       fallbackCover: widget.cover,
                       network: _network,
@@ -194,6 +197,7 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
 class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   const _MissAvDetailContent(
       {required this.tag,
+      required this.recommendationKey,
       required this.video,
       required this.network,
       required this.favoriteAdded,
@@ -210,6 +214,7 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   @override
   final String tag;
   final MissAvVideo video;
+  final Key recommendationKey;
   final MissAvNetwork network;
   final String? fallbackCover, favoriteError;
   final bool favoriteAdded;
@@ -382,10 +387,12 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
           ]);
 
   @override
-  Widget? recommendationBuilder(MissAvVideo data) =>
-      video.recommendations.isEmpty
-          ? null
-          : SliverPadding(
-              padding: const EdgeInsets.all(16),
-              sliver: MissAvGrid(videos: video.recommendations));
+  Widget? recommendationBuilder(MissAvVideo data) => MissAvBrowseBody(
+      key: recommendationKey,
+      path: video.url,
+      network: network,
+      rendered: true,
+      asSliver: true,
+      excludeVideoId: video.brief.id,
+      initialVideos: video.recommendations);
 }

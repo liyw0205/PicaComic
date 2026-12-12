@@ -103,7 +103,18 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   }
 
-  testWidgets('previews load only on demand and switching releases the old one',
+  Future<void> stop(WidgetTester tester) async {
+    final expected = platform.sources.length;
+    final pending = stopMissAvPreview();
+    // Stream cancellation crosses the plugin's real and widget-test clocks.
+    await tester.runAsync(
+        () => _waitForPreview(() => platform.disposed.length == expected));
+    await tester.pump();
+    await pending;
+  }
+
+  testWidgets(
+      'previews play together and stopping one leaves the other playing',
       (tester) async {
     await open(tester);
     expect(platform.sources, isEmpty);
@@ -113,13 +124,18 @@ void main() {
     expect(platform.sources.single.httpHeaders.containsKey('Cookie'), isFalse);
     expect(platform.played, [1]);
     await toggle(tester, 'ssis-002');
-    expect(find.byTooltip('停止预览'), findsOneWidget);
+    expect(find.byTooltip('停止预览'), findsNWidgets(2));
     await _pumpUntilPreview(tester, () => platform.sources.length == 2);
     expect(platform.sources, hasLength(2));
     expect(tester.takeException(), isNull);
+    expect(platform.disposed, isEmpty);
+    expect(platform.played, [1, 2]);
+    await toggle(tester, 'ssis-001');
+    expect(find.byTooltip('停止预览'), findsOneWidget);
     await tester
         .runAsync(() => _waitForPreview(() => platform.disposed.contains(1)));
     expect(platform.disposed, contains(1));
+    expect(platform.disposed, isNot(contains(2)));
     await tester.pumpWidget(const SizedBox());
     await tester
         .runAsync(() => _waitForPreview(() => platform.disposed.contains(2)));
@@ -143,7 +159,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('preview has a half-size visual with a full-size tap target',
+  testWidgets('preview restores the full-size visual and tap target',
       (tester) async {
     await open(tester);
     expect(
@@ -152,7 +168,7 @@ void main() {
     expect(
         tester.getSize(
             find.byKey(const ValueKey('missav-preview-visual-ssis-001'))),
-        const Size(24, 24));
+        const Size(48, 48));
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -161,7 +177,8 @@ void main() {
       (tester) async {
     await open(tester);
     await toggle(tester, 'ssis-001');
-    await tester.runAsync(stopMissAvPreview);
+    await toggle(tester, 'ssis-002');
+    await stop(tester);
     await tester.pump();
     expect(find.byTooltip('停止预览'), findsNothing);
     expect(find.byTooltip('播放预览'), findsNWidgets(2));
@@ -169,8 +186,9 @@ void main() {
         .runAsync(() => _waitForPreview(() => platform.disposed.contains(1)));
     await open(tester);
     await tester.pump(const Duration(seconds: 2));
-    expect(platform.sources, hasLength(1));
-    expect(platform.played, [1]);
+    expect(platform.sources, hasLength(2));
+    expect(platform.played, [1, 2]);
+    expect(platform.disposed, containsAll([1, 2]));
     await tester.pumpWidget(const SizedBox());
     expect(tester.takeException(), isNull);
   });
@@ -216,5 +234,56 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('multiple GIFs keep playing independently', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: const Scaffold(
+            body: CustomScrollView(slivers: [
+          MissAvGrid(videos: [
+            MissAvVideoBrief(
+                id: 'ssis-003',
+                title: 'First GIF',
+                cover: '',
+                previewUrl: 'https://cdn.example/first.gif'),
+            MissAvVideoBrief(
+                id: 'ssis-004',
+                title: 'Second GIF',
+                cover: '',
+                previewUrl: 'https://cdn.example/second.gif'),
+          ]),
+        ]))));
+    await toggle(tester, 'ssis-003');
+    await toggle(tester, 'ssis-004');
+    expect(find.byTooltip('停止预览'), findsNWidgets(2));
+    expect(platform.sources, isEmpty);
+    await toggle(tester, 'ssis-003');
+    expect(find.byTooltip('停止预览'), findsOneWidget);
+    await stop(tester);
+    await tester.pump();
+    expect(find.byTooltip('停止预览'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('previews in separate grids are not mutually exclusive',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: Scaffold(
+            body: CustomScrollView(slivers: [
+          MissAvGrid(videos: [videos[0]]),
+          MissAvGrid(videos: [videos[1]]),
+        ]))));
+    await toggle(tester, 'ssis-001');
+    await toggle(tester, 'ssis-002');
+    expect(find.byTooltip('停止预览'), findsNWidgets(2));
+    expect(platform.played, [1, 2]);
+    expect(platform.disposed, isEmpty);
+    await stop(tester);
+    await tester.pump();
+    expect(platform.disposed, containsAll([1, 2]));
+    await tester.pumpWidget(const SizedBox());
   });
 }

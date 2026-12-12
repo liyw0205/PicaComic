@@ -246,6 +246,9 @@ class MissAvBrowseBody extends StatefulWidget {
       this.query = const {},
       this.header,
       this.onNavigation,
+      this.asSliver = false,
+      this.excludeVideoId,
+      this.initialVideos = const [],
       super.key});
   final String path;
   final bool rendered;
@@ -253,6 +256,9 @@ class MissAvBrowseBody extends StatefulWidget {
   final Map<String, String> query;
   final Widget? header;
   final ValueChanged<List<MissAvLink>>? onNavigation;
+  final bool asSliver;
+  final String? excludeVideoId;
+  final List<MissAvVideoBrief> initialVideos;
   @override
   State<MissAvBrowseBody> createState() => _MissAvBrowseBodyState();
 }
@@ -374,6 +380,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   @override
   void initState() {
     super.initState();
+    _append(widget.initialVideos);
     _network.source?.requestEpoch.addListener(_sourceChanged);
     MissAvNetwork.sessionChanges.addListener(_sessionChanged);
     final cachedRoute = MissAvParser.siteUrl(_network.sitePath(widget.path));
@@ -514,7 +521,8 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   int _append(List<MissAvVideoBrief> values) {
     final seen = _videos.map((v) => v.id).toSet();
     final before = _videos.length;
-    _videos.addAll(values.where((v) => seen.add(v.id)));
+    _videos.addAll(
+        values.where((v) => v.id != widget.excludeVideoId && seen.add(v.id)));
     return _videos.length - before;
   }
 
@@ -569,6 +577,12 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     }
     _reading = true;
     try {
+      if (widget.asSliver) {
+        await controller
+            .evaluateJavascript(source: missAvPrepareRecommendations)
+            .timeout(const Duration(seconds: 3));
+        if (!_current(run)) return;
+      }
       final snapshot = decodeMissAvSnapshot(await controller
           .evaluateJavascript(source: missAvBrowseSnapshot)
           .timeout(const Duration(seconds: 3)));
@@ -652,8 +666,9 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
           pageUrl: url));
       if (!_captured && SingleInstanceCookieJar.instance != null) {
         try {
-          final authenticated = isMissAvAuthenticatedResult(
-              await controller.evaluateJavascript(source: missAvAuthenticated));
+          final authenticated = await readMissAvBrowserAuthentication(
+              controller,
+              probe: _favorites);
           if (!_current(run)) return;
           final cookies =
               await controller.getHttpCookies(MissAvNetwork.baseUrl);
@@ -662,18 +677,22 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
               await controller.getUA().timeout(const Duration(seconds: 3));
           if (!_current(run)) return;
           if (userAgent?.trim().isNotEmpty == true) {
-            final stillAuthenticated = authenticated &&
-                isMissAvAuthenticatedResult(await controller.evaluateJavascript(
-                    source: missAvAuthenticated));
+            final stillAuthenticated = authenticated == true
+                ? await readMissAvBrowserAuthentication(controller,
+                    probe: _favorites)
+                : authenticated;
             if (!_current(run)) return;
             _captured = await MissAvNetwork.publishWebSession(
                 source: _network.source!,
                 cookies: cookies,
                 userAgent: userAgent!,
-                authenticated: stillAuthenticated,
+                authenticated: stillAuthenticated == true,
                 preserveAccount: true,
                 isCurrent: () => _current(run));
-            if (_captured && stillAuthenticated)
+            if (_captured && stillAuthenticated == false) {
+              await _network.expireAccount();
+            }
+            if (_captured && stillAuthenticated == true)
               StateController.findOrNull(tag: 'me_page')?.update();
           }
         } catch (_) {
@@ -957,32 +976,84 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     }
   }
 
+  Widget? _browserView() {
+    final key = _browserKey;
+    if (widget.rendered &&
+        _browserPrepared &&
+        _network.available &&
+        _initialUrl.isNotEmpty) {
+      return IgnorePointer(
+          ignoring: !_verifying,
+          child: ExcludeSemantics(
+              excluding: !_verifying,
+              child: AppWebview(
+                  key: ValueKey(key),
+                  embedded: true,
+                  mainFrameNavigationOnly: true,
+                  initialUrl: _expectedUrl,
+                  userAgent: _browserUserAgent,
+                  onStarted: (c) => _attach(c, key),
+                  onLoadStop: (_) => unawaited(_read()),
+                  onNavigation: (url) =>
+                      url != 'about:blank' &&
+                      MissAvParser.siteUrl(url) == null)));
+    }
+    return null;
+  }
+
+  Widget _recommendations(BuildContext context, Widget? browser) =>
+      SliverMainAxisGroup(slivers: [
+        if (browser != null)
+          SliverToBoxAdapter(
+              child: ClipRect(
+                  child: SizedBox(
+                      height: _verifying ? 420 : 1,
+                      child: OverflowBox(
+                          alignment: Alignment.topLeft,
+                          minHeight: 420,
+                          maxHeight: 420,
+                          child: Stack(fit: StackFit.expand, children: [
+                            browser,
+                            if (!_verifying)
+                              ColoredBox(
+                                  color: Theme.of(context)
+                                      .scaffoldBackgroundColor),
+                          ]))))),
+        SliverPadding(
+            padding: const EdgeInsets.all(16),
+            sliver: MissAvGrid(videos: _visibleVideos)),
+        SliverToBoxAdapter(
+            child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: _error != null
+                    ? SizedBox(
+                        height: 180,
+                        child: NetworkError(
+                            message: _error!,
+                            retry: _network.available ? _retry : null,
+                            withAppbar: false))
+                    : _loading
+                        ? const Center(child: Text('加载推荐中'))
+                        : _more
+                            ? Center(
+                                child: IconButton(
+                                    key: const Key('missav-load-more'),
+                                    tooltip: '加载更多推荐',
+                                    onPressed: _nextPage,
+                                    icon: const Icon(Icons.expand_more)))
+                            : _videos.isEmpty
+                                ? const Center(child: Text('暂无推荐'))
+                                : const SizedBox())),
+      ]);
+
   @override
   Widget build(BuildContext context) {
-    final key = _browserKey;
     final visibleVideos = _visibleVideos;
+    final browser = _browserView();
+    if (widget.asSliver) return _recommendations(context, browser);
     return Stack(children: [
       // Keep a real viewport and active rendering; Offstage breaks lazy cards.
-      if (widget.rendered &&
-          _browserPrepared &&
-          _network.available &&
-          _initialUrl.isNotEmpty)
-        Positioned.fill(
-            child: IgnorePointer(
-                ignoring: !_verifying,
-                child: ExcludeSemantics(
-                    excluding: !_verifying,
-                    child: AppWebview(
-                        key: ValueKey(key),
-                        embedded: true,
-                        mainFrameNavigationOnly: true,
-                        initialUrl: _expectedUrl,
-                        userAgent: _browserUserAgent,
-                        onStarted: (c) => _attach(c, key),
-                        onLoadStop: (_) => unawaited(_read()),
-                        onNavigation: (url) =>
-                            url != 'about:blank' &&
-                            MissAvParser.siteUrl(url) == null)))),
+      if (browser != null) Positioned.fill(child: browser),
       if (!_verifying)
         Positioned.fill(
             child: Material(
@@ -1319,46 +1390,59 @@ class _MissAvCategoryPageState extends State<MissAvCategoryPage> {
         Expanded(
             child: RefreshIndicator(
                 onRefresh: _load,
-                child: ListView.builder(
+                child: ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
-                    itemCount: _links.length + 1,
-                    itemBuilder: (context, index) {
-                      if (index == _links.length)
-                        return Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: _error != null
-                                ? SizedBox(
-                                    height: 180,
-                                    child: NetworkError(
-                                        message: _error!,
-                                        retry: () => unawaited(_failedMore
-                                            ? _load(more: true)
-                                            : _load()),
-                                        withAppbar: false))
-                                : _loading
-                                    ? const Center(
-                                        child: CircularProgressIndicator())
-                                    : _next != null
-                                        ? IconButton(
-                                            tooltip: '下一页',
-                                            icon: const Icon(Icons.expand_more),
-                                            onPressed: () =>
-                                                unawaited(_load(more: true)))
-                                        : _links.isEmpty
-                                            ? const Center(
-                                                child: Text('目录尚未缓存'))
-                                            : const SizedBox());
-                      final link = _links[index];
-                      return ListTile(
-                          title: Text(link.bilingualName),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                  builder: (_) => MissAvBrowsePage(
-                                      path: link.url,
-                                      title: link.bilingualName,
-                                      rendered: true,
-                                      network: _network))));
-                    }))),
+                    children: [
+                      Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: LayoutBuilder(
+                              builder: (context, constraints) =>
+                                  Wrap(spacing: 8, runSpacing: 8, children: [
+                                    for (final link in _links)
+                                      ConstrainedBox(
+                                          constraints: BoxConstraints(
+                                              maxWidth: constraints.maxWidth),
+                                          child: OutlinedButton(
+                                              key: ValueKey(
+                                                  'missav-category-${MissAvSite.routeKey(link.url)}'),
+                                              style: OutlinedButton.styleFrom(
+                                                  minimumSize:
+                                                      const Size(48, 48),
+                                                  shape: RoundedRectangleBorder(
+                                                      borderRadius: BorderRadius.circular(
+                                                          8))),
+                                              onPressed: () => Navigator.of(context)
+                                                  .push(MaterialPageRoute<void>(
+                                                      builder: (_) => MissAvBrowsePage(
+                                                          path: link.url,
+                                                          title: link.bilingualName,
+                                                          rendered: true,
+                                                          network: _network))),
+                                              child: Text(link.bilingualName))),
+                                  ]))),
+                      Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: _error != null
+                              ? SizedBox(
+                                  height: 180,
+                                  child: NetworkError(
+                                      message: _error!,
+                                      retry: () => unawaited(_failedMore
+                                          ? _load(more: true)
+                                          : _load()),
+                                      withAppbar: false))
+                              : _loading
+                                  ? const Center(
+                                      child: CircularProgressIndicator())
+                                  : _next != null
+                                      ? IconButton(
+                                          tooltip: '下一页',
+                                          icon: const Icon(Icons.expand_more),
+                                          onPressed: () =>
+                                              unawaited(_load(more: true)))
+                                      : _links.isEmpty
+                                          ? const Center(child: Text('目录尚未缓存'))
+                                          : const SizedBox()),
+                    ]))),
       ]));
 }

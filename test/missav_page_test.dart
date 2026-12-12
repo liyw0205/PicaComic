@@ -12,6 +12,7 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/comic_source/built_in/missav.dart' as built_in;
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
+import 'package:pica_comic/network/missav/catalog_cache.dart';
 import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/network/missav/list_filter.dart';
 import 'package:pica_comic/network/res.dart';
@@ -121,8 +122,11 @@ void main() {
   late Appdata previousData;
   late List<ComicSource> previousSources;
   late ComicSource source;
+  late InAppWebViewPlatform? previousWebViewPlatform;
 
   setUp(() {
+    previousWebViewPlatform = InAppWebViewPlatform.instance;
+    InAppWebViewPlatform.instance = MissAvTestWebViewPlatform();
     previousData = appdata;
     previousSources = ComicSource.sources;
     appdata = Appdata();
@@ -133,6 +137,9 @@ void main() {
   });
 
   tearDown(() {
+    if (previousWebViewPlatform != null) {
+      InAppWebViewPlatform.instance = previousWebViewPlatform;
+    }
     ComicSource.sources = previousSources;
     appdata = previousData;
   });
@@ -158,6 +165,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(network.requests, 0);
     expect(find.text('虚拟现实 / Virtual reality'), findsOneWidget);
+    expect(
+        find.ancestor(
+            of: find.text('虚拟现实 / Virtual reality'),
+            matching: find.byType(OutlinedButton)),
+        findsOneWidget);
 
     await tester.tap(find.text('制作商'));
     await tester.pumpAndSettle();
@@ -177,6 +189,54 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     expect(tester.takeException(), isNull);
   });
+
+  for (final size in [const Size(320, 568), const Size(1280, 800)]) {
+    testWidgets('framed catalog fits $size with large text', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final network = _CatalogNetwork(source);
+      source.data[MissAvCatalogCache.storageKey] = {
+        'version': 1,
+        'entries': {
+          for (final kind in ['genres', 'makers', 'actresses'])
+            '$kind:cn:1': {
+              'savedAt': DateTime.now().millisecondsSinceEpoch,
+              'links': [
+                {
+                  'name': 'VeryLongUnbrokenCatalogLabelForLayoutRegression',
+                  'url': 'https://missav.ai/cn/$kind/long-label',
+                },
+              ],
+            },
+        },
+      };
+      await tester.pumpWidget(MaterialApp(
+          theme: ThemeData(splashFactory: NoSplash.splashFactory),
+          builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(2)),
+              child: child!),
+          home: MissAvCategoryPage(network: network)));
+      await tester.pumpAndSettle();
+      for (final kind in ['题材', '制作商', '演员']) {
+        await tester.tap(find.text(kind));
+        await tester.pumpAndSettle();
+        expect(find.byType(OutlinedButton), findsWidgets);
+        expect(tester.takeException(), isNull);
+        for (final button in find.byType(OutlinedButton).evaluate()) {
+          final rect = tester.getRect(find.byWidget(button.widget));
+          expect(rect.left, greaterThanOrEqualTo(0));
+          expect(rect.right, lessThanOrEqualTo(size.width));
+          expect(rect.height, greaterThanOrEqualTo(48));
+        }
+      }
+      expect(network.requests, 0);
+      await tester.pumpWidget(const SizedBox());
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
       'comic detail does not query favorite state before an explicit add',

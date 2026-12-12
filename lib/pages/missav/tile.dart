@@ -19,10 +19,11 @@ Map<String, String> get missAvImageHeaders => {
       'Referer': '${MissAvVideoUrl.baseUrl}/',
     };
 
-_MissAvGridState? _activeMissAvGrid;
+final _activeMissAvGrids = <_MissAvGridState>{};
 
 Future<void> stopMissAvPreview() async {
-  await _activeMissAvGrid?._stopPreview();
+  await Future.wait(
+      _activeMissAvGrids.toList().map((grid) => grid._stopPreview()));
 }
 
 class MissAvVideoTile extends ComicTile {
@@ -76,11 +77,19 @@ class MissAvGrid extends StatefulWidget {
   State<MissAvGrid> createState() => _MissAvGridState();
 }
 
+class _MissAvPreview {
+  _MissAvPreview(this.url, this.controller);
+  final String url;
+  final VideoPlayerController? controller;
+  bool loading = true;
+  Future<void>? _disposal;
+
+  Future<void> dispose() =>
+      _disposal ??= controller?.dispose() ?? Future.value();
+}
+
 class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
-  String? _previewId;
-  VideoPlayerController? _previewController;
-  bool _previewLoading = false;
-  int _previewGeneration = 0;
+  final _previews = <String, _MissAvPreview>{};
 
   bool _isGif(MissAvVideoBrief video) {
     final mime = video.previewMimeType?.toLowerCase();
@@ -97,9 +106,11 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(MissAvGrid oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_previewId != null &&
-        !widget.videos.any((video) => video.id == _previewId)) {
-      unawaited(_stopPreview());
+    for (final entry in _previews.entries.toList()) {
+      if (!widget.videos.any((video) =>
+          video.id == entry.key && video.previewUrl == entry.value.url)) {
+        unawaited(_stopPreview(entry.key));
+      }
     }
   }
 
@@ -111,73 +122,65 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
   Future<void> _togglePreview(MissAvVideoBrief video) async {
     final url = video.previewUrl;
     if (url == null || url.isEmpty) return;
-    if (_previewId == video.id) {
-      await _stopPreview();
+    if (_previews.containsKey(video.id)) {
+      await _stopPreview(video.id);
       return;
     }
-    final activeGrid = _activeMissAvGrid;
-    if (activeGrid != null) {
-      unawaited(activeGrid._stopPreview().catchError((Object error) {
-        debugPrint('MissAV preview disposal failed');
-      }));
-    }
-    final generation = ++_previewGeneration;
-    setState(() {
-      _previewId = video.id;
-      _previewLoading = !_isGif(video);
-    });
-    _activeMissAvGrid = this;
-    if (!mounted || generation != _previewGeneration || _isGif(video)) return;
-
-    final controller =
-        VideoPlayerController.networkUrl(Uri.parse(url), httpHeaders: {
-      'User-Agent':
-          ComicSource.find(missavKey)?.data['userAgent'] as String? ?? webUA,
-      'Referer': '${MissAvVideoUrl.baseUrl}/',
-    });
-    _previewController = controller;
+    final controller = _isGif(video)
+        ? null
+        : VideoPlayerController.networkUrl(Uri.parse(url),
+            httpHeaders: missAvImageHeaders);
+    final preview = _MissAvPreview(url, controller)
+      ..loading = controller != null;
+    setState(() => _previews[video.id] = preview);
+    _activeMissAvGrids.add(this);
+    bool current() => mounted && identical(_previews[video.id], preview);
+    if (controller == null) return;
     try {
       await controller.initialize().timeout(const Duration(seconds: 12));
-      if (!mounted || generation != _previewGeneration) {
-        await controller.dispose();
+      if (!current()) {
+        await preview.dispose();
         return;
       }
       await controller.setLooping(true);
+      if (!current()) return;
       await controller.setVolume(0);
+      if (!current()) return;
       await controller.play();
-      if (!mounted || generation != _previewGeneration) return;
-      setState(() => _previewLoading = false);
+      if (current()) setState(() => preview.loading = false);
     } catch (_) {
-      if (mounted && generation == _previewGeneration) {
-        _previewController = null;
-        if (identical(_activeMissAvGrid, this)) _activeMissAvGrid = null;
-        setState(() {
-          _previewId = null;
-          _previewLoading = false;
-        });
+      if (current()) {
+        setState(() => _previews.remove(video.id));
+        if (_previews.isEmpty) _activeMissAvGrids.remove(this);
       }
-      await controller.dispose();
+      await preview.dispose();
     }
   }
 
-  Future<void> _stopPreview() async {
-    if (_previewId == null && _previewController == null && !_previewLoading)
-      return;
-    ++_previewGeneration;
-    final controller = _previewController;
-    _previewController = null;
-    if (identical(_activeMissAvGrid, this)) _activeMissAvGrid = null;
-    if (mounted) {
-      setState(() {
-        _previewId = null;
-        _previewLoading = false;
-      });
+  Future<void> _stopPreview([String? id]) async {
+    final previews = id == null
+        ? _previews.values.toList()
+        : [if (_previews[id] != null) _previews[id]!];
+    if (previews.isEmpty) return;
+    void clear() {
+      if (id == null) {
+        _previews.clear();
+      } else {
+        _previews.remove(id);
+      }
     }
-    if (controller != null) await controller.dispose();
+
+    if (mounted) {
+      setState(clear);
+    } else {
+      clear();
+    }
+    if (_previews.isEmpty) _activeMissAvGrids.remove(this);
+    await Future.wait(previews.map((preview) => preview.dispose()));
   }
 
   Future<void> _openVideo(MissAvVideoBrief video) async {
-    await _stopPreview();
+    await stopMissAvPreview();
     if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) => MissAvVideoPage(id: video.url, cover: video.cover)));
@@ -187,11 +190,12 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    ++_previewGeneration;
-    final controller = _previewController;
-    _previewController = null;
-    if (identical(_activeMissAvGrid, this)) _activeMissAvGrid = null;
-    if (controller != null) unawaited(controller.dispose());
+    final previews = _previews.values.toList();
+    _previews.clear();
+    _activeMissAvGrids.remove(this);
+    for (final preview in previews) {
+      unawaited(preview.dispose());
+    }
     super.dispose();
   }
 
@@ -220,9 +224,10 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
                 return Center(child: Text('${'屏蔽'.tl}: $blocked'));
               }
               final video = visible[i];
-              final previewing = _previewId == video.id;
+              final preview = _previews[video.id];
+              final previewing = preview != null;
               final previewUrl = video.previewUrl;
-              final previewController = previewing ? _previewController : null;
+              final previewController = preview?.controller;
               return InkWell(
                   key: ValueKey('missav-video-${video.id}'),
                   onTap: () => unawaited(_openVideo(video)),
@@ -261,7 +266,7 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
                                     const ColoredBox(
                                         color: Colors.black12,
                                         child: Icon(Icons.movie_outlined)),
-                                  if (_previewLoading && previewing)
+                                  if (preview?.loading == true)
                                     const Center(
                                         child: CircularProgressIndicator()),
                                   if (previewUrl?.isNotEmpty == true)
@@ -275,13 +280,13 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
                                                 previewing ? '停止预览' : '播放预览',
                                             onPressed: () => unawaited(
                                                 _togglePreview(video)),
-                                            padding: const EdgeInsets.all(12),
+                                            padding: EdgeInsets.zero,
                                             constraints: const BoxConstraints.tightFor(
                                                 width: 48, height: 48),
                                             icon: SizedBox.square(
                                                 key: ValueKey(
                                                     'missav-preview-visual-${video.id}'),
-                                                dimension: 24,
+                                                dimension: 48,
                                                 child: DecoratedBox(
                                                     decoration: BoxDecoration(
                                                         shape: BoxShape.circle,
@@ -290,7 +295,7 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
                                                             .secondaryContainer),
                                                     child: Icon(
                                                         previewing ? Icons.stop : Icons.play_arrow,
-                                                        size: 12))))),
+                                                        size: 24))))),
                                   if (video.duration.isNotEmpty)
                                     Positioned(
                                         right: 4,
