@@ -137,6 +137,52 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets(
+      'playback marker needs advancing media and survives a later pause',
+      (tester) async {
+    final snapshot = platform.controller.snapshot = {
+      'url': 'https://missav.ai/cn/ssis-001',
+      'initialized': true,
+      'ready': true,
+      'paused': true,
+      'currentTime': 5.0,
+      'duration': 1000,
+      'width': 1280,
+      'height': 720,
+    };
+    const video = MissAvVideo(
+        brief: MissAvVideoBrief(id: 'ssis-001', title: 'Player', cover: ''),
+        url: 'https://missav.ai/cn/ssis-001');
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: MissAvPlayerPage(video: video, network: network)));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+    }
+    final store = MissAvPlaybackStore(network.source!);
+    expect(store.readCheckpoint('ssis-001')?.played, isNot(true));
+    await tester.tap(find.byTooltip('前进 10 秒'));
+    await tester.pump();
+    snapshot['currentTime'] = 500.0;
+    snapshot['paused'] = false;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(store.readCheckpoint('ssis-001')?.played, isNot(true));
+    snapshot['currentTime'] = 501.0;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(store.readCheckpoint('ssis-001')!.played, isTrue);
+    snapshot['paused'] = true;
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect(store.readCheckpoint('ssis-001')!.played, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final resume in [true, false]) {
     testWidgets('resume choice $resume uses an absolute local seek command',
         (tester) async {

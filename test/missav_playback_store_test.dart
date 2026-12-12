@@ -64,6 +64,56 @@ void main() {
     }
   });
 
+  test('played markers persist without treating legacy checkpoints as playback',
+      () async {
+    final store = MissAvPlaybackStore(source);
+    await store.saveCheckpoint('ssis-001', 10000, 100000);
+    expect(store.readCheckpoint('ssis-001')!.played, isFalse);
+    await store.saveCheckpoint('ssis-001', 11000, 100000, played: true);
+    await store.saveCheckpoint('ssis-001', 0, 100000);
+    source.data = jsonDecode(jsonEncode(source.data));
+    expect(store.readCheckpoint('ssis-001')!.played, isTrue);
+    final entry = source.data[MissAvPlaybackStore.checkpointKey]['entries']
+        ['ssis-001'] as Map;
+    entry.remove('played');
+    expect(store.readCheckpoint('ssis-001')!.played, isFalse);
+    entry['played'] = true;
+    entry['savedAt'] = DateTime.now()
+        .subtract(const Duration(days: 31))
+        .millisecondsSinceEpoch;
+    expect(store.readCheckpoint('ssis-001'), isNull);
+    await store.saveCheckpoint('ssis-001', 50000, 100000);
+    expect(store.readCheckpoint('ssis-001')!.played, isFalse);
+  });
+
+  test('playback evidence excludes visits, frozen frames, pauses and seeks',
+      () {
+    final observer = MissAvPlaybackObserver();
+    Map<String, dynamic> state(double time,
+            {bool paused = false, bool seeking = false, int width = 1280}) =>
+        {
+          'currentTime': time,
+          'paused': paused,
+          'seeking': seeking,
+          'width': width,
+          'ready': true
+        };
+    expect(observer.observe(null), isFalse);
+    expect(observer.observe(state(5)), isFalse);
+    expect(observer.observe(state(5)), isFalse);
+    expect(observer.observe(state(500)), isFalse);
+    observer.reset();
+    expect(observer.observe(state(501)), isFalse);
+    expect(observer.observe(state(502, paused: true)), isFalse);
+    expect(observer.observe(state(502)), isFalse);
+    expect(observer.observe(state(503, seeking: true)), isFalse);
+    expect(observer.observe(state(503)), isFalse);
+    expect(observer.observe(state(504, width: 0)), isFalse);
+    expect(observer.observe(state(504)), isFalse);
+    expect(observer.observe(state(505)), isTrue);
+    expect(observer.observe(state(double.nan)), isFalse);
+  });
+
   test('invalid subtitle settings cannot overwrite valid preferences',
       () async {
     final store = MissAvPlaybackStore(source);

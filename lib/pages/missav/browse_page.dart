@@ -14,6 +14,8 @@ import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/network/missav/favorite_cache.dart';
 import 'package:pica_comic/network/missav/catalog_cache.dart';
 import 'package:pica_comic/network/missav/parser.dart';
+import 'package:pica_comic/network/missav/list_filter.dart';
+import 'package:pica_comic/network/missav/playback_store.dart';
 import 'package:pica_comic/pages/webview.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -265,6 +267,8 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   bool _freshFavoriteCache = false;
   final _favoriteSearch = TextEditingController();
   String _favoriteSort = 'site';
+  MissAvDurationFilter _durationFilter = MissAvDurationFilter.all;
+  MissAvPlaybackFilter _playbackFilter = MissAvPlaybackFilter.all;
   String? _browserUserAgent;
   bool _browserPrepared = false;
   bool _verifying = false;
@@ -284,7 +288,14 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
 
   List<MissAvVideoBrief> get _visibleVideos {
     final query = _favoriteSearch.text.trim().toLowerCase();
+    final source = _network.source;
+    final playback = source == null ? null : MissAvPlaybackStore(source);
     final values = _videos
+        .where((video) =>
+            _durationFilter.matches(video) &&
+            (_playbackFilter == MissAvPlaybackFilter.all ||
+                _playbackFilter.matches(
+                    playback?.readCheckpoint(video.id)?.played == true)))
         .where((video) =>
             !_favorites ||
             query.isEmpty ||
@@ -303,6 +314,54 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     }
     return values;
   }
+
+  Widget _localFilterBar(int visibleCount) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+      child: Row(children: [
+        Expanded(
+            child: Text('已加载 $visibleCount / ${_videos.length}',
+                maxLines: 1, overflow: TextOverflow.ellipsis)),
+        PopupMenuButton<MissAvDurationFilter>(
+            tooltip: '时长筛选',
+            initialValue: _durationFilter,
+            onSelected: (value) => setState(() => _durationFilter = value),
+            itemBuilder: (_) => [
+                  for (final value in MissAvDurationFilter.values)
+                    CheckedPopupMenuItem(
+                        value: value,
+                        checked: _durationFilter == value,
+                        child: Text(value.label)),
+                ],
+            icon: Icon(Icons.timer_outlined,
+                color: _durationFilter == MissAvDurationFilter.all
+                    ? null
+                    : Theme.of(context).colorScheme.primary)),
+        PopupMenuButton<MissAvPlaybackFilter>(
+            tooltip: '播放记录筛选',
+            initialValue: _playbackFilter,
+            onSelected: (value) => setState(() => _playbackFilter = value),
+            itemBuilder: (_) => [
+                  for (final value in MissAvPlaybackFilter.values)
+                    CheckedPopupMenuItem(
+                        value: value,
+                        checked: _playbackFilter == value,
+                        child: Text(value.label)),
+                ],
+            icon: Icon(Icons.playlist_play,
+                color: _playbackFilter == MissAvPlaybackFilter.all
+                    ? null
+                    : Theme.of(context).colorScheme.primary)),
+        IconButton(
+            tooltip: '清除本地筛选',
+            onPressed: _durationFilter == MissAvDurationFilter.all &&
+                    _playbackFilter == MissAvPlaybackFilter.all
+                ? null
+                : () => setState(() {
+                      _durationFilter = MissAvDurationFilter.all;
+                      _playbackFilter = MissAvPlaybackFilter.all;
+                    }),
+            icon: const Icon(Icons.filter_alt_off_outlined)),
+      ]));
 
   @override
   void initState() {
@@ -881,6 +940,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   @override
   Widget build(BuildContext context) {
     final key = _browserKey;
+    final visibleVideos = _visibleVideos;
     return Stack(children: [
       // Keep a real viewport and active rendering; Offstage breaks lazy cards.
       if (widget.rendered &&
@@ -921,6 +981,8 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
                             physics: const AlwaysScrollableScrollPhysics(),
                             slivers: [
                               if (widget.header != null) widget.header!,
+                              SliverToBoxAdapter(
+                                  child: _localFilterBar(visibleVideos.length)),
                               if (_favorites)
                                 SliverToBoxAdapter(
                                     child: Column(children: [
@@ -990,7 +1052,10 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
                               SliverPadding(
                                   padding: const EdgeInsets.all(16),
                                   sliver: MissAvGrid(
-                                      videos: _visibleVideos,
+                                      videos: visibleVideos,
+                                      onReturn: () {
+                                        if (mounted) setState(() {});
+                                      },
                                       onRemove: _favorites
                                           ? (video) =>
                                               unawaited(_removeFavorite(video))
@@ -1026,18 +1091,24 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
                                               : _videos.isEmpty
                                                   ? const Center(
                                                       child: Text('没有结果'))
-                                                  : _more
-                                                      ? Center(
-                                                          child: IconButton(
-                                                              key: const Key(
-                                                                  'missav-load-more'),
-                                                              tooltip: '下一页',
-                                                              onPressed:
-                                                                  _nextPage,
-                                                              icon: const Icon(Icons
-                                                                  .expand_more)))
-                                                      : const SizedBox(
-                                                          height: 24))),
+                                                  : Column(children: [
+                                                      if (visibleVideos.isEmpty)
+                                                        const Text('没有符合筛选的影片'),
+                                                      if (_more)
+                                                        Center(
+                                                            child: IconButton(
+                                                                key: const Key(
+                                                                    'missav-load-more'),
+                                                                tooltip: '下一页',
+                                                                onPressed:
+                                                                    _nextPage,
+                                                                icon: const Icon(
+                                                                    Icons
+                                                                        .expand_more))),
+                                                      if (!_more)
+                                                        const SizedBox(
+                                                            height: 24),
+                                                    ]))),
                             ]))))),
     ]);
   }

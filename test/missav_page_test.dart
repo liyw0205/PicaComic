@@ -13,6 +13,7 @@ import 'package:pica_comic/comic_source/built_in/missav.dart' as built_in;
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/network/missav/list_filter.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/missav/browse_page.dart';
 import 'package:pica_comic/pages/missav/video_page.dart';
@@ -85,6 +86,32 @@ class _CatalogNetwork extends MissAvNetwork {
       MissAvLink('Studio Example', 'https://missav.ai/cn/makers/Studio-Example',
           kind: 'makers')
     ]));
+  }
+}
+
+class _FilteredNetwork extends _FavoritesNetwork {
+  _FilteredNetwork(super.source);
+  int requests = 0;
+
+  @override
+  Future<Res<List<MissAvVideoBrief>>> getList(String path, int page,
+      {Map<String, String> query = const {}, CancelToken? cancelToken}) async {
+    requests++;
+    return page == 1
+        ? const Res([
+            MissAvVideoBrief(
+                id: 'ssis-001', title: 'Short', cover: '', duration: '20:00'),
+            MissAvVideoBrief(
+                id: 'ssis-002', title: 'Long', cover: '', duration: '2:30:00'),
+            MissAvVideoBrief(id: 'ssis-003', title: 'Unknown', cover: ''),
+          ], subData: 2)
+        : const Res([
+            MissAvVideoBrief(
+                id: 'ssis-004',
+                title: 'Next long',
+                cover: '',
+                duration: '2:10:00'),
+          ], subData: 2);
   }
 }
 
@@ -322,6 +349,104 @@ void main() {
     expect(find.byKey(const ValueKey('missav-remove-ssis-001')), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  for (final path in ['/cn/new', '/cn/saved']) {
+    testWidgets(
+        'duration and playback filters only use loaded local data at $path',
+        (tester) async {
+      source.data['missavPlaybackCheckpoints'] = {
+        'version': 1,
+        'entries': {
+          'ssis-001': {
+            'positionMs': 30000,
+            'durationMs': 1200000,
+            'savedAt': DateTime.now().millisecondsSinceEpoch,
+            'played': true,
+          },
+        },
+      };
+      final network = _FilteredNetwork(source);
+      await tester.pumpWidget(MaterialApp(
+          theme: ThemeData(splashFactory: NoSplash.splashFactory),
+          home:
+              Scaffold(body: MissAvBrowseBody(path: path, network: network))));
+      await tester.pumpAndSettle();
+      expect(network.requests, 1);
+      await tester.tap(find.byTooltip('时长筛选'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(
+          CheckedPopupMenuItem<MissAvDurationFilter>, '30 分钟以内'));
+      await tester.pumpAndSettle();
+      expect(find.text('Short'), findsOneWidget);
+      expect(find.text('Long'), findsNothing);
+      expect(find.text('Unknown'), findsNothing);
+      await tester.tap(find.byTooltip('播放记录筛选'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(
+          CheckedPopupMenuItem<MissAvPlaybackFilter>, '无播放记录'));
+      await tester.pumpAndSettle();
+      expect(find.text('Short'), findsNothing);
+      expect(find.text('没有符合筛选的影片'), findsOneWidget);
+      expect(network.requests, 1);
+      await tester.tap(find.byTooltip('清除本地筛选'));
+      await tester.pumpAndSettle();
+      expect(find.text('Short'), findsOneWidget);
+      expect(find.text('Unknown'), findsOneWidget);
+      await tester.tap(find.byTooltip('时长筛选'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(
+          CheckedPopupMenuItem<MissAvDurationFilter>, '120 分钟以上'));
+      await tester.pumpAndSettle();
+      expect(find.text('Long'), findsOneWidget);
+      final more = find.byKey(const Key('missav-load-more'));
+      await tester.ensureVisible(more);
+      await tester.pumpAndSettle();
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(network.requests, 2);
+      expect(find.text('Next long'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  for (final size in [
+    const Size(320, 568),
+    const Size(390, 844),
+    const Size(1280, 800)
+  ]) {
+    testWidgets('local filter toolbar and menus fit $size with large text',
+        (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(MaterialApp(
+          theme: ThemeData(splashFactory: NoSplash.splashFactory),
+          builder: (_, child) => MediaQuery(
+              data: MediaQueryData(
+                  size: size, textScaler: const TextScaler.linear(1.6)),
+              child: child!),
+          home: Scaffold(
+              body: MissAvBrowseBody(
+                  path: '/cn/saved', network: _FavoritesNetwork(source)))));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('时长筛选'), findsOneWidget);
+      await tester.tap(find.byTooltip('时长筛选'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(
+          CheckedPopupMenuItem<MissAvDurationFilter>, '时长未知'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('播放记录筛选'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(
+          CheckedPopupMenuItem<MissAvPlaybackFilter>, '有播放记录'));
+      await tester.pumpAndSettle();
+      expect(find.text('没有符合筛选的影片'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   testWidgets('home navigation is a visible Chinese tab bar', (tester) async {
     appdata.appSettings.setComicSourceEnabled(missavKey, false);

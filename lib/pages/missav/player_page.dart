@@ -30,6 +30,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     with WidgetsBindingObserver {
   late MissAvNetwork _network = widget.network;
   MissAvPlaybackStore? _playback;
+  final _playbackObserver = MissAvPlaybackObserver();
   MissAvPlaybackPreferences _preferences = const MissAvPlaybackPreferences();
   InAppWebViewController? _controller;
   Timer? _poll, _subtitlePoll;
@@ -113,6 +114,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _playbackObserver.reset();
     _active = state == AppLifecycleState.resumed;
     if (!_active) {
       _releaseScreenLease();
@@ -146,6 +148,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   }
 
   Future<Object?> _playerCommand(String command, [Object? value]) async {
+    if (command == 'seek' || command == 'seekTo') _playbackObserver.reset();
     final controller = _controller;
     if (controller == null) return false;
     try {
@@ -502,7 +505,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     _lastCheckpoint = now;
     unawaited(store
         .saveCheckpoint(widget.video.brief.id, position * 1000, duration * 1000,
-            now: now)
+            now: now, played: _playingLogged)
         .catchError((Object _) {}));
   }
 
@@ -534,6 +537,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     _hasMedia = false;
     _verifying = false;
     _playingLogged = false;
+    _playbackObserver.reset();
     _playbackInitialized = false;
     _resumeResolved = false;
     _qualityApplied = false;
@@ -625,22 +629,23 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
           await _applyPreferences();
           if (!_current(run)) return;
         }
+        if (_resumeResolved &&
+            !_playingLogged &&
+            _playbackObserver.observe(result)) {
+          _playingLogged = true;
+          Log.info('MissAV',
+              'Player progressing; ${result['width']}x${result['height']}');
+          _saveCheckpoint((result['currentTime'] as num).toDouble(),
+              (result['duration'] as num?)?.toDouble() ?? 0,
+              force: true);
+        }
         if (_resumeResolved) {
           _saveCheckpoint((result['currentTime'] as num?)?.toDouble() ?? 0,
               (result['duration'] as num?)?.toDouble() ?? 0);
         }
       }
       _setSubtitleTime(result?['currentTime']);
-      if (!_playingLogged &&
-          result?['paused'] == false &&
-          (result?['currentTime'] as num? ?? 0) > 0 &&
-          (result?['width'] as num? ?? 0) > 0) {
-        _playingLogged = true;
-        Log.info(
-            'MissAV',
-            'Player progressing; '
-                '${result?['width']}x${result?['height']}');
-      }
+      if (result?['ready'] != true) _playbackObserver.reset();
       if (!_verifying &&
           !_hasMedia &&
           DateTime.now().difference(_started) > const Duration(seconds: 30)) {

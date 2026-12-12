@@ -216,6 +216,7 @@ const missAvPlayerBootstrap = r'''(() => {
     readyState:video.readyState,networkState:video.networkState,
     currentTime:video.currentTime||0,paused:video.paused,
     duration:Number.isFinite(video.duration)?video.duration:0,
+    seeking:video.seeking === true,
     speed:video.playbackRate||1,quality:engine?.currentLevel??-1,
     qualities:[...new Set((engine?.levels||[]).map(level=>level.height)
       .filter(height=>Number.isFinite(height)&&height>0))].sort((a,b)=>a-b),

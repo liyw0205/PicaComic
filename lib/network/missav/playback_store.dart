@@ -3,12 +3,13 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'models.dart';
 
 class MissAvPlaybackCheckpoint {
-  const MissAvPlaybackCheckpoint(
-      this.positionMs, this.durationMs, this.savedAt);
+  const MissAvPlaybackCheckpoint(this.positionMs, this.durationMs, this.savedAt,
+      {this.played = false});
 
   final int positionMs;
   final int durationMs;
   final int savedAt;
+  final bool played;
 
   bool canResume({DateTime? now}) {
     final age = (now ?? DateTime.now()).millisecondsSinceEpoch - savedAt;
@@ -71,7 +72,8 @@ class MissAvPlaybackStore {
       return null;
     }
     final checkpoint = MissAvPlaybackCheckpoint(entry['positionMs'] as int,
-        entry['durationMs'] as int, entry['savedAt'] as int);
+        entry['durationMs'] as int, entry['savedAt'] as int,
+        played: entry['played'] == true);
     final age = DateTime.now().millisecondsSinceEpoch - checkpoint.savedAt;
     return age < 0 || age > retention.inMilliseconds ? null : checkpoint;
   }
@@ -100,7 +102,7 @@ class MissAvPlaybackStore {
   }
 
   Future<void> saveCheckpoint(String id, double position, double duration,
-      {DateTime? now}) async {
+      {DateTime? now, bool played = false}) async {
     if (!_current || !_validId(id) || !position.isFinite || !duration.isFinite)
       return;
     final timestamp = (now ?? DateTime.now()).millisecondsSinceEpoch;
@@ -120,11 +122,13 @@ class MissAvPlaybackStore {
         }
       }
     }
-    entries.remove(id);
+    final previousEntry = entries.remove(id);
     entries[id] = {
       'positionMs': position.round().clamp(0, 7 * 24 * 60 * 60 * 1000).toInt(),
       'durationMs': duration.round().clamp(0, 7 * 24 * 60 * 60 * 1000).toInt(),
       'savedAt': timestamp,
+      'played':
+          played || previousEntry is Map && previousEntry['played'] == true,
     };
     while (entries.length > maxEntries) {
       entries.remove(entries.keys.first);
@@ -179,4 +183,31 @@ class MissAvPlaybackStore {
 
   bool _validId(String id) =>
       RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$').hasMatch(id);
+}
+
+/// A visit, a paused frame or a seek alone is not evidence of playback.
+class MissAvPlaybackObserver {
+  double? _position;
+
+  void reset() => _position = null;
+
+  bool observe(Map<String, dynamic>? state) {
+    final position = state?['currentTime'];
+    final width = state?['width'];
+    if (state?['ready'] != true ||
+        state?['paused'] != false ||
+        state?['seeking'] == true ||
+        width is! num ||
+        !width.isFinite ||
+        width <= 0 ||
+        position is! num ||
+        !position.isFinite ||
+        position <= 0) {
+      reset();
+      return false;
+    }
+    final previous = _position;
+    _position = position.toDouble();
+    return previous != null && position > previous && position - previous <= 5;
+  }
 }
