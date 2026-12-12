@@ -1,6 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -9,8 +10,10 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/network/missav/playback_store.dart';
 import 'package:pica_comic/network/missav/parser.dart';
 import 'package:pica_comic/pages/webview.dart';
+import 'package:pica_comic/tools/keep_screen_on.dart';
 
 class MissAvPlayerPage extends StatefulWidget {
   const MissAvPlayerPage(
@@ -24,6 +27,8 @@ class MissAvPlayerPage extends StatefulWidget {
 class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     with WidgetsBindingObserver {
   late MissAvNetwork _network = widget.network;
+  MissAvPlaybackStore? _playback;
+  MissAvPlaybackPreferences _preferences = const MissAvPlaybackPreferences();
   InAppWebViewController? _controller;
   Timer? _poll;
   DateTime _started = DateTime.now();
@@ -33,13 +38,23 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       _verifying = false,
       _playingLogged = false,
       _fullscreen = false,
-      _active = true;
+      _active = true,
+      _playbackInitialized = false,
+      _resumeResolved = false,
+      _qualityApplied = false;
+  List<int> _qualities = const [];
+  DateTime _lastCheckpoint = DateTime.fromMillisecondsSinceEpoch(0);
+  final Object _screenLease = Object();
+  static Object? _screenLeaseOwner;
+  static Future<void> _screenUpdates = Future<void>.value();
   Future<void> _systemUi = Future<void>.value();
   String? _error;
   int _generation = 0, _webviewKey = 0;
   String? _browserUserAgent;
   bool _browserPrepared = false;
   MissAvDocumentGate _documentGate = MissAvDocumentGate();
+  bool _current(int run) =>
+      mounted && run == _generation && _network.available && _active;
 
   @override
   void initState() {
@@ -47,6 +62,11 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     WidgetsBinding.instance.addObserver(this);
     _network.source?.requestEpoch.addListener(_sourceChanged);
     MissAvNetwork.sessionChanges.addListener(_sessionChanged);
+    final source = _network.source;
+    if (source != null) {
+      _playback = MissAvPlaybackStore(source);
+      _preferences = _playback!.readPreferences();
+    }
     if (!_network.available) _error = '漫画源已关闭或已变更';
     if (_network.available) unawaited(_prepareBrowser());
   }
@@ -65,12 +85,17 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     if (_network.available) return;
     ++_generation;
     _poll?.cancel();
-    unawaited(_pause());
+    _releaseScreenLease();
+    unawaited(_saveAndPause());
     if (mounted) setState(() => _error = '漫画源已关闭或已变更');
   }
 
   void _sessionChanged() {
     if (!mounted || !_network.canRenewSession) return;
+    _releaseScreenLease();
+    unawaited(_saveAndPause());
+    ++_generation;
+    _poll?.cancel();
     setState(() {
       _network = _network.renewedSession();
       _browserPrepared = false;
@@ -82,16 +107,202 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _active = state == AppLifecycleState.resumed;
-    if (!_active) unawaited(_pause());
+    if (!_active) {
+      _releaseScreenLease();
+      unawaited(_saveAndPause());
+    }
     // Returning to the app never silently resumes media.
   }
 
-  Future<void> _pause() async {
+  void _acquireScreenLease() {
+    if (_screenLeaseOwner == _screenLease) return;
+    _screenLeaseOwner = _screenLease;
+    _screenUpdates = _screenUpdates.then((_) async {
+      if (_screenLeaseOwner == _screenLease) await setKeepScreenOn();
+    }).catchError((Object _) {});
+  }
+
+  void _releaseScreenLease() {
+    if (_screenLeaseOwner != _screenLease) return;
+    _screenLeaseOwner = null;
+    _screenUpdates = _screenUpdates.then((_) async {
+      if (_screenLeaseOwner == null) await cancelKeepScreenOn();
+    }).catchError((Object _) {});
+  }
+
+  Future<void> _pause(InAppWebViewController controller) async {
     try {
-      await _controller
-          ?.evaluateJavascript(source: missAvPausePlayback)
+      await controller
+          .evaluateJavascript(source: missAvPausePlayback)
           .timeout(const Duration(seconds: 2));
     } catch (_) {/* The platform view may already have been destroyed. */}
+  }
+
+  Future<Object?> _playerCommand(String command, [Object? value]) async {
+    final controller = _controller;
+    if (controller == null) return false;
+    try {
+      return await controller
+          .evaluateJavascript(
+              source:
+                  '($missAvPlayerControl)(${jsonEncode(command)},${jsonEncode(value)})')
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _applyPreferences() async {
+    final run = _generation;
+    await _playerCommand('speed', _preferences.speed);
+    if (!_current(run)) return;
+    if (_qualities.isNotEmpty) {
+      _qualityApplied = await _playerCommand(
+              'quality',
+              _qualities.contains(_preferences.quality)
+                  ? _preferences.quality
+                  : 0) ==
+          true;
+    }
+  }
+
+  void _setSpeed(double speed) {
+    final store = _playback;
+    if (store == null || !MissAvPlaybackStore.speeds.contains(speed)) return;
+    final preferences = MissAvPlaybackPreferences(
+        speed: speed,
+        quality: _preferences.quality,
+        fullscreenOrientation: _preferences.fullscreenOrientation);
+    setState(() => _preferences = preferences);
+    unawaited(_playerCommand('speed', speed));
+    unawaited(store.savePreferences(preferences).catchError((Object _) {}));
+  }
+
+  void _setQuality(int quality) {
+    final store = _playback;
+    if (store == null) return;
+    final preferences = MissAvPlaybackPreferences(
+        speed: _preferences.speed,
+        quality: quality,
+        fullscreenOrientation: _preferences.fullscreenOrientation);
+    setState(() => _preferences = preferences);
+    _qualityApplied = false;
+    if (_qualities.isNotEmpty) {
+      final run = _generation;
+      unawaited(_playerCommand('quality', quality).then((result) {
+        if (_current(run)) _qualityApplied = result == true;
+      }));
+    }
+    unawaited(store.savePreferences(preferences).catchError((Object _) {}));
+  }
+
+  void _selectPlaybackOption(String value) {
+    final separator = value.indexOf(':');
+    if (separator < 0) return;
+    final option = value.substring(0, separator);
+    final setting = int.tryParse(value.substring(separator + 1));
+    if (option == 'speed') {
+      final speed = double.tryParse(value.substring(separator + 1));
+      if (speed != null) _setSpeed(speed);
+    } else if (option == 'quality' && setting != null) {
+      _setQuality(setting);
+    } else if (option == 'orientation') {
+      final orientation = value.substring(separator + 1);
+      if (!MissAvPlaybackStore.orientations.contains(orientation)) return;
+      final preferences = MissAvPlaybackPreferences(
+          speed: _preferences.speed,
+          quality: _preferences.quality,
+          fullscreenOrientation: orientation);
+      setState(() => _preferences = preferences);
+      unawaited(
+          _playback?.savePreferences(preferences).catchError((Object _) {}));
+      if (_fullscreen) _updateSystemUi(true);
+    }
+  }
+
+  Future<void> _seek(double offset) async {
+    await _playerCommand('seek', offset);
+  }
+
+  Future<void> _offerResume(Map<String, dynamic> result, int run) async {
+    final duration = (result['duration'] as num?)?.toDouble() ?? 0;
+    final checkpoint = _playback?.readCheckpoint(widget.video.brief.id);
+    if (checkpoint == null ||
+        !checkpoint.canResume() ||
+        duration * 1000 <= checkpoint.positionMs) {
+      _resumeResolved = true;
+      return;
+    }
+    _releaseScreenLease();
+    await _playerCommand('pause');
+    if (!mounted) return;
+    if (!_current(run)) return;
+    final resume = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+                title: const Text('继续播放？'),
+                content:
+                    Text('上次看到 ${_formatTime(checkpoint.positionMs / 1000)}'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: const Text('从头播放')),
+                  FilledButton.icon(
+                      onPressed: () => Navigator.pop(context, true),
+                      icon: const Icon(Icons.play_arrow),
+                      label: const Text('继续播放')),
+                ]));
+    if (!_current(run)) return;
+    if (resume != null) {
+      final position = resume ? checkpoint.positionMs / 1000 : 0.0;
+      await _playerCommand('seekTo', position);
+      if (!_current(run)) return;
+      _saveCheckpoint(position, duration, force: true);
+      await _playerCommand('play');
+    }
+    _resumeResolved = true;
+  }
+
+  String _formatTime(double seconds) {
+    final value = seconds.isFinite && seconds > 0 ? seconds.floor() : 0;
+    final hours = value ~/ 3600;
+    final minutes = (value % 3600) ~/ 60;
+    final remaining = value % 60;
+    return hours > 0
+        ? '$hours:${minutes.toString().padLeft(2, '0')}:${remaining.toString().padLeft(2, '0')}'
+        : '$minutes:${remaining.toString().padLeft(2, '0')}';
+  }
+
+  void _saveCheckpoint(double position, double duration, {bool force = false}) {
+    final store = _playback;
+    if (store == null || position < 0 || duration <= 0) return;
+    final now = DateTime.now();
+    if (!force && now.difference(_lastCheckpoint) < const Duration(seconds: 10))
+      return;
+    _lastCheckpoint = now;
+    unawaited(store
+        .saveCheckpoint(widget.video.brief.id, position * 1000, duration * 1000,
+            now: now)
+        .catchError((Object _) {}));
+  }
+
+  Future<void> _saveCurrentProgress(InAppWebViewController controller) async {
+    if (_playback == null || !_resumeResolved) return;
+    try {
+      final state = decodeMissAvSnapshot(await controller
+          .evaluateJavascript(source: missAvReadPlaybackState)
+          .timeout(const Duration(seconds: 2)));
+      if (state == null) return;
+      _saveCheckpoint((state['currentTime'] as num?)?.toDouble() ?? 0,
+          (state['duration'] as num?)?.toDouble() ?? 0,
+          force: true);
+    } catch (_) {}
+  }
+
+  Future<void> _saveAndPause() async {
+    final controller = _controller;
+    if (controller == null) return;
+    await Future.wait([_saveCurrentProgress(controller), _pause(controller)]);
   }
 
   void _attach(InAppWebViewController controller) {
@@ -103,6 +314,10 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     _hasMedia = false;
     _verifying = false;
     _playingLogged = false;
+    _playbackInitialized = false;
+    _resumeResolved = false;
+    _qualityApplied = false;
+    _qualities = const [];
     Log.info('MissAV', 'Player attached: ${widget.video.brief.id}');
     _documentGate = MissAvDocumentGate();
     _poll?.cancel();
@@ -120,8 +335,9 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       final result = decodeMissAvSnapshot(await controller
           .evaluateJavascript(source: missAvPlayerBootstrap)
           .timeout(const Duration(seconds: 3)));
-      if (!mounted || run != _generation) return;
+      if (!_current(run)) return;
       if (result?['challenge'] == true) {
+        _releaseScreenLease();
         if (!_verifying) {
           Log.info('MissAV', 'Verification in player browser');
           setState(() {
@@ -154,10 +370,43 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
           setState(() => _ready = true);
         }
       }
+      final qualities = (result?['qualities'] as List?)
+          ?.whereType<num>()
+          .map((value) => value.toInt())
+          .where((value) => value > 0)
+          .toSet()
+          .toList()
+        ?..sort();
+      if (qualities != null && !listEquals(_qualities, qualities)) {
+        setState(() => _qualities = qualities);
+      }
       if (!_hasMedia && result?['ready'] == true) {
         _hasMedia = true;
         Log.info(
             'MissAV', 'Player media ready; state=${result?['readyState']}');
+      }
+      if (result != null && result['ready'] == true) {
+        if (result['paused'] == false) {
+          _acquireScreenLease();
+        } else {
+          _releaseScreenLease();
+        }
+        if (!_playbackInitialized) {
+          _playbackInitialized = true;
+          await _applyPreferences();
+          if (!_current(run)) return;
+          await _offerResume(result, run);
+          if (!_current(run)) return;
+          return;
+        }
+        if (!_qualityApplied && _qualities.isNotEmpty) {
+          await _applyPreferences();
+          if (!_current(run)) return;
+        }
+        if (_resumeResolved) {
+          _saveCheckpoint((result['currentTime'] as num?)?.toDouble() ?? 0,
+              (result['duration'] as num?)?.toDouble() ?? 0);
+        }
       }
       if (!_playingLogged &&
           result?['paused'] == false &&
@@ -189,23 +438,32 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
 
   void _fail(String message) {
     _poll?.cancel();
+    _releaseScreenLease();
     Log.warning('MissAV', 'Player failed: $message');
-    unawaited(_pause());
+    unawaited(_saveAndPause());
     setState(() => _error = message);
   }
 
   void _fullscreenChanged(bool value) {
     if (!mounted || _fullscreen == value) return;
     setState(() => _fullscreen = value);
+    _updateSystemUi(value);
+  }
+
+  void _updateSystemUi(bool value) {
+    final orientations =
+        !value || _preferences.fullscreenOrientation == 'system'
+            ? DeviceOrientation.values
+            : _preferences.fullscreenOrientation == 'portrait'
+                ? [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown]
+                : [
+                    DeviceOrientation.landscapeLeft,
+                    DeviceOrientation.landscapeRight
+                  ];
     _systemUi = _systemUi.then((_) async {
       if (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS) {
-        await SystemChrome.setPreferredOrientations(value
-            ? [
-                DeviceOrientation.landscapeLeft,
-                DeviceOrientation.landscapeRight
-              ]
-            : DeviceOrientation.values);
+        await SystemChrome.setPreferredOrientations(orientations);
       }
       await SystemChrome.setEnabledSystemUIMode(
           value ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
@@ -220,7 +478,8 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
 
   void _retry() {
     if (!_network.available) return;
-    unawaited(_pause());
+    _releaseScreenLease();
+    unawaited(_saveAndPause());
     ++_generation;
     _poll?.cancel();
     setState(() {
@@ -240,7 +499,8 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   void dispose() {
     ++_generation;
     _poll?.cancel();
-    unawaited(_pause());
+    unawaited(_saveAndPause());
+    _releaseScreenLease();
     _network.source?.requestEpoch.removeListener(_sourceChanged);
     MissAvNetwork.sessionChanges.removeListener(_sessionChanged);
     WidgetsBinding.instance.removeObserver(this);
@@ -261,7 +521,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
         canPop: !_fullscreen,
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) {
-            unawaited(_pause());
+            unawaited(_saveAndPause());
           } else if (_fullscreen) {
             _exitFullscreen();
           }
@@ -274,13 +534,75 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
                   title: Text(widget.video.brief.id.toUpperCase()),
                   actions: [
                       IconButton(
-                          tooltip: '重载',
-                          onPressed: _retry,
-                          icon: const Icon(Icons.refresh)),
+                          tooltip: '后退 10 秒',
+                          onPressed:
+                              _ready ? () => unawaited(_seek(-10)) : null,
+                          icon: const Icon(Icons.replay_10)),
                       IconButton(
-                          tooltip: '全屏',
-                          onPressed: () => _fullscreenChanged(true),
-                          icon: const Icon(Icons.fullscreen)),
+                          tooltip: '前进 10 秒',
+                          onPressed: _ready ? () => unawaited(_seek(10)) : null,
+                          icon: const Icon(Icons.forward_10)),
+                      PopupMenuButton<String>(
+                          tooltip: '播放设置',
+                          onSelected: _selectPlaybackOption,
+                          itemBuilder: (_) => [
+                                const PopupMenuItem<String>(
+                                    enabled: false, child: Text('播放速度')),
+                                for (final speed in MissAvPlaybackStore.speeds)
+                                  PopupMenuItem(
+                                      value: 'speed:$speed',
+                                      child: Text(
+                                          '${speed.toStringAsFixed(speed == 1 ? 1 : 2)}x')),
+                                const PopupMenuDivider(),
+                                const PopupMenuItem<String>(
+                                    enabled: false, child: Text('画质')),
+                                PopupMenuItem(
+                                    value: 'quality:0',
+                                    child: Text(_preferences.quality == 0
+                                        ? '✓ 自动'
+                                        : '自动')),
+                                for (final quality in _qualities)
+                                  PopupMenuItem(
+                                      value: 'quality:$quality',
+                                      child: Text(
+                                          '${_preferences.quality == quality ? '✓ ' : ''}${quality}p')),
+                                const PopupMenuDivider(),
+                                const PopupMenuItem<String>(
+                                    enabled: false, child: Text('全屏方向')),
+                                for (final entry in const {
+                                  'landscape': '横屏',
+                                  'portrait': '竖屏',
+                                  'system': '跟随系统',
+                                }.entries)
+                                  CheckedPopupMenuItem<String>(
+                                      value: 'orientation:${entry.key}',
+                                      checked:
+                                          _preferences.fullscreenOrientation ==
+                                              entry.key,
+                                      child: Text(entry.value)),
+                              ],
+                          icon: const Icon(Icons.tune)),
+                      PopupMenuButton<String>(
+                          tooltip: '更多',
+                          onSelected: (value) {
+                            if (value == 'reload') _retry();
+                            if (value == 'fullscreen') {
+                              _fullscreenChanged(true);
+                            }
+                          },
+                          itemBuilder: (_) => const [
+                                PopupMenuItem(
+                                    value: 'reload',
+                                    child: ListTile(
+                                        leading: Icon(Icons.refresh),
+                                        title: Text('重载'))),
+                                PopupMenuItem(
+                                    value: 'fullscreen',
+                                    child: ListTile(
+                                        leading: Icon(Icons.fullscreen),
+                                        title: Text('全屏'))),
+                              ],
+                          icon: const Icon(Icons.more_vert)),
                     ]),
           body: SafeArea(
               top: !_fullscreen,

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
@@ -7,6 +9,7 @@ import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'package:video_player/video_player.dart';
 
 import 'video_page.dart';
 
@@ -15,6 +18,12 @@ Map<String, String> get missAvImageHeaders => {
           ComicSource.find(missavKey)?.data['userAgent'] as String? ?? webUA,
       'Referer': '${MissAvVideoUrl.baseUrl}/',
     };
+
+_MissAvGridState? _activeMissAvGrid;
+
+Future<void> stopMissAvPreview() async {
+  await _activeMissAvGrid?._stopPreview();
+}
 
 class MissAvVideoTile extends ComicTile {
   const MissAvVideoTile(
@@ -51,7 +60,7 @@ class MissAvVideoTile extends ComicTile {
   }
 }
 
-class MissAvGrid extends StatelessWidget {
+class MissAvGrid extends StatefulWidget {
   const MissAvGrid(
       {required this.videos,
       this.onReturn,
@@ -64,12 +73,154 @@ class MissAvGrid extends StatelessWidget {
   final String? removingId;
 
   @override
+  State<MissAvGrid> createState() => _MissAvGridState();
+}
+
+class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
+  String? _previewId;
+  VideoPlayerController? _previewController;
+  bool _previewLoading = false;
+  int _previewGeneration = 0;
+  ScrollPosition? _scrollPosition;
+
+  bool _isGif(MissAvVideoBrief video) {
+    final mime = video.previewMimeType?.toLowerCase();
+    final path = Uri.tryParse(video.previewUrl ?? '')?.path.toLowerCase() ?? '';
+    return mime == 'image/gif' || path.endsWith('.gif');
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final position = Scrollable.maybeOf(context)?.position;
+    if (!identical(position, _scrollPosition)) {
+      _scrollPosition?.isScrollingNotifier.removeListener(_scrollChanged);
+      _scrollPosition = position;
+      position?.isScrollingNotifier.addListener(_scrollChanged);
+    }
+  }
+
+  void _scrollChanged() {
+    if (_scrollPosition?.isScrollingNotifier.value == true) {
+      unawaited(_stopPreview());
+    }
+  }
+
+  @override
+  void didUpdateWidget(MissAvGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_previewId != null &&
+        !widget.videos.any((video) => video.id == _previewId)) {
+      unawaited(_stopPreview());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) unawaited(_stopPreview());
+  }
+
+  Future<void> _togglePreview(MissAvVideoBrief video) async {
+    final url = video.previewUrl;
+    if (url == null || url.isEmpty) return;
+    if (_previewId == video.id) {
+      await _stopPreview();
+      return;
+    }
+    final activeGrid = _activeMissAvGrid;
+    if (activeGrid != null) {
+      unawaited(activeGrid._stopPreview().catchError((Object error) {
+        debugPrint('MissAV preview disposal failed');
+      }));
+    }
+    final generation = ++_previewGeneration;
+    setState(() {
+      _previewId = video.id;
+      _previewLoading = !_isGif(video);
+    });
+    _activeMissAvGrid = this;
+    if (!mounted || generation != _previewGeneration || _isGif(video)) return;
+
+    final controller =
+        VideoPlayerController.networkUrl(Uri.parse(url), httpHeaders: {
+      'User-Agent':
+          ComicSource.find(missavKey)?.data['userAgent'] as String? ?? webUA,
+      'Referer': '${MissAvVideoUrl.baseUrl}/',
+    });
+    _previewController = controller;
+    try {
+      await controller.initialize().timeout(const Duration(seconds: 12));
+      if (!mounted || generation != _previewGeneration) {
+        await controller.dispose();
+        return;
+      }
+      await controller.setLooping(true);
+      await controller.setVolume(0);
+      await controller.play();
+      if (!mounted || generation != _previewGeneration) return;
+      setState(() => _previewLoading = false);
+    } catch (_) {
+      if (mounted && generation == _previewGeneration) {
+        _previewController = null;
+        if (identical(_activeMissAvGrid, this)) _activeMissAvGrid = null;
+        setState(() {
+          _previewId = null;
+          _previewLoading = false;
+        });
+      }
+      await controller.dispose();
+    }
+  }
+
+  Future<void> _stopPreview() async {
+    if (_previewId == null && _previewController == null && !_previewLoading)
+      return;
+    ++_previewGeneration;
+    final controller = _previewController;
+    _previewController = null;
+    if (identical(_activeMissAvGrid, this)) _activeMissAvGrid = null;
+    if (mounted) {
+      setState(() {
+        _previewId = null;
+        _previewLoading = false;
+      });
+    }
+    if (controller != null) await controller.dispose();
+  }
+
+  Future<void> _openVideo(MissAvVideoBrief video) async {
+    await _stopPreview();
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => MissAvVideoPage(id: video.url, cover: video.cover)));
+    if (mounted) widget.onReturn?.call();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _scrollPosition?.isScrollingNotifier.removeListener(_scrollChanged);
+    ++_previewGeneration;
+    final controller = _previewController;
+    _previewController = null;
+    if (identical(_activeMissAvGrid, this)) _activeMissAvGrid = null;
+    if (controller != null) unawaited(controller.dispose());
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) =>
       SliverLayoutBuilder(builder: (context, constraints) {
         final hideBlocked = appdata.appSettings.fullyHideBlockedWorks;
         final visible = hideBlocked
-            ? videos.where((video) => isBlocked(video) == null).toList()
-            : videos;
+            ? widget.videos.where((video) => isBlocked(video) == null).toList()
+            : widget.videos;
         final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
         final columns =
             (constraints.crossAxisExtent / (180 * scale)).floor().clamp(1, 6);
@@ -87,14 +238,13 @@ class MissAvGrid extends StatelessWidget {
               if (blocked != null) {
                 return Center(child: Text('${'屏蔽'.tl}: $blocked'));
               }
+              final video = visible[i];
+              final previewing = _previewId == video.id;
+              final previewUrl = video.previewUrl;
+              final previewController = previewing ? _previewController : null;
               return InkWell(
-                  key: ValueKey('missav-video-${visible[i].id}'),
-                  onTap: () async {
-                    await Navigator.of(context).push(MaterialPageRoute<void>(
-                        builder: (_) => MissAvVideoPage(
-                            id: visible[i].url, cover: visible[i].cover)));
-                    if (context.mounted) onReturn?.call();
-                  },
+                  key: ValueKey('missav-video-${video.id}'),
+                  onTap: () => unawaited(_openVideo(video)),
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -103,17 +253,51 @@ class MissAvGrid extends StatelessWidget {
                             child: ClipRRect(
                                 borderRadius: BorderRadius.circular(4),
                                 child: Stack(fit: StackFit.expand, children: [
-                                  if (visible[i].cover.isNotEmpty)
+                                  if (previewing && _isGif(video))
                                     ThumbnailImage(
-                                        image: CachedImageProvider(
-                                            visible[i].cover,
+                                        image: CachedImageProvider(previewUrl!,
+                                            headers: missAvImageHeaders),
+                                        fit: BoxFit.cover)
+                                  else if (previewing &&
+                                      previewController?.value.isInitialized ==
+                                          true)
+                                    Positioned.fill(
+                                        child: FittedBox(
+                                            fit: BoxFit.cover,
+                                            child: SizedBox(
+                                                width: previewController!
+                                                    .value.size.width,
+                                                height: previewController
+                                                    .value.size.height,
+                                                child: VideoPlayer(
+                                                    previewController))))
+                                  else if (video.cover.isNotEmpty)
+                                    ThumbnailImage(
+                                        image: CachedImageProvider(video.cover,
                                             headers: missAvImageHeaders),
                                         fit: BoxFit.cover)
                                   else
                                     const ColoredBox(
                                         color: Colors.black12,
                                         child: Icon(Icons.movie_outlined)),
-                                  if (visible[i].duration.isNotEmpty)
+                                  if (_previewLoading && previewing)
+                                    const Center(
+                                        child: CircularProgressIndicator()),
+                                  if (previewUrl?.isNotEmpty == true)
+                                    Positioned(
+                                        left: 4,
+                                        top: 4,
+                                        child: IconButton.filledTonal(
+                                            key: ValueKey(
+                                                'missav-preview-${video.id}'),
+                                            tooltip:
+                                                previewing ? '停止预览' : '播放预览',
+                                            onPressed: () => unawaited(
+                                                _togglePreview(video)),
+                                            icon: Icon(previewing
+                                                ? Icons.stop
+                                                : Icons.play_arrow))),
+                                  if (video.duration.isNotEmpty)
                                     Positioned(
                                         right: 4,
                                         bottom: 4,
@@ -122,22 +306,22 @@ class MissAvGrid extends StatelessWidget {
                                             child: Padding(
                                                 padding:
                                                     const EdgeInsets.all(3),
-                                                child: Text(visible[i].duration,
+                                                child: Text(video.duration,
                                                     style: const TextStyle(
                                                         color: Colors.white,
                                                         fontSize: 11))))),
-                                  if (onRemove != null)
+                                  if (widget.onRemove != null)
                                     Positioned(
                                         right: 4,
                                         top: 4,
                                         child: IconButton.filledTonal(
                                             key: ValueKey(
-                                                'missav-remove-${visible[i].id}'),
+                                                'missav-remove-${video.id}'),
                                             tooltip: '取消收藏',
-                                            onPressed: removingId != null
+                                            onPressed: widget.removingId != null
                                                 ? null
-                                                : () => onRemove!(visible[i]),
-                                            icon: removingId == visible[i].id
+                                                : () => widget.onRemove!(video),
+                                            icon: widget.removingId == video.id
                                                 ? const SizedBox.square(
                                                     dimension: 20,
                                                     child:
@@ -147,11 +331,11 @@ class MissAvGrid extends StatelessWidget {
                                                     .bookmark_remove_outlined))),
                                 ]))),
                         const SizedBox(height: 6),
-                        Text(visible[i].title,
+                        Text(video.title,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.bodyMedium),
-                        Text(visible[i].id,
+                        Text(video.id,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.bodySmall),

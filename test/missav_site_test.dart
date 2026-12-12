@@ -48,6 +48,33 @@ void main() {
           4);
     });
 
+    test('parses dynamic previews separately from the static cover', () {
+      const page = '''
+        <main><div><a class="thumbnail group" href="/en/ssis-001" title="Sample">
+          <img src="https://cdn.example/cover.jpg">
+          <video data-src="https://cdn.example/preview.webm" type="video/webm"></video>
+        </a></div></main>
+      ''';
+      final video =
+          MissAvParser.videoList(page, pageUrl: 'https://missav.ai/en/new')
+              .single;
+      expect(video.cover, 'https://cdn.example/cover.jpg');
+      expect(video.previewUrl, 'https://cdn.example/preview.webm');
+      expect(video.previewMimeType, 'video/webm');
+
+      const invalid = '''
+        <main><div><a class="thumbnail group" href="/en/ssis-001" title="Sample">
+          <img src="https://cdn.example/cover.jpg">
+          <video data-src="javascript:alert(1)"></video>
+        </a></div></main>
+      ''';
+      expect(
+          MissAvParser.videoList(invalid, pageUrl: 'https://missav.ai/en/new')
+              .single
+              .previewUrl,
+          isNull);
+    });
+
     test('rejects non-video routes and off-site IDs', () {
       expect(MissAvParser.idOf('/dm26/en/genres/drama'), isNull);
       expect(MissAvParser.idOf('https://example.org/ja/ssis-001'), isNull);

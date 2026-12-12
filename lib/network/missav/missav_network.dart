@@ -9,6 +9,7 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/source_network_policy.dart';
 
@@ -18,6 +19,7 @@ import 'web_session.dart';
 import 'site.dart';
 import 'browser_session.dart';
 import 'native_session.dart';
+import 'catalog_cache.dart';
 
 export 'site.dart';
 
@@ -76,6 +78,8 @@ class MissAvNetwork {
   String? _navigationLanguage;
   final _csrfTokens = <String, String>{};
   static Future<void>? _favoriteWrites;
+  static final _favoriteReads =
+      <(ComicSource, int, String), _MissAvFavoriteRead>{};
 
   String get language {
     final value = source?.data['siteLanguage'];
@@ -260,6 +264,60 @@ class MissAvNetwork {
 
   Future<Res<List<MissAvVideoBrief>>> getList(String path, int page,
       {Map<String, String> query = const {}, CancelToken? cancelToken}) async {
+    if (!available) return const Res.error('漫画源已关闭或已变更');
+    if (MissAvSite.routeKey(path) != 'saved') {
+      return _getList(path, page, query: query, cancelToken: cancelToken);
+    }
+    if (cancelToken?.isCancelled == true)
+      return const Res.error('Request cancelled');
+    final keys = query.keys.toList()..sort();
+    final key = (
+      source!,
+      _epoch!,
+      jsonEncode([
+        sitePath(path),
+        page,
+        {for (final key in keys) key: query[key]}
+      ])
+    );
+    var shared = _favoriteReads[key];
+    if (shared == null) {
+      shared = _MissAvFavoriteRead();
+      _favoriteReads[key] = shared;
+      final read = shared;
+      read.result = _getList(path, page, query: query, cancelToken: read.cancel)
+          .then<Res<List<MissAvVideoBrief>>>((result) => result,
+              onError: (Object _) => const Res<List<MissAvVideoBrief>>.error(
+                  'Favorite request failed'))
+          .whenComplete(() {
+        read.finished = true;
+        if (identical(_favoriteReads[key], read)) _favoriteReads.remove(key);
+      });
+    }
+    final owner = Object(), read = shared;
+    read.owners.add(owner);
+    try {
+      final result = cancelToken == null
+          ? await read.result
+          : await Future.any([
+              read.result,
+              cancelToken.whenCancel.then((_) =>
+                  const Res<List<MissAvVideoBrief>>.error('Request cancelled'))
+            ]);
+      return available && cancelToken?.isCancelled != true
+          ? result
+          : const Res.error('Request cancelled');
+    } finally {
+      read.owners.remove(owner);
+      if (read.owners.isEmpty && !read.finished) {
+        read.cancel.cancel('No active favorite readers');
+        if (identical(_favoriteReads[key], read)) _favoriteReads.remove(key);
+      }
+    }
+  }
+
+  Future<Res<List<MissAvVideoBrief>>> _getList(String path, int page,
+      {Map<String, String> query = const {}, CancelToken? cancelToken}) async {
     if (page < 1) return const Res.error('Invalid page');
     final url = MissAvParser.siteUrl(sitePath(path));
     if (url == null) return const Res.error('Invalid MissAV URL');
@@ -331,32 +389,37 @@ class MissAvNetwork {
     final result = await getDocument(sitePath(url ?? '/cn/$kind'),
         cancelToken: cancelToken);
     if (result.error) return Res.fromErrorRes(result);
-    final catalog = MissAvParser.catalog(
+    final parsed = MissAvParser.catalog(
         result.data.data ?? '', result.data.realUri.toString(), kind);
-    if (catalog.links.isEmpty) return Res(catalog);
-    final otherLanguage = selectedLanguage == 'en' ? 'cn' : 'en';
-    final counterpart = await getDocument(
-        MissAvSite.localize(result.data.realUri.toString(), otherLanguage),
-        timeout: const Duration(seconds: 5),
-        cancelToken: cancelToken);
+    final actualLanguage =
+        MissAvSite.languageOf(result.data.realUri.toString()) ??
+            selectedLanguage;
+    final otherLanguage = actualLanguage == 'en' ? 'cn' : 'en';
+    final cache = MissAvCatalogCache(source!);
+    final other = cache.read(kind, otherLanguage,
+        page: int.tryParse(Uri.parse(result.data.realUri.toString())
+                    .queryParameters['page'] ??
+                '1') ??
+            1);
+    final catalog = MissAvCatalog(
+        other == null
+            ? parsed.links
+            : MissAvParser.bilingualLinks(parsed.links, actualLanguage,
+                other.catalog.links, otherLanguage),
+        nextUrl: parsed.nextUrl);
     if (!available || cancelToken?.isCancelled == true) {
       return const Res.error('Request cancelled');
     }
-    // A translation fetch must not turn a usable category into a CF error.
-    final other = counterpart.error ||
-            MissAvSite.languageOf(counterpart.data.realUri.toString()) !=
-                otherLanguage
-        ? <MissAvLink>[]
-        : MissAvParser.catalog(counterpart.data.data ?? '',
-                counterpart.data.realUri.toString(), kind)
-            .links;
-    return Res(MissAvCatalog(
-        MissAvParser.bilingualLinks(
-            catalog.links,
-            MissAvSite.languageOf(result.data.realUri.toString()) ?? '',
-            other,
-            otherLanguage),
-        nextUrl: catalog.nextUrl));
+    final page = int.tryParse(
+            Uri.parse(result.data.realUri.toString()).queryParameters['page'] ??
+                '1') ??
+        1;
+    try {
+      await cache.write(kind, actualLanguage, page, catalog);
+    } catch (_) {
+      Log.warning('MissAV', 'Catalog snapshot could not be persisted');
+    }
+    return Res(catalog);
   }
 
   Future<Res<MissAvVideo>> getDetail(String id,
@@ -482,6 +545,14 @@ class MissAvNetwork {
     if (result.data.statusCode != (add ? 201 : 204)) {
       return const Res.error('收藏操作响应无效');
     }
+    if (source!.data.remove('missavPrivateLists') != null) {
+      try {
+        await source!.saveData();
+      } catch (_) {
+        Log.warning(
+            'MissAV', 'Favorite cache invalidation could not be persisted');
+      }
+    }
     return const Res(true);
   }
 
@@ -549,6 +620,8 @@ class MissAvNetwork {
       final previous = current.data['account'];
       current.data['account'] = null;
       current.data.remove('missavPrivateLists');
+      current.data['missavAccountRevision'] =
+          (current.data['missavAccountRevision'] as int? ?? 0) + 1;
       try {
         await current.saveData();
       } catch (_) {
@@ -605,7 +678,14 @@ class MissAvNetwork {
       return false;
     }
     final data = source.data;
-    final keys = [if (authenticated) 'account', 'userAgent'];
+    final keys = [
+      if (authenticated) ...[
+        'account',
+        'missavAccountRevision',
+        'missavPrivateLists'
+      ],
+      'userAgent'
+    ];
     final previous = {
       for (final key in keys)
         if (data.containsKey(key)) key: data[key],
@@ -614,7 +694,12 @@ class MissAvNetwork {
         jar.pauseResponseCookiesForDomains(const ['missav.ai', '.missav.ai']);
     var committed = false;
     try {
-      if (authenticated) data['account'] = 'web';
+      if (authenticated) {
+        data['account'] = 'web';
+        data['missavAccountRevision'] =
+            (data['missavAccountRevision'] as int? ?? 0) + 1;
+        data.remove('missavPrivateLists');
+      }
       data['userAgent'] = userAgent.trim();
       await source.saveData();
       if (!isCurrent() ||
@@ -648,4 +733,11 @@ class MissAvNetwork {
       values.entries.map((entry) => Cookie(entry.key, entry.value)
         ..domain = '.missav.ai'
         ..path = '/'));
+}
+
+class _MissAvFavoriteRead {
+  final cancel = CancelToken();
+  final owners = <Object>{};
+  late Future<Res<List<MissAvVideoBrief>>> result;
+  bool finished = false;
 }

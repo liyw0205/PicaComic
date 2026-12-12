@@ -14,13 +14,19 @@ const video = {
   readyState: 1,
   controls: false,
   src: '',
+  currentTime: 30,
+  duration: 600,
+  playbackRate: 1,
+  videoWidth: 1280,
+  videoHeight: 720,
+  paused: false,
   closest: () => null,
   addEventListener() {},
   canPlayType: () => '',
   playCalls: 0,
   pauseCalls: 0,
-  play() { this.playCalls++; return Promise.reject(new Error('autoplay denied')); },
-  pause() { this.pauseCalls++; },
+  play() { this.paused = false; this.playCalls++; return Promise.reject(new Error('autoplay denied')); },
+  pause() { this.paused = true; this.pauseCalls++; },
 };
 video.closest = () => host;
 const host = {
@@ -111,6 +117,37 @@ assert.equal(emptySnapshot.url, browseContext.location.href);
 assert.equal(emptySnapshot.cards, 0);
 assert.equal(emptySnapshot.more, false);
 
+const cardAttrs = {};
+const previewVideo = {
+  getAttribute: (name) => ({'data-src': 'https://cdn.example/preview.gif'}[name] || null),
+  querySelector: () => null,
+};
+const clonedCard = {
+  setAttribute: (name, value) => { cardAttrs[name] = value; },
+  querySelectorAll: () => [],
+  get outerHTML() { return `<article data-pica-preview="${cardAttrs['data-pica-preview']}"></article>`; },
+};
+const cardLink = {pathname: '/en/ssis-001'};
+const cardParent = {
+  querySelectorAll: () => [cardLink],
+  querySelector: () => previewVideo,
+  cloneNode: () => clonedCard,
+};
+const previewSnapshot = JSON.parse(vm.runInNewContext(script('missAvBrowseSnapshot'), {
+  ...browseContext,
+  document: {
+    ...browseContext.document,
+    querySelectorAll: (selector) => {
+      if (selector === '.thumbnail.group') return [{parentElement: cardParent}];
+      if (selector === 'a[href]') return [{href: 'https://missav.ai/dm26/en/search/sample?page=2'}];
+      return [];
+    },
+  },
+}));
+assert.equal(cardAttrs['data-pica-preview'], 'https://cdn.example/preview.gif');
+assert.match(previewSnapshot.html, /data-pica-preview=/,
+  'snapshot preserves only the dynamic preview URL before removing video nodes');
+
 for (const name of ['missAvBrowseSnapshot', 'missAvPlayerBootstrap']) {
   const gateway = JSON.parse(vm.runInNewContext(script(name), {
     ...browseContext,
@@ -193,11 +230,32 @@ engine.attachCalls.length = 0;
 video.playCalls = 0;
 const initialized = evaluate('missAvPlayerBootstrap');
 assert.equal(initialized.initialized, true);
+assert.deepEqual(initialized.qualities, [480, 720]);
 assert.deepEqual(engine.loadCalls, [context.source]);
 assert.deepEqual(engine.attachCalls, [video]);
 assert.equal(evaluate('missAvPlayerBootstrap').initialized, true);
 assert.equal(engine.loadCalls.length, 1, 'initialization must be idempotent');
 assert.equal(initialized.ready, false, 'metadata alone is not playable media');
+
+const control = (command, value) => vm.runInNewContext(
+  `(${script('missAvPlayerControl')})(${JSON.stringify(command)},${JSON.stringify(value)})`,
+  context,
+);
+assert.equal(control('speed', 1.5), true);
+assert.equal(video.playbackRate, 1.5);
+assert.equal(control('seek', -100), true);
+assert.equal(video.currentTime, 0);
+assert.equal(control('seek', 1000), true);
+assert.equal(video.currentTime, video.duration);
+assert.equal(control('seekTo', 120), true);
+assert.equal(video.currentTime, 120, 'resume uses an absolute position, not an old probe offset');
+assert.equal(control('seekTo', 0), true);
+assert.equal(video.currentTime, 0, 'start over must actually seek to the beginning');
+assert.equal(control('speed', 10), false);
+assert.equal(control('quality', 480), true);
+assert.equal(engine.currentLevel, 1);
+assert.equal(control('quality', 0), true);
+assert.equal(engine.currentLevel, -1);
 assert.ok(video.controls || context.window.player?.media === video,
   'playback controls are reachable before the file downloads');
 video.readyState = 2;

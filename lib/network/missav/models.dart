@@ -13,11 +13,15 @@ class MissAvVideoBrief extends CustomComic {
     this.duration = '',
     this.info = '',
     this.pageUrl,
+    this.previewUrl,
+    this.previewMimeType,
   }) : super(title, '', cover, id, const [], info, missavKey);
 
   final String duration;
   final String info;
   final String? pageUrl;
+  final String? previewUrl;
+  final String? previewMimeType;
 
   String get url => pageUrl ?? MissAvVideoUrl.urlFor(id);
 }

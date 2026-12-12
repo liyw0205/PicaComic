@@ -123,6 +123,13 @@ const missAvBrowseSnapshot = r'''(() => {
     const ids = p ? new Set([...p.querySelectorAll('a[href]')].map(a=>a.pathname)) : new Set();
     const node=p && ids.size<=2 ? p : e;
     const clone=node.cloneNode(true);
+    const video=node.querySelector('video');
+    const source=video?.querySelector('source');
+    const preview=video?.getAttribute('data-src') || video?.getAttribute('src') ||
+      source?.getAttribute('data-src') || source?.getAttribute('src');
+    const previewType=video?.getAttribute('type') || source?.getAttribute('type');
+    if(preview)clone.setAttribute('data-pica-preview',preview);
+    if(previewType)clone.setAttribute('data-pica-preview-type',previewType);
     clone.querySelectorAll('script,iframe,video,form').forEach(e=>e.remove());
     return clone.outerHTML;
   }).join('');
@@ -203,17 +210,21 @@ const missAvPlayerBootstrap = r'''(() => {
     return JSON.stringify({challenge:true});
   if(status>=400)return JSON.stringify({error:'HTTP '+status});
   const video=document.querySelector('video.player');
+  let engine=window.hls;
+  try{if(typeof hls!=='undefined')engine=hls;}catch{}
   const mediaState=()=>({ready:video.readyState>=2,initialized:true,
     readyState:video.readyState,networkState:video.networkState,
     currentTime:video.currentTime||0,paused:video.paused,
+    duration:Number.isFinite(video.duration)?video.duration:0,
+    speed:video.playbackRate||1,quality:engine?.currentLevel??-1,
+    qualities:[...new Set((engine?.levels||[]).map(level=>level.height)
+      .filter(height=>Number.isFinite(height)&&height>0))].sort((a,b)=>a-b),
     width:video.videoWidth,height:video.videoHeight});
   const existing=window.__picaMissAvPlayer;
   if(existing?.video===video){
     existing.setupUi?.();
     return JSON.stringify({...mediaState(),error:existing.error||null});
   }
-  let engine=window.hls;
-  try{if(typeof hls!=='undefined')engine=hls;}catch{}
   let url=null;
   try{url=typeof source==='string'?source:null;}catch{}
   if(!url && typeof engine?.url==='string')url=engine.url;
@@ -227,7 +238,7 @@ const missAvPlayerBootstrap = r'''(() => {
   if(!(engine && typeof Hls==='function') && !nativeHls)
     return JSON.stringify({ready:false,waiting:'hls'});
   const state=window.__picaMissAvPlayer={video,error:null,suspended:false,
-    uiReady:false,played:false,networkRetries:0,mediaRetries:0};
+    engine,uiReady:false,played:false,networkRetries:0,mediaRetries:0};
   const setupUi=()=>{
     let controls=video.plyr || (window.player?.media===video?window.player:null);
     if(!controls && typeof Plyr==='function' && engine?.levels?.length){
@@ -293,6 +304,46 @@ const missAvPausePlayback = r'''(() => {
   const video=state?.video || document.querySelector('video.player');
   video?.pause();return !!video;
 })()''';
+
+const missAvReadPlaybackState = r'''(() => {
+  if(location.origin!=='https://missav.ai')return null;
+  const video=window.__picaMissAvPlayer?.video;
+  if(!video)return null;
+  return JSON.stringify({currentTime:video.currentTime||0,
+    duration:Number.isFinite(video.duration)?video.duration:0});
+})()''';
+
+const missAvPlayerControl = r'''(command,value) => {
+  if(location.origin!=='https://missav.ai')return false;
+  const state=window.__picaMissAvPlayer;
+  const video=state?.video||document.querySelector('video.player');
+  if(!video)return false;
+  if(command==='seek'||command==='seekTo'){
+    const duration=Number.isFinite(video.duration)?video.duration:0;
+    if(!Number.isFinite(value)||duration<=0)return false;
+    video.currentTime=Math.max(0,Math.min(duration,
+      command==='seekTo'?value:video.currentTime+value));
+    return true;
+  }
+  if(command==='speed'){
+    if(![0.75,1,1.25,1.5,1.75,2].includes(value))return false;
+    video.playbackRate=value;return true;
+  }
+  if(command==='quality'){
+    const engine=state?.engine||window.hls;
+    if(!engine || !Array.isArray(engine.levels))return value===0;
+    if(value===0){engine.currentLevel=-1;return true;}
+    const index=engine.levels.findIndex(level=>level.height===value);
+    if(index<0)return false;
+    engine.currentLevel=index;return true;
+  }
+  if(command==='pause'){video.pause();return true;}
+  if(command==='play'){
+    if(state)state.suspended=false;
+    video.play()?.catch(()=>{});return true;
+  }
+  return false;
+}''';
 
 const missAvOpenLogin = r'''(() => {
   if(location.origin!=='https://missav.ai' || document.readyState==='loading')return false;

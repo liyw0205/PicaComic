@@ -160,4 +160,46 @@ void main() {
     current = false;
     expect(sessions.forSource(source), isNull);
   });
+
+  test('favorite reads merge, and cancelling one reader preserves the other',
+      () async {
+    final response = Completer<MissAvBrowserResponse>();
+    var requests = 0;
+    late CancelToken upstream;
+    attach((request) {
+      requests++;
+      upstream = request.cancelToken;
+      return response.future;
+    });
+    final firstToken = CancelToken(), secondToken = CancelToken();
+    final first = network.getList('/cn/saved', 1, cancelToken: firstToken);
+    final second = network.getList('/cn/saved', 1, cancelToken: secondToken);
+    expect(requests, 1);
+    firstToken.cancel();
+    expect((await first).error, isTrue);
+    expect(upstream.isCancelled, isFalse);
+    response.complete(const MissAvBrowserResponse(
+        url: 'https://missav.ai/cn/saved?page=1',
+        status: 200,
+        body:
+            '<main><a href="/cn/ssis-001"><img src="https://cdn.test/cover.jpg"><h2>Saved item</h2></a></main>'));
+    expect((await second).data.single.id, 'ssis-001');
+  });
+
+  test('cancelling the final favorite reader cancels its shared upstream',
+      () async {
+    final response = Completer<MissAvBrowserResponse>();
+    late CancelToken upstream;
+    attach((request) {
+      upstream = request.cancelToken;
+      return response.future;
+    });
+    final token = CancelToken();
+    final result = network.getList('/cn/saved', 1, cancelToken: token);
+    token.cancel();
+    expect((await result).error, isTrue);
+    expect(upstream.isCancelled, isTrue);
+    response.complete(const MissAvBrowserResponse(
+        url: 'https://missav.ai/cn/saved?page=1', status: 200, body: ''));
+  });
 }

@@ -1,0 +1,166 @@
+import 'package:pica_comic/comic_source/comic_source.dart';
+
+import 'models.dart';
+
+class MissAvPlaybackCheckpoint {
+  const MissAvPlaybackCheckpoint(
+      this.positionMs, this.durationMs, this.savedAt);
+
+  final int positionMs;
+  final int durationMs;
+  final int savedAt;
+
+  bool canResume({DateTime? now}) {
+    final age = (now ?? DateTime.now()).millisecondsSinceEpoch - savedAt;
+    return age >= 0 &&
+        age <= MissAvPlaybackStore.retention.inMilliseconds &&
+        positionMs > MissAvPlaybackStore.resumeThreshold.inMilliseconds &&
+        durationMs > 0 &&
+        positionMs <
+            durationMs - MissAvPlaybackStore.endThreshold.inMilliseconds;
+  }
+}
+
+class MissAvPlaybackPreferences {
+  const MissAvPlaybackPreferences(
+      {this.speed = 1,
+      this.quality = 0,
+      this.fullscreenOrientation = 'landscape'});
+
+  final double speed;
+  final int quality;
+  final String fullscreenOrientation;
+}
+
+/// Local playback state is bounded and keyed by the stable MissAV slug.
+class MissAvPlaybackStore {
+  MissAvPlaybackStore(this.source);
+
+  final ComicSource source;
+
+  static const checkpointKey = 'missavPlaybackCheckpoints';
+  static const preferencesKey = 'missavPlaybackPreferences';
+  static const retention = Duration(days: 30);
+  static const resumeThreshold = Duration(seconds: 15);
+  static const endThreshold = Duration(seconds: 30);
+  static const maxEntries = 100;
+  static const speeds = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+  static const orientations = ['landscape', 'portrait', 'system'];
+  Future<void> _writes = Future<void>.value();
+
+  bool get _current => identical(ComicSource.find(missavKey), source);
+
+  MissAvPlaybackCheckpoint? readCheckpoint(String id) {
+    if (!_current || !_validId(id)) return null;
+    final data = source.data[checkpointKey];
+    if (data is! Map || data['version'] != 1 || data['entries'] is! Map) {
+      return null;
+    }
+    final entry = (data['entries'] as Map)[id];
+    if (entry is! Map ||
+        entry['positionMs'] is! int ||
+        entry['durationMs'] is! int ||
+        entry['savedAt'] is! int) return null;
+    final positionMs = entry['positionMs'] as int;
+    final durationMs = entry['durationMs'] as int;
+    if (positionMs < 0 || durationMs <= 0 || positionMs > durationMs) {
+      return null;
+    }
+    final checkpoint = MissAvPlaybackCheckpoint(entry['positionMs'] as int,
+        entry['durationMs'] as int, entry['savedAt'] as int);
+    final age = DateTime.now().millisecondsSinceEpoch - checkpoint.savedAt;
+    return age < 0 || age > retention.inMilliseconds ? null : checkpoint;
+  }
+
+  MissAvPlaybackPreferences readPreferences() {
+    if (!_current) return const MissAvPlaybackPreferences();
+    final data = source.data[preferencesKey];
+    if (data is! Map || data['version'] != 1) {
+      return const MissAvPlaybackPreferences();
+    }
+    final rawSpeed = data['speed'];
+    final speed = rawSpeed is num ? rawSpeed.toDouble() : 1.0;
+    final quality = data['quality'] is int ? data['quality'] as int : 0;
+    return MissAvPlaybackPreferences(
+        speed: speeds.contains(speed) ? speed : 1,
+        quality: quality >= 0 && quality <= 4320 ? quality : 0,
+        fullscreenOrientation: orientations.contains(data['orientation'])
+            ? data['orientation'] as String
+            : 'landscape');
+  }
+
+  Future<void> saveCheckpoint(String id, double position, double duration,
+      {DateTime? now}) async {
+    if (!_current || !_validId(id) || !position.isFinite || !duration.isFinite)
+      return;
+    final timestamp = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    final previous = source.data[checkpointKey];
+    final entries = <String, dynamic>{};
+    if (previous is Map &&
+        previous['version'] == 1 &&
+        previous['entries'] is Map) {
+      for (final item in (previous['entries'] as Map).entries) {
+        if (item.key is String && item.value is Map) {
+          final savedAt = (item.value as Map)['savedAt'];
+          if (savedAt is int &&
+              timestamp - savedAt >= 0 &&
+              timestamp - savedAt <= retention.inMilliseconds) {
+            entries[item.key as String] = item.value;
+          }
+        }
+      }
+    }
+    entries.remove(id);
+    entries[id] = {
+      'positionMs': position.round().clamp(0, 7 * 24 * 60 * 60 * 1000).toInt(),
+      'durationMs': duration.round().clamp(0, 7 * 24 * 60 * 60 * 1000).toInt(),
+      'savedAt': timestamp,
+    };
+    while (entries.length > maxEntries) {
+      entries.remove(entries.keys.first);
+    }
+    await _persist(checkpointKey, {
+      'version': 1,
+      'entries': entries,
+    });
+  }
+
+  Future<void> savePreferences(MissAvPlaybackPreferences preferences) async {
+    if (!_current ||
+        !speeds.contains(preferences.speed) ||
+        !orientations.contains(preferences.fullscreenOrientation) ||
+        preferences.quality < 0 ||
+        preferences.quality > 4320) return;
+    await _persist(preferencesKey, {
+      'version': 1,
+      'speed': preferences.speed,
+      'quality': preferences.quality,
+      'orientation': preferences.fullscreenOrientation,
+    });
+  }
+
+  Future<void> _persist(String key, Object value) async {
+    final write = _writes.catchError((_) {}).then((_) async {
+      if (!_current) return;
+      final previous = source.data[key];
+      source.data[key] = value;
+      try {
+        await source.saveData();
+      } catch (_) {
+        if (_current && identical(source.data[key], value)) {
+          if (previous == null) {
+            source.data.remove(key);
+          } else {
+            source.data[key] = previous;
+          }
+        }
+        rethrow;
+      }
+    });
+    _writes = write;
+    await write;
+  }
+
+  bool _validId(String id) =>
+      RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$').hasMatch(id);
+}

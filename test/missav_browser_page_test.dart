@@ -1,12 +1,16 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/network/missav/browser_session.dart';
+import 'package:pica_comic/network/missav/favorite_cache.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/network/missav/playback_store.dart';
 import 'package:pica_comic/pages/missav/browse_page.dart';
 import 'package:pica_comic/pages/missav/player_page.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -86,6 +90,126 @@ void main() {
     expect(find.byKey(const Key('fixture-browser')), findsOneWidget);
     expect(find.text('需要进行Cloudflare验证'), findsNothing);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('fresh private favorite snapshot avoids a redundant page load',
+      (tester) async {
+    network.source!.data['account'] = 'web';
+    await MissAvFavoriteCache(network.source!).write('/cn/saved', [
+      const MissAvVideoBrief(
+          id: 'ssis-001', title: 'Cached favorite', cover: '')
+    ]);
+    await tester.pumpWidget(MaterialApp(
+        home: MissAvBrowsePage(
+            path: '/cn/saved', rendered: true, network: network)));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    expect(find.text('Cached favorite'), findsOneWidget);
+    expect(platform.creations, 0);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final resume in [true, false]) {
+    testWidgets('resume choice $resume uses an absolute local seek command',
+        (tester) async {
+      await MissAvPlaybackStore(network.source!)
+          .saveCheckpoint('ssis-001', 120000, 1000000);
+      platform.controller.snapshot = {
+        'url': 'https://missav.ai/cn/ssis-001',
+        'initialized': true,
+        'ready': true,
+        'paused': false,
+        'currentTime': 4,
+        'duration': 1000,
+        'qualities': [480, 720],
+        'width': 1280,
+        'height': 720,
+      };
+      const video = MissAvVideo(
+          brief: MissAvVideoBrief(
+              id: 'ssis-001', title: 'Playback fixture', cover: ''),
+          url: 'https://missav.ai/cn/ssis-001');
+      await tester.pumpWidget(MaterialApp(
+          theme: ThemeData(splashFactory: NoSplash.splashFactory),
+          home: MissAvPlayerPage(video: video, network: network)));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump();
+      }
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+
+      expect(find.text('继续播放？'), findsOneWidget);
+      expect(
+          platform.controller.evaluations
+              .any((source) => source.contains('("pause",null)')),
+          isTrue);
+      await tester.tap(find.text(resume ? '继续播放' : '从头播放'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(
+          platform.controller.evaluations.any((source) =>
+              source.contains(resume ? '("seekTo",120.0)' : '("seekTo",0.0)')),
+          isTrue);
+      expect(find.text('继续播放？'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+      'fullscreen restores normal orientation after using a saved preference',
+      (tester) async {
+    final previousTarget = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    final calls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      calls.add(call);
+      return null;
+    });
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = previousTarget;
+      tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+    await MissAvPlaybackStore(network.source!).savePreferences(
+        const MissAvPlaybackPreferences(fullscreenOrientation: 'portrait'));
+    platform.controller.snapshot = {
+      'url': 'https://missav.ai/cn/ssis-001',
+      'initialized': true,
+      'ready': true,
+      'paused': true,
+      'duration': 1000,
+    };
+    const video = MissAvVideo(
+        brief: MissAvVideoBrief(id: 'ssis-001', title: 'Player', cover: ''),
+        url: 'https://missav.ai/cn/ssis-001');
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: MissAvPlayerPage(video: video, network: network)));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全屏'));
+    await tester.pumpAndSettle();
+    final orientations = calls.where(
+        (call) => call.method == 'SystemChrome.setPreferredOrientations');
+    expect(orientations.last.arguments,
+        ['DeviceOrientation.portraitUp', 'DeviceOrientation.portraitDown']);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(orientations.last.arguments,
+        DeviceOrientation.values.map((value) => value.toString()).toList());
+    expect(find.byType(AppBar), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    debugDefaultTargetPlatformOverride = previousTarget;
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

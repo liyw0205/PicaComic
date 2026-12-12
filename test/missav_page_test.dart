@@ -52,6 +52,42 @@ class _FavoritesNetwork extends MissAvNetwork {
   }
 }
 
+class _SearchFavoritesNetwork extends _FavoritesNetwork {
+  _SearchFavoritesNetwork(super.source);
+  int requests = 0;
+
+  @override
+  Future<Res<List<MissAvVideoBrief>>> getList(String path, int page,
+      {Map<String, String> query = const {}, CancelToken? cancelToken}) async {
+    requests++;
+    return const Res([
+      MissAvVideoBrief(
+          id: 'ssis-002',
+          title: 'Zeta favorite',
+          cover: '',
+          previewUrl: 'https://cdn.example/preview.gif',
+          previewMimeType: 'image/gif'),
+      MissAvVideoBrief(id: 'ssis-001', title: 'Alpha favorite', cover: ''),
+    ], subData: 1);
+  }
+}
+
+class _CatalogNetwork extends MissAvNetwork {
+  _CatalogNetwork(ComicSource source)
+      : super.forTesting(source: source, dioFactory: (options) => Dio(options));
+  int requests = 0;
+  @override
+  Future<Res<MissAvCatalog>> getCatalog(String kind,
+      {String? url, CancelToken? cancelToken}) async {
+    requests++;
+    if (requests > 1) return const Res.error('HTTP 502');
+    return const Res(MissAvCatalog([
+      MissAvLink('Studio Example', 'https://missav.ai/cn/makers/Studio-Example',
+          kind: 'makers')
+    ]));
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   AppTranslation.translations = const {};
@@ -84,6 +120,35 @@ void main() {
     })));
     expect(page.rendered, isTrue);
     expect(page.path, MissAvNetwork.favoritePath);
+  });
+
+  testWidgets('catalog is local-first and failed refresh keeps visible links',
+      (tester) async {
+    final network = _CatalogNetwork(source);
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: MissAvCategoryPage(network: network)));
+    await tester.pumpAndSettle();
+    expect(network.requests, 0);
+    expect(find.text('虚拟现实 / Virtual reality'), findsOneWidget);
+
+    await tester.tap(find.text('制作商'));
+    await tester.pumpAndSettle();
+    expect(network.requests, 0);
+    expect(find.text('Prestige'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('刷新当前分类'));
+    await tester.pumpAndSettle();
+    expect(network.requests, 1);
+    expect(find.text('Studio Example'), findsOneWidget);
+    expect(find.text('Prestige'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('刷新当前分类'));
+    await tester.pumpAndSettle();
+    expect(network.requests, 2);
+    expect(find.text('Studio Example'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
@@ -212,6 +277,38 @@ void main() {
     expect(network.removals, 1);
     expect(find.text('Saved fixture'), findsNothing);
     expect(find.byType(MissAvVideoPage), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('favorite search and sort are local and export scope is visible',
+      (tester) async {
+    final network = _SearchFavoritesNetwork(source);
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: Scaffold(
+            body: MissAvBrowseBody(path: '/cn/saved', network: network))));
+    await tester.pumpAndSettle();
+    expect(network.requests, 1);
+    expect(find.byTooltip('导出已加载收藏'), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey('missav-preview-ssis-002')), findsOneWidget);
+
+    final search = find.byKey(const Key('missav-favorite-search'));
+    await tester.enterText(search, 'Zeta');
+    await tester.pumpAndSettle();
+    expect(find.text('Zeta favorite'), findsOneWidget);
+    expect(find.text('Alpha favorite'), findsNothing);
+
+    await tester.enterText(search, '');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('收藏排序'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('标题降序'));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('Zeta favorite')).dx,
+        lessThan(tester.getTopLeft(find.text('Alpha favorite')).dx));
+    expect(network.requests, 1);
+    await tester.pumpWidget(const SizedBox());
     expect(tester.takeException(), isNull);
   });
 

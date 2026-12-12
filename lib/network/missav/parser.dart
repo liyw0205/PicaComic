@@ -103,6 +103,26 @@ class MissAvParser {
         : '';
   }
 
+  static (String?, String?) preview(Element? card, {String? pageUrl}) {
+    final video = card?.querySelector('video');
+    final source = video?.querySelector('source');
+    final snapshot = card?.attributes.containsKey('data-pica-preview') == true
+        ? card
+        : card?.querySelector('[data-pica-preview]');
+    final raw = video?.attributes['data-src'] ??
+        video?.attributes['src'] ??
+        source?.attributes['data-src'] ??
+        source?.attributes['src'] ??
+        snapshot?.attributes['data-pica-preview'] ??
+        '';
+    final url = raw.isEmpty ? null : imageUrl(raw, pageUrl: pageUrl);
+    if (url?.isEmpty != false) return (null, null);
+    final mime = video?.attributes['type'] ??
+        source?.attributes['type'] ??
+        snapshot?.attributes['data-pica-preview-type'];
+    return (url, mime?.trim().isEmpty == true ? null : mime?.trim());
+  }
+
   static List<MissAvVideoBrief> videoList(String page, {String? pageUrl}) {
     final document = html.parse(page);
     final videos = <MissAvVideoBrief>[];
@@ -144,12 +164,15 @@ class MissAvParser {
                   .firstMatch(text(card.querySelector('.thumbnail')))
                   ?.group(0) ??
               '';
+      final (previewUrl, previewMimeType) = preview(card, pageUrl: pageUrl);
       videos.add(MissAvVideoBrief(
           title: title,
           cover: cover,
           id: id,
           duration: duration,
           info: text(card.querySelector('.metadata,.info')),
+          previewUrl: previewUrl,
+          previewMimeType: previewMimeType,
           pageUrl:
               siteUrl(anchor.attributes['href'], base: pageUrl ?? baseUrl)));
     }

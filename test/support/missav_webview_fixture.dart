@@ -8,11 +8,15 @@ class MissAvTestWebViewController extends PlatformInAppWebViewController {
       : super.implementation(
             const PlatformInAppWebViewControllerCreationParams(id: 1));
   Map<String, Object?> snapshot = {'pending': true};
+  final evaluations = <String>[];
   final requests = <Map<String, dynamic>>[];
   @override
   Future<dynamic> evaluateJavascript(
-          {required String source, ContentWorld? contentWorld}) async =>
-      jsonEncode(snapshot);
+      {required String source, ContentWorld? contentWorld}) async {
+    evaluations.add(source);
+    return jsonEncode(snapshot);
+  }
+
   @override
   Future<CallAsyncJavaScriptResult?> callAsyncJavaScript(
       {required String functionBody,

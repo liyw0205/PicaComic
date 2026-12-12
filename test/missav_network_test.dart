@@ -12,6 +12,7 @@ import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/network/missav/browser_session.dart';
+import 'package:pica_comic/network/missav/catalog_cache.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _listFixture = '''
@@ -330,7 +331,23 @@ void main() {
     expect(requests.map((r) => r.uri.path), ['/cn/ssis-001', '/en/ssis-001']);
   });
 
-  test('catalog pairs bilingual names by identity, not row position', () async {
+  test('catalog uses cached translations without a second language request',
+      () async {
+    final saved = _WebSessionSource();
+    source = saved;
+    ComicSource.sources = [saved];
+    await MissAvCatalogCache(saved).write(
+        'genres',
+        'en',
+        1,
+        const MissAvCatalog([
+          MissAvLink('Drama', 'https://missav.ai/en/genres/drama',
+              kind: 'genres', chineseName: '剧情', englishName: 'Drama'),
+          MissAvLink('Virtual reality', 'https://missav.ai/en/genres/VR',
+              kind: 'genres',
+              chineseName: '虚拟现实',
+              englishName: 'Virtual reality'),
+        ]));
     final client = network((request) => ResponseBody.fromString(
         request.uri.path.startsWith('/cn')
             ? '''<main>
@@ -344,19 +361,21 @@ void main() {
     expect(result.data.links.map((l) => l.bilingualName),
         ['虚拟现实 / Virtual reality', '剧情 / Drama']);
     expect(result.data.links.first.url, 'https://missav.ai/dm26/cn/genres/VR');
-    expect(requests.map((r) => r.uri.path), ['/cn/genres', '/en/genres']);
+    expect(requests.map((r) => r.uri.path), ['/cn/genres']);
   });
 
-  test('optional translation challenge does not block a valid category',
-      () async {
+  test('catalog refresh requests only the selected language', () async {
+    final saved = _WebSessionSource();
+    source = saved;
+    ComicSource.sources = [saved];
     final client = network((request) => request.uri.path.startsWith('/cn')
         ? ResponseBody.fromString(
             '<main><a href="/cn/makers/Studio">制作商</a></main>', 200)
-        : ResponseBody.fromString(
-            '<script>window._cf_chl_opt = {};</script>', 403));
+        : ResponseBody.fromString('unexpected request', 500));
     final result = await client.getCatalog('makers');
     expect(result.error, false);
     expect(result.data.links.single.bilingualName, '制作商');
+    expect(requests, hasLength(1));
   });
 
   test('CSRF challenge is preserved without posting a favorite mutation',
