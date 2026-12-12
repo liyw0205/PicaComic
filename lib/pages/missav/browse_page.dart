@@ -11,6 +11,7 @@ import 'package:pica_comic/network/missav/parser.dart';
 import 'package:pica_comic/pages/webview.dart';
 
 import 'account.dart';
+import 'language_button.dart';
 import 'tile.dart';
 
 class MissAvBrowsePage extends StatefulWidget {
@@ -30,10 +31,21 @@ class MissAvBrowsePage extends StatefulWidget {
 
 class _MissAvBrowsePageState extends State<MissAvBrowsePage> {
   late final _network = widget.network ?? MissAvNetwork();
-  late String _path = widget.path;
+  late String _path = _network.sitePath(widget.path);
   String _sort = '', _filter = '';
   List<MissAvLink> _navigation = [];
-  bool get _home => _path == MissAvNetwork.homePath;
+  bool get _home => MissAvSite.routeKey(_path).isEmpty;
+  bool get _homeNavigation => MissAvSite.routeKey(widget.path).isEmpty;
+  bool get _favorites => MissAvSite.routeKey(_path) == 'saved';
+
+  Future<void> _languageChanged(String value) async {
+    await _network.setLanguage(value);
+    if (!mounted || !_network.available) return;
+    setState(() {
+      _path = _network.sitePath(_path);
+      _navigation = [];
+    });
+  }
 
   Future<void> _search() async {
     final keyword = await showDialog<String>(
@@ -42,7 +54,8 @@ class _MissAvBrowsePageState extends State<MissAvBrowsePage> {
     await Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) => MissAvBrowsePage(
             title: keyword.trim(),
-            path: '/en/search/${Uri.encodeComponent(keyword.trim())}',
+            path: _network
+                .sitePath('/cn/search/${Uri.encodeComponent(keyword.trim())}'),
             rendered: true,
             network: _network)));
   }
@@ -50,6 +63,9 @@ class _MissAvBrowsePageState extends State<MissAvBrowsePage> {
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: Text(widget.title), actions: [
+          MissAvLanguageButton(
+              network: _network,
+              onChanged: (value) => unawaited(_languageChanged(value))),
           IconButton(
               tooltip: '搜索',
               icon: const Icon(Icons.search),
@@ -60,42 +76,20 @@ class _MissAvBrowsePageState extends State<MissAvBrowsePage> {
               onPressed: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                       builder: (_) => MissAvCategoryPage(network: _network)))),
-          if (_path != MissAvNetwork.favoritePath)
+          if (!_favorites)
             IconButton(
                 tooltip: '收藏',
                 icon: const Icon(Icons.bookmark_border),
                 onPressed: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                         builder: (_) => MissAvBrowsePage(
-                            path: MissAvNetwork.favoritePath,
+                            path: _network.sitePath(MissAvNetwork.favoritePath),
                             title: 'MissAV 收藏',
                             network: _network)))),
         ]),
         body: Column(children: [
-          if (widget.path == MissAvNetwork.homePath)
-            Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: DropdownButton<String>(
-                    value: _path,
-                    isExpanded: true,
-                    items: [
-                      const DropdownMenuItem(
-                          value: MissAvNetwork.homePath, child: Text('主页')),
-                      for (final link in _navigation)
-                        DropdownMenuItem(
-                            value: link.url,
-                            child: Text(link.name,
-                                maxLines: 1, overflow: TextOverflow.ellipsis)),
-                    ],
-                    onChanged: (value) {
-                      if (value != null)
-                        setState(() {
-                          _path = value;
-                          _sort = '';
-                          _filter = '';
-                        });
-                    })),
-          if (!_home && !widget.rendered && _path != MissAvNetwork.favoritePath)
+          if (_homeNavigation) _buildNavigation(),
+          if (!_home && !widget.rendered && !_favorites)
             Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Row(children: [
@@ -144,11 +138,36 @@ class _MissAvBrowsePageState extends State<MissAvBrowsePage> {
                     if (_filter.isNotEmpty) 'filters': _filter
                   },
                   onNavigation: (links) {
-                    if (mounted && _navigation.isEmpty && links.isNotEmpty)
+                    if (mounted && links.isNotEmpty)
                       setState(() => _navigation = links);
                   })),
         ]),
       );
+
+  Widget _buildNavigation() {
+    final links = [
+      MissAvLink('主页', _network.sitePath(MissAvNetwork.homePath)),
+      for (final section in MissAvSite.sections.entries)
+        _navigation.where((link) => link.kind == section.key).firstOrNull ??
+            MissAvLink(section.value, _network.sitePath('/cn/${section.key}'),
+                kind: section.key),
+    ];
+    final index = links.indexWhere(
+        (link) => MissAvSite.routeKey(link.url) == MissAvSite.routeKey(_path));
+    return DefaultTabController(
+        key: ValueKey(
+            (_network.language, _path, links.map((l) => l.url).join(','))),
+        length: links.length,
+        initialIndex: index < 0 ? 0 : index,
+        child: TabBar(
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            tabs: [for (final link in links) Tab(text: link.name)],
+            onTap: (index) => setState(() {
+                  _path = links[index].url;
+                  _sort = _filter = '';
+                })));
+  }
 }
 
 class _MissAvSearchDialog extends StatefulWidget {
@@ -218,9 +237,12 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       _reading = false,
       _captured = false,
       _loadingMore = false;
+  String? _browserUserAgent;
+  bool _browserPrepared = false;
+  MissAvDocumentGate _documentGate = MissAvDocumentGate();
   bool _current(int run) => mounted && run == _generation && _network.available;
   String get _initialUrl {
-    final safe = MissAvParser.siteUrl(widget.path);
+    final safe = MissAvParser.siteUrl(_network.sitePath(widget.path));
     if (safe == null) return '';
     final uri = Uri.parse(safe);
     return uri.replace(
@@ -238,7 +260,19 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     } else if (!_network.available || _initialUrl.isEmpty) {
       _loading = false;
       _error = _network.available ? 'Invalid MissAV URL' : '漫画源已关闭或已变更';
+    } else {
+      unawaited(_prepareBrowser());
     }
+  }
+
+  Future<void> _prepareBrowser() async {
+    final run = _generation;
+    final userAgent = await _network.browserUserAgent();
+    if (!_current(run)) return;
+    setState(() {
+      _browserUserAgent = userAgent;
+      _browserPrepared = true;
+    });
   }
 
   void _sourceChanged() {
@@ -307,6 +341,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     _lastCount = -1;
     _stable = 0;
     _captured = false;
+    _documentGate = MissAvDocumentGate();
     _poll?.cancel();
     _poll = Timer.periodic(
         const Duration(milliseconds: 750), (_) => unawaited(_read()));
@@ -343,11 +378,17 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
           .evaluateJavascript(source: missAvBrowseSnapshot)
           .timeout(const Duration(seconds: 3)));
       if (!_current(run) || snapshot == null) return;
-      if (snapshot['foreign'] == true) {
+      final document = _documentGate.inspect(snapshot);
+      if (document == MissAvDocumentState.pending) return;
+      if (snapshot['error'] is String) {
+        _fail('网页加载失败，请重试');
+        return;
+      }
+      if (document == MissAvDocumentState.foreign) {
         _fail('页面跳转到其他站点');
         return;
       }
-      if (snapshot['challenge'] == true) {
+      if (document == MissAvDocumentState.challenge) {
         _fail('CloudflareException: $_expectedUrl');
         return;
       }
@@ -477,7 +518,9 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       _more = false;
       _next = null;
       _expectedUrl = _initialUrl;
+      _browserPrepared = false;
     });
+    await _prepareBrowser();
   }
 
   void _retry() =>
@@ -493,19 +536,23 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     final key = _browserKey;
     return Stack(children: [
       // Keep a real viewport and active rendering; Offstage breaks lazy cards.
-      if (widget.rendered && _network.available && _initialUrl.isNotEmpty)
+      if (widget.rendered &&
+          _browserPrepared &&
+          _network.available &&
+          _initialUrl.isNotEmpty)
         Positioned.fill(
             child: IgnorePointer(
                 child: ExcludeSemantics(
                     child: AppWebview(
                         key: ValueKey(key),
                         embedded: true,
+                        mainFrameNavigationOnly: true,
                         initialUrl: _initialUrl,
-                        userAgent:
-                            _network.source?.data['userAgent'] as String?,
+                        userAgent: _browserUserAgent,
                         onStarted: (c) => _attach(c, key),
                         onLoadStop: (_) => unawaited(_read()),
                         onNavigation: (url) =>
+                            url != 'about:blank' &&
                             MissAvParser.siteUrl(url) == null)))),
       Positioned.fill(
           child: Material(
@@ -644,9 +691,19 @@ class _MissAvCategoryPageState extends State<MissAvCategoryPage> {
     });
   }
 
+  Future<void> _languageChanged(String value) async {
+    await _network.setLanguage(value);
+    if (!mounted || !_network.available) return;
+    await _load();
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
-      appBar: AppBar(title: const Text('MissAV 分类')),
+      appBar: AppBar(title: const Text('MissAV 分类'), actions: [
+        MissAvLanguageButton(
+            network: _network,
+            onChanged: (value) => unawaited(_languageChanged(value))),
+      ]),
       body: Column(children: [
         Padding(
             padding: const EdgeInsets.all(12),
@@ -704,13 +761,13 @@ class _MissAvCategoryPageState extends State<MissAvCategoryPage> {
                                             : const SizedBox());
                       final link = _links[index];
                       return ListTile(
-                          title: Text(link.name),
+                          title: Text(link.bilingualName),
                           trailing: const Icon(Icons.chevron_right),
                           onTap: () => Navigator.of(context).push(
                               MaterialPageRoute<void>(
                                   builder: (_) => MissAvBrowsePage(
                                       path: link.url,
-                                      title: link.name,
+                                      title: link.bilingualName,
                                       network: _network))));
                     }))),
       ]));

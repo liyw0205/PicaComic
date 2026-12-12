@@ -33,6 +33,9 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   Future<void> _systemUi = Future<void>.value();
   String? _error;
   int _generation = 0, _webviewKey = 0;
+  String? _browserUserAgent;
+  bool _browserPrepared = false;
+  MissAvDocumentGate _documentGate = MissAvDocumentGate();
 
   @override
   void initState() {
@@ -40,6 +43,17 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     WidgetsBinding.instance.addObserver(this);
     widget.network.source?.requestEpoch.addListener(_sourceChanged);
     if (!widget.network.available) _error = '漫画源已关闭或已变更';
+    if (widget.network.available) unawaited(_prepareBrowser());
+  }
+
+  Future<void> _prepareBrowser() async {
+    final run = _generation;
+    final userAgent = await widget.network.browserUserAgent();
+    if (!mounted || run != _generation || !widget.network.available) return;
+    setState(() {
+      _browserUserAgent = userAgent;
+      _browserPrepared = true;
+    });
   }
 
   void _sourceChanged() {
@@ -72,6 +86,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     _started = DateTime.now();
     _ready = false;
     _hasMedia = false;
+    _documentGate = MissAvDocumentGate();
     _poll?.cancel();
     _poll =
         Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_probe()));
@@ -89,19 +104,21 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
           .evaluateJavascript(source: missAvPlayerBootstrap)
           .timeout(const Duration(seconds: 3)));
       if (!mounted || run != _generation) return;
-      if (result?['foreign'] == true) {
+      final document = _documentGate.inspect(result ?? {'pending': true});
+      if (document == MissAvDocumentState.foreign) {
         _fail('播放器跳转到其他站点');
         return;
       }
-      if (result?['challenge'] == true) {
+      if (document == MissAvDocumentState.challenge) {
         _fail('CloudflareException: ${widget.video.url}');
         return;
       }
-      if (result?['error'] is String) {
+      if (document == MissAvDocumentState.ready && result?['error'] is String) {
         _fail(result!['error'] as String);
         return;
       }
-      if (result?['initialized'] == true) {
+      if (document == MissAvDocumentState.ready &&
+          result?['initialized'] == true) {
         if (!_ready) setState(() => _ready = true);
       }
       if (result?['ready'] == true) _hasMedia = true;
@@ -160,8 +177,10 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       _error = null;
       _ready = false;
       _controller = null;
+      _browserPrepared = false;
       ++_webviewKey;
     });
+    unawaited(_prepareBrowser());
   }
 
   @override
@@ -213,20 +232,23 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
               top: !_fullscreen,
               bottom: !_fullscreen,
               child: Stack(children: [
-                if (widget.network.available && _error == null)
+                if (widget.network.available &&
+                    _browserPrepared &&
+                    _error == null)
                   Positioned.fill(
                       child: AppWebview(
                     key: ValueKey(_webviewKey),
                     embedded: true,
+                    mainFrameNavigationOnly: true,
                     enableMediaPlayback: true,
                     initialUrl: widget.video.url,
-                    userAgent:
-                        widget.network.source?.data['userAgent'] as String?,
+                    userAgent: _browserUserAgent,
                     onStarted: _attach,
                     onLoadStop: (_) => unawaited(_probe()),
                     onNavigation: (url) =>
-                        MissAvParser.siteUrl(url) == null ||
-                        MissAvParser.idOf(url) != widget.video.brief.id,
+                        url != 'about:blank' &&
+                        (MissAvParser.siteUrl(url) == null ||
+                            MissAvParser.idOf(url) != widget.video.brief.id),
                     onFullscreenChanged: _fullscreenChanged,
                   )),
                 if (_error != null)

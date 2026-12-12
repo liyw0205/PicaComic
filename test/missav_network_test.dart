@@ -101,7 +101,7 @@ void main() {
         : ResponseBody.fromString(_listFixture, 200));
     final blocked = await client.getList('/dm26/en/new', 1);
     final challenge = CloudflareException.fromString(blocked.errorMessage!);
-    expect(challenge?.url, 'https://missav.ai/dm26/en/new?page=1');
+    expect(challenge?.url, 'https://missav.ai/dm26/cn/new?page=1');
 
     final uri = Uri.parse(MissAvNetwork.baseUrl);
     jar.saveVerifiedCookies(uri, [
@@ -133,6 +133,97 @@ void main() {
     expect(CloudflareException.fromString(result.errorMessage!), isNull);
   });
 
+  test('browser and HTTP requests reuse the same verified UA', () async {
+    source.data['userAgent'] = 'old-login-agent';
+    final uri = Uri.parse(MissAvNetwork.baseUrl);
+    jar.saveVerifiedCookies(uri, [
+      Cookie('cf_clearance', 'valid')
+        ..domain = '.missav.ai'
+        ..path = '/'
+    ], replaceNames: const {
+      'cf_clearance'
+    });
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(
+        'cloudflare.userAgent.https://missav.ai', 'verified-agent');
+    final client = network((_) => ResponseBody.fromString(_listFixture, 200));
+    expect(await client.browserUserAgent(), 'verified-agent');
+    await client.getFavorites(1);
+    expect(requests.single.headers['User-Agent'], 'verified-agent');
+    expect(requests.single.uri.path, '/cn/saved');
+    jar.deleteUri(uri);
+    expect(await client.browserUserAgent(), 'old-login-agent');
+  });
+
+  test('selected language applies to pages but not shared item APIs', () async {
+    source.data['siteLanguage'] = 'en';
+    final client = network((_) => ResponseBody.fromString(_listFixture, 200));
+    await client.getFavorites(1);
+    await client.search('test', 1);
+    expect(requests.map((r) => r.uri.path), ['/en/saved', '/en/legacy']);
+    await client.getFavoriteState('item-123');
+    expect(requests.last.uri.path, '/api/items/item-123/view');
+  });
+
+  test(
+      'language selection persists on the source and is restored by new clients',
+      () async {
+    final saved = _WebSessionSource();
+    ComicSource.sources = [saved];
+    final client = MissAvNetwork(source: saved);
+    expect(client.language, 'cn');
+    await client.setLanguage('en');
+    expect(saved.data['siteLanguage'], 'en');
+    expect(saved.saves, 1);
+    expect(MissAvNetwork(source: saved).sitePath('/cn/playlists'),
+        '/en/playlists');
+    await client.setLanguage('invalid');
+    expect(saved.saves, 1);
+  });
+
+  test('detail bilingual names retain the primary URL and metadata', () async {
+    final client = network((request) => ResponseBody.fromString('''
+        <meta property="og:title" content="Primary title">
+        <div x-data="{ url: '/api/items/item-123/view' }"></div>
+        <a href="/${request.uri.path.startsWith('/cn') ? 'cn' : 'en'}/actresses/person">
+          ${request.uri.path.startsWith('/cn') ? '演员中文名' : 'Actor English Name'}</a>''',
+        200));
+    final result = await client.getDetail('ssis-001', alternateNames: true);
+    expect(result.data.url, 'https://missav.ai/cn/ssis-001');
+    expect(
+        result.data.links.single.bilingualName, '演员中文名 / Actor English Name');
+    expect(requests.map((r) => r.uri.path), ['/cn/ssis-001', '/en/ssis-001']);
+  });
+
+  test('catalog pairs bilingual names by identity, not row position', () async {
+    final client = network((request) => ResponseBody.fromString(
+        request.uri.path.startsWith('/cn')
+            ? '''<main>
+          <a href="/dm26/cn/genres/VR">虚拟现实</a>
+          <a href="/cn/genres/drama">剧情</a></main>'''
+            : '''<main><a href="/en/genres/drama">Drama</a>
+          <a href="/en/genres/VR">Virtual reality</a>
+          <a href="/en/genres/unmatched">Unmatched</a></main>''',
+        200));
+    final result = await client.getCatalog('genres');
+    expect(result.data.links.map((l) => l.bilingualName),
+        ['虚拟现实 / Virtual reality', '剧情 / Drama']);
+    expect(result.data.links.first.url, 'https://missav.ai/dm26/cn/genres/VR');
+    expect(requests.map((r) => r.uri.path), ['/cn/genres', '/en/genres']);
+  });
+
+  test('optional translation challenge does not block a valid category',
+      () async {
+    final client = network((request) => request.uri.path.startsWith('/cn')
+        ? ResponseBody.fromString(
+            '<main><a href="/cn/makers/Studio">制作商</a></main>', 200)
+        : ResponseBody.fromString(
+            '<script>window._cf_chl_opt = {};</script>', 403));
+    final result = await client.getCatalog('makers');
+    expect(result.error, false);
+    expect(result.data.links.single.bilingualName, '制作商');
+  });
+
   test('CSRF challenge is preserved without posting a favorite mutation',
       () async {
     final result =
@@ -140,7 +231,7 @@ void main() {
               'cf-mitigated': ['challenge']
             })).mutateFavorite('ssis-001', true);
     expect(CloudflareException.fromString(result.errorMessage!)?.url,
-        'https://missav.ai/en/ssis-001');
+        'https://missav.ai/cn/ssis-001');
     expect(requests.single.method, 'GET');
   });
 
@@ -260,7 +351,7 @@ void main() {
     source.data['userAgent'] = 'login-browser-agent';
     jar.saveCookies([Cookie('cf_clearance', 'login-clearance')],
         defaultDomain: 'missav.ai');
-    final result = await network((request) => request.uri.path == '/en'
+    final result = await network((request) => request.uri.path == '/cn'
         ? ResponseBody.fromString('<a href="/dm26/en/new">New</a>', 200)
         : ResponseBody.fromString(_listFixture, 200)).getLatest(1);
     expect(result.error, isFalse);

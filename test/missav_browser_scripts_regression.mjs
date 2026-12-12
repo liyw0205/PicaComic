@@ -44,9 +44,10 @@ class Plyr {
   constructor(media) { this.media = media; }
 }
 const context = {
-  location: { origin: 'https://missav.ai' },
+  location: { origin: 'https://missav.ai', href: 'https://missav.ai/cn/ssis-001' },
   document: {
     title: 'MissAV',
+    readyState: 'complete',
     head: { appendChild() {} },
     createElement: () => ({ style: { setProperty() {} }, textContent: '' }),
     querySelector: (selector) => selector === 'video.player' ? video : null,
@@ -75,11 +76,49 @@ const browseContext = {
 assert.deepEqual(JSON.parse(vm.runInNewContext(script('missAvBrowseSnapshot'), {
   ...browseContext,
   location: { origin: 'https://other.example', href: 'https://other.example/' },
-})), { foreign: true });
+})).foreign, true);
+for (const name of ['missAvBrowseSnapshot', 'missAvPlayerBootstrap']) {
+  const read = (overrides) => JSON.parse(vm.runInNewContext(script(name), {
+    ...browseContext, ...overrides,
+  }));
+  assert.equal(read({location: {origin: 'null', href: 'about:blank'}}).pending, true,
+    `${name}: initial blank document is not a foreign redirect`);
+  assert.equal(read({document: {...browseContext.document, readyState: 'loading'}}).pending, true);
+  const failed = read({location: {origin: 'null', href: 'chrome-error://chromewebdata/'}});
+  assert.equal(failed.error, 'Page load failed');
+  assert.notEqual(failed.foreign, true);
+  const stage = {
+    textContent: '', getClientRects: () => [{}],
+  };
+  const documentWithStage = {
+    ...browseContext.document,
+    querySelector: () => null,
+    querySelectorAll: (selector) => selector.includes('#challenge-stage') ? [stage] : [],
+  };
+  assert.notEqual(read({document: documentWithStage}).challenge, true,
+    `${name}: an empty leftover challenge container is not a challenge`);
+  stage.textContent = 'Verifying you are human';
+  assert.equal(read({document: documentWithStage}).challenge, true);
+  assert.equal(read({document: {...browseContext.document, title: ' Just a moment... '}}).challenge, true);
+}
 const emptySnapshot = JSON.parse(vm.runInNewContext(script('missAvBrowseSnapshot'), browseContext));
 assert.equal(emptySnapshot.url, browseContext.location.href);
 assert.equal(emptySnapshot.cards, 0);
 assert.equal(emptySnapshot.more, false);
+
+let loginClicks = 0;
+const loginButton = {textContent: '登录', attributes: [],
+  getClientRects: () => [{}], click: () => loginClicks++};
+const loginContext = {...browseContext, window: {}, document: {
+  ...browseContext.document,
+  querySelectorAll: (selector) => selector === 'button,a' ? [loginButton] : [],
+}};
+assert.equal(vm.runInNewContext(script('missAvOpenLogin'), loginContext), true);
+assert.equal(vm.runInNewContext(script('missAvOpenLogin'), loginContext), true);
+assert.equal(loginClicks, 1, 'must open the native modal only once');
+assert.equal(vm.runInNewContext(script('missAvOpenLogin'), {
+  ...loginContext, window: {}, location: {origin: 'https://other.example'},
+}), false);
 
 assert.deepEqual(evaluate('missAvPlayerBootstrap'), { ready: false });
 assert.equal(engine.loadCalls.length, 0, 'must wait for source to exist');

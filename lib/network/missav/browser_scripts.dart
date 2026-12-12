@@ -13,13 +13,46 @@ Map<String, dynamic>? decodeMissAvSnapshot(Object? value) {
   }
 }
 
+enum MissAvDocumentState { pending, ready, foreign, challenge }
+
+/// Navigation and an automatically resolved challenge may span several polls.
+class MissAvDocumentGate {
+  int _challenge = 0, _foreign = 0;
+
+  MissAvDocumentState inspect(Map<String, dynamic> snapshot) {
+    if (snapshot['pending'] == true || snapshot['ready'] == 'loading') {
+      _challenge = _foreign = 0;
+      return MissAvDocumentState.pending;
+    }
+    if (snapshot['foreign'] == true) {
+      _challenge = 0;
+      return ++_foreign >= 3
+          ? MissAvDocumentState.foreign
+          : MissAvDocumentState.pending;
+    }
+    _foreign = 0;
+    if (snapshot['challenge'] == true) {
+      return ++_challenge >= 3
+          ? MissAvDocumentState.challenge
+          : MissAvDocumentState.pending;
+    }
+    _challenge = 0;
+    return MissAvDocumentState.ready;
+  }
+}
+
 // Execute only in a first-party MissAV document. The site's SDK retains its
 // own signatures, cookies and HLS handling; none are reproduced in Dart.
 const missAvBrowseSnapshot = r'''(() => {
+  if (!location.href || location.href === 'about:blank' || document.readyState === 'loading')
+    return JSON.stringify({pending:true});
+  if (location.href.startsWith('chrome-error:')) return JSON.stringify({error:'Page load failed'});
   if (location.origin !== 'https://missav.ai') return JSON.stringify({foreign:true});
-  const challenge = /^(Just a moment|\u8bf7\u7a0d\u5019|\u8acb\u7a0d\u5019)/i.test(document.title)
-    || [...document.querySelectorAll('#challenge-running, #challenge-stage')]
-      .some(e=>e.getClientRects().length && getComputedStyle(e).visibility!=='hidden');
+  const challenge = /^(Just a moment|\u8bf7\u7a0d[\u5019\u7b49]|\u8acb\u7a0d[\u5019\u7b49])/i.test(document.title.trim())
+    || [...document.querySelectorAll('#challenge-form, #challenge-running, #cf-browser-verification, #challenge-stage')]
+      .some(e=>e.textContent.trim() && e.getClientRects().length &&
+        getComputedStyle(e).visibility!=='hidden' && getComputedStyle(e).display!=='none');
+  if (challenge) return JSON.stringify({challenge:true,url:location.href});
   const cards = [...document.querySelectorAll('.thumbnail.group')];
   const owners = [...document.querySelectorAll('[x-data]')]
     .map(e => {try{return {element:e,data:window.Alpine?.$data(e)};}catch{return {};}}).filter(x => x.data);
@@ -35,7 +68,7 @@ const missAvBrowseSnapshot = r'''(() => {
     (typeof host?.data.numberNextRecommsCalls === 'number' && host.data.numberNextRecommsCalls <= 0);
   const navigation = [...document.querySelectorAll('a[href]')].filter(a => {
     try { const u=new URL(a.href);return u.origin===location.origin &&
-      /\/(?:new|release|today-hot|weekly-hot|monthly-hot|english-subtitle|uncensored-leak)$/.test(u.pathname);
+      /\/(?:new|release|today-hot|weekly-hot|monthly-hot|chinese-subtitle|english-subtitle|uncensored-leak)\/?$/.test(u.pathname);
     } catch {return false;}
   }).map(a=>a.outerHTML).join('');
   const current = new URL(location.href);
@@ -76,8 +109,15 @@ const missAvBrowseMore = r'''(() => {
 })()''';
 
 const missAvPlayerBootstrap = r'''(() => {
+  if(!location.href || location.href==='about:blank' || document.readyState==='loading')
+    return JSON.stringify({pending:true});
+  if(location.href.startsWith('chrome-error:'))return JSON.stringify({error:'Page load failed'});
   if(location.origin!=='https://missav.ai')return JSON.stringify({foreign:true});
-  if(/^(Just a moment|\u8bf7\u7a0d\u5019|\u8acb\u7a0d\u5019)/i.test(document.title))
+  const challenge=/^(Just a moment|\u8bf7\u7a0d[\u5019\u7b49]|\u8acb\u7a0d[\u5019\u7b49])/i.test(document.title.trim())
+    || [...document.querySelectorAll('#challenge-form, #challenge-running, #cf-browser-verification, #challenge-stage')]
+      .some(e=>e.textContent.trim() && e.getClientRects().length &&
+        getComputedStyle(e).visibility!=='hidden' && getComputedStyle(e).display!=='none');
+  if(challenge)
     return JSON.stringify({challenge:true});
   const video=document.querySelector('video.player');
   let url=null;
@@ -145,4 +185,17 @@ const missAvPausePlayback = r'''(() => {
   if(state)state.suspended=true;
   const video=state?.video || document.querySelector('video.player');
   video?.pause();return !!video;
+})()''';
+
+const missAvOpenLogin = r'''(() => {
+  if(location.origin!=='https://missav.ai' || document.readyState==='loading')return false;
+  const visible=e=>e.getClientRects().length && getComputedStyle(e).visibility!=='hidden'
+    && getComputedStyle(e).display!=='none';
+  if([...document.querySelectorAll('input[type="password"]')].some(visible))return true;
+  if(window.__picaMissAvLoginOpened)return true;
+  const trigger=[...document.querySelectorAll('button,a')].find(e=>visible(e) &&
+    (/^(log\s*in|sign\s*in|login|\u767b\u5f55|\u767b\u5165|\u767b\u9304)$/i.test(e.textContent.trim()) ||
+      [...e.attributes].some(a=>/^(?:@|x-on:)/.test(a.name) && /login/i.test(a.value) && !/logout/i.test(a.value))));
+  if(!trigger)return false;
+  trigger.click();window.__picaMissAvLoginOpened=true;return true;
 })()''';

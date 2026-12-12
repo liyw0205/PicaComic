@@ -69,6 +69,18 @@ final _cloudflareVerificationCoordinator = CloudflareVerificationCoordinator();
 
 String _userAgentKey(Uri uri) => 'cloudflare.userAgent.${uri.origin}';
 
+Future<String?> savedCloudflareUserAgent(Uri uri) async {
+  try {
+    final preferences = await SharedPreferences.getInstance();
+    final value = preferences.getString(_userAgentKey(uri));
+    return value?.trim().isNotEmpty == true ? value!.trim() : null;
+  } catch (error) {
+    Log.warning('Cloudflare',
+        'Could not read saved browser UA: ${safeNetworkError(error)}');
+    return null;
+  }
+}
+
 class CloudflareInterceptor extends Interceptor {
   CloudflareInterceptor({this.challengeHosts = const {}, this.userAgent});
 
@@ -83,14 +95,7 @@ class CloudflareInterceptor extends Interceptor {
         .map((entry) => entry.value.toString())
         .join('; ');
     if (RegExp(r'(?:^|;\s*)cf_clearance=[^;\s]+').hasMatch(cookie)) {
-      String? userAgent;
-      try {
-        final preferences = await SharedPreferences.getInstance();
-        userAgent = preferences.getString(_userAgentKey(options.uri));
-      } catch (error) {
-        Log.warning('Cloudflare',
-            'Could not read saved browser UA: ${safeNetworkError(error)}');
-      }
+      String? userAgent = await savedCloudflareUserAgent(options.uri);
       userAgent ??= this.userAgent;
       userAgent ??=
           appdata.implicitData.length > 3 ? appdata.implicitData[3] : null;

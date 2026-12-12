@@ -39,7 +39,7 @@ void main() {
   check(video.links.single.url == 'https://missav.ai/dm26/en/genres/Creampie',
       'category href');
   check(MissAvParser.csrf(detail) == 'fixture-token', 'csrf meta');
-  check(MissAvVideoUrl.urlFor('ssis-001') == 'https://missav.ai/en/ssis-001',
+  check(MissAvVideoUrl.urlFor('ssis-001') == 'https://missav.ai/cn/ssis-001',
       'slug fallback');
   check(MissAvParser.siteUrl('https://other.example/en/ssis-001') == null,
       'foreign URL rejected');

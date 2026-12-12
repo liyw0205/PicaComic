@@ -10,6 +10,8 @@ class FavoriteData{
 
   final bool multiFolder;
 
+  final WidgetBuilder? overridePageBuilder;
+
   final Future<Res<List<BaseComic>>> Function(int page, [String? folder]) loadComic;
 
   /// Creates an independent pager for one submitted site search.
@@ -36,6 +38,7 @@ class FavoriteData{
     required this.title,
     required this.multiFolder,
     required this.loadComic,
+    this.overridePageBuilder,
     this.searchFavorites,
     this.loadFolders,
     this.deleteFolder,

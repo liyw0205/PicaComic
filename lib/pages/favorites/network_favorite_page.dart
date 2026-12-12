@@ -18,6 +18,9 @@ class NetworkFavoritePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (data.overridePageBuilder != null) {
+      return data.overridePageBuilder!(context);
+    }
     return data.multiFolder
         ? _MultiFolderFavoritesPage(data)
         : _NormalFavoritePage(data);

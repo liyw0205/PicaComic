@@ -7,6 +7,8 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
+import 'package:pica_comic/network/missav/browser_scripts.dart';
+import 'package:pica_comic/network/missav/parser.dart';
 import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/network/missav/web_session.dart';
 import 'package:pica_comic/network/res.dart';
@@ -20,16 +22,18 @@ final missav = ComicSource.named(
   name: 'MissAV',
   key: missavKey,
   filePath: 'built-in',
+  initData: _missavInit,
   favoriteData: const FavoriteData(
     key: missavKey,
     title: 'MissAV',
     multiFolder: false,
     loadComic: _missavFavorites,
     addOrDelFavorite: _missavMutateFavorite,
+    overridePageBuilder: _missavFavoritePage,
   ),
   account: AccountConfig.named(
     allowReLogin: false,
-    registerWebsite: '${MissAvNetwork.baseUrl}/register',
+    registerWebsite: '${MissAvNetwork.baseUrl}${MissAvNetwork.homePath}',
     loginActions: [
       const AccountLoginAction(title: '网页登录', onLogin: _missavWebLogin),
     ],
@@ -57,7 +61,8 @@ final missav = ComicSource.named(
       return (keyword, page, options) => network.search(keyword, page);
     },
     customResultsBuilder: (keyword, options, header) => MissAvBrowseBody(
-        path: '/en/search/${Uri.encodeComponent(keyword.trim())}',
+        path: MissAvNetwork()
+            .sitePath('/cn/search/${Uri.encodeComponent(keyword.trim())}'),
         rendered: true,
         header: header),
   ),
@@ -73,7 +78,7 @@ final missav = ComicSource.named(
     addonMenuOptions: options,
   ),
   idMatcher: RegExp(
-      r'^https://missav\.ai/(?:dm[0-9]+/)?(?:[a-z]{2}/)?(?!(?:search|legacy|login|register|saved|favorites?|history|playlists|genres|actresses|makers|series|labels|directors|new|release|new-releases|most-popular|today-hot|weekly-hot|monthly-hot|english-subtitle|uncensored-leak|api|random|account|contact|privacy|terms|logout)(?:/|$))[A-Za-z0-9][A-Za-z0-9_-]{2,80}/?$'),
+      r'^https://missav\.ai/(?:dm[0-9]+/)?(?:[a-z]{2}/)?(?!(?:search|legacy|login|register|saved|favorites?|history|playlists|genres|actresses|makers|series|labels|directors|new|release|new-releases|most-popular|today-hot|weekly-hot|monthly-hot|chinese-subtitle|english-subtitle|uncensored-leak|api|random|account|contact|privacy|terms|logout)(?:/|$))[A-Za-z0-9][A-Za-z0-9_-]{2,80}/?$'),
   matchBriefIdReg:
       r'^(?:https?://(?:www\.)?missav\.ai)?/?(?:dm[0-9]+/)?(?:[a-z]{2}/)?([A-Za-z0-9][A-Za-z0-9_-]{2,80})/?$',
   getThumbnailLoadingConfig: (_) => {
@@ -85,6 +90,22 @@ final missav = ComicSource.named(
     },
   },
 );
+
+Widget _missavFavoritePage(BuildContext context) => const MissAvBrowsePage(
+    path: MissAvNetwork.favoritePath, title: 'MissAV 收藏');
+
+Future<void> _missavInit(ComicSource source) async {
+  if (source.data['pageEntriesVersion'] == 1) return;
+  final categories = appdata.appSettings.categoryPages;
+  final favorites = appdata.appSettings.networkFavorites;
+  if (!categories.contains(missavKey)) categories.add(missavKey);
+  if (!favorites.contains(missavKey)) favorites.add(missavKey);
+  appdata.appSettings.categoryPages = categories;
+  appdata.appSettings.networkFavorites = favorites;
+  await appdata.updateSettings(false);
+  source.data['pageEntriesVersion'] = 1;
+  await source.saveData();
+}
 
 Future<Res<List<MissAvVideoBrief>>> _missavFavorites(int page,
     [String? folder]) {
@@ -110,12 +131,16 @@ Future<void> _missavWebLogin(BuildContext context) async {
   final source = ComicSource.find(missavKey);
   if (navigator == null || source == null) return;
   final epoch = source.requestEpoch.value;
+  final network = MissAvNetwork(source: source);
+  final userAgent = await network.browserUserAgent();
+  if (!network.available || source.requestEpoch.value != epoch) return;
 
   const authenticatedScript = '''(() => {
     if (location.origin !== 'https://missav.ai' ||
         document.readyState === 'loading') return false;
-    return !!document.querySelector(
-      'a[href*="logout"], form[action*="logout"]');
+    return [...document.querySelectorAll(
+      'a[href*="logout"], form[action*="logout"]')].some(e =>
+        e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
   })()''';
   final flow = MissAvWebLoginFlow();
   Timer? poll;
@@ -146,6 +171,11 @@ Future<void> _missavWebLogin(BuildContext context) async {
         close: () => App.closeRoute(route),
         isCurrent: current,
       );
+      if (current() && !flow.completed) {
+        await controller
+            .evaluateJavascript(source: missAvOpenLogin)
+            .timeout(const Duration(seconds: 3));
+      }
     } catch (error) {
       Log.warning(
           'MissAV', 'Login cookie capture failed: ${error.runtimeType}');
@@ -156,7 +186,12 @@ Future<void> _missavWebLogin(BuildContext context) async {
       builder: (_) => AppWebview(
             singlePage: true,
             pageTitle: 'MissAV 登录',
-            initialUrl: '${MissAvNetwork.baseUrl}/en/login',
+            initialUrl:
+                '${MissAvNetwork.baseUrl}${network.sitePath(MissAvNetwork.homePath)}',
+            userAgent: userAgent,
+            mainFrameNavigationOnly: true,
+            onNavigation: (url) =>
+                url != 'about:blank' && MissAvParser.siteUrl(url) == null,
             onStarted: (controller) {
               activeController = controller;
               flow.invalidate();

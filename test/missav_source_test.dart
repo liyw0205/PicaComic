@@ -33,10 +33,12 @@ void main() {
     expect(MissAvParser.idOf('/dm26/en/genres/drama'), isNull);
     expect(MissAvParser.idOf('https://example.org/ja/ssis-001'), isNull);
     expect(MissAvParser.idOf('/dm26/en/ssis-001/'), 'ssis-001');
+    expect(missav.idMatcher!.hasMatch('https://missav.ai/cn/chinese-subtitle'),
+        false);
   });
 
   test('builds canonical video URLs from slug IDs', () {
-    expect(MissAvVideoUrl.urlFor('ssis-001'), 'https://missav.ai/en/ssis-001');
+    expect(MissAvVideoUrl.urlFor('ssis-001'), 'https://missav.ai/cn/ssis-001');
   });
 
   test('normalizes bare and canonical MissAV download targets', () {

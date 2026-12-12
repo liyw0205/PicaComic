@@ -13,6 +13,9 @@ import 'package:pica_comic/network/source_network_policy.dart';
 import 'models.dart';
 import 'parser.dart';
 import 'web_session.dart';
+import 'site.dart';
+
+export 'site.dart';
 
 class MissAvNetwork {
   MissAvNetwork({ComicSource? source})
@@ -31,8 +34,8 @@ class MissAvNetwork {
   final int? _epoch;
   final Dio Function(BaseOptions) _createDio;
   static const baseUrl = MissAvParser.baseUrl;
-  static const homePath = '/en';
-  static const favoritePath = '/en/saved';
+  static const homePath = MissAvSite.homePath;
+  static const favoritePath = MissAvSite.favoritePath;
   static const sortOptions = {
     'released_at': '发行日期',
     'published_at': '更新日期',
@@ -48,8 +51,37 @@ class MissAvNetwork {
     'english-subtitle': '英文字幕',
   };
   List<MissAvLink>? _navigation;
+  String? _navigationLanguage;
   final _csrfTokens = <String, String>{};
   static Future<void> _favoriteWrites = Future<void>.value();
+
+  String get language {
+    final value = source?.data['siteLanguage'];
+    return value is String && MissAvSite.languages.containsKey(value)
+        ? value
+        : 'cn';
+  }
+
+  String sitePath(String path) => MissAvSite.localize(path, language);
+
+  Future<void> setLanguage(String value) async {
+    if (!available || !MissAvSite.languages.containsKey(value)) return;
+    source!.data['siteLanguage'] = value;
+    _navigation = null;
+    await source!.saveData();
+  }
+
+  Future<String?> browserUserAgent() async {
+    final uri = Uri.parse(baseUrl);
+    final cookies = SingleInstanceCookieJar.instance?.loadForRequest(uri);
+    if (cookies?.any((c) => c.name == 'cf_clearance' && c.value.isNotEmpty) ==
+        true) {
+      final verified = await savedCloudflareUserAgent(uri);
+      if (verified != null) return verified;
+    }
+    final value = source?.data['userAgent'];
+    return value is String && value.trim().isNotEmpty ? value.trim() : null;
+  }
 
   bool get available =>
       source != null &&
@@ -66,7 +98,9 @@ class MissAvNetwork {
           'User-Agent': source?.data['userAgent'] is String
               ? source!.data['userAgent'] as String
               : webUA,
-          'Accept-Language': 'ja,en;q=0.8',
+          'Accept-Language': language == 'cn'
+              ? 'zh-CN,zh;q=0.9,en;q=0.8'
+              : '$language,en;q=0.8',
           if (referer != null) 'Referer': referer,
         },
       );
@@ -75,11 +109,15 @@ class MissAvNetwork {
       {Object? data,
       bool form = false,
       Map<String, String> headers = const {},
+      Duration? timeout,
       CancelToken? cancelToken}) async {
     if (!available) return const Res.error('漫画源已关闭或已变更');
     final url = MissAvParser.siteUrl(path);
     if (url == null) return const Res.error('Invalid MissAV URL');
     final options = _options(referer: '$baseUrl/')..headers.addAll(headers);
+    if (timeout != null) {
+      options.connectTimeout = options.receiveTimeout = timeout;
+    }
     final dio = _createDio(options);
     final cancellation = cancelToken ?? CancelToken();
     void invalidate() {
@@ -132,13 +170,13 @@ class MissAvNetwork {
   }
 
   Future<Res<Response<String>>> getDocument(String path,
-          {CancelToken? cancelToken}) =>
-      _request<String>('GET', path, cancelToken: cancelToken);
+          {CancelToken? cancelToken, Duration? timeout}) =>
+      _request<String>('GET', path, cancelToken: cancelToken, timeout: timeout);
 
   Future<Res<List<MissAvVideoBrief>>> getList(String path, int page,
       {Map<String, String> query = const {}, CancelToken? cancelToken}) async {
     if (page < 1) return const Res.error('Invalid page');
-    final url = MissAvParser.siteUrl(path);
+    final url = MissAvParser.siteUrl(sitePath(path));
     if (url == null) return const Res.error('Invalid MissAV URL');
     final uri = Uri.parse(url);
     final result = await getDocument(
@@ -165,11 +203,13 @@ class MissAvNetwork {
 
   Future<Res<List<MissAvLink>>> getNavigation() async {
     if (!available) return const Res.error('漫画源已关闭或已变更');
-    if (_navigation != null) return Res(_navigation!);
-    final result = await getDocument(homePath);
+    if (_navigation != null && _navigationLanguage == language)
+      return Res(_navigation!);
+    final result = await getDocument(sitePath(homePath));
     if (result.error) return Res.fromErrorRes(result);
     _navigation = MissAvParser.navigation(result.data.data ?? '',
         pageUrl: result.data.realUri.toString());
+    _navigationLanguage = language;
     return Res(_navigation!);
   }
 
@@ -192,7 +232,7 @@ class MissAvNetwork {
     if (value.isEmpty) return const Res.error('Invalid search');
     // Aggregated search has no mounted browser. Use the verified HTML search;
     // the dedicated results view uses the first-party SDK in its WebView.
-    return getList('/en/legacy', page, query: {'keyword': value});
+    return getList(sitePath('/cn/legacy'), page, query: {'keyword': value});
   }
 
   Future<Res<List<MissAvVideoBrief>>> getFavorites(int page) =>
@@ -202,18 +242,44 @@ class MissAvNetwork {
       {String? url, CancelToken? cancelToken}) async {
     if (!{'genres', 'makers', 'actresses'}.contains(kind))
       return const Res.error('Invalid category');
-    final result =
-        await getDocument(url ?? '/en/$kind', cancelToken: cancelToken);
+    final selectedLanguage = language;
+    final result = await getDocument(sitePath(url ?? '/cn/$kind'),
+        cancelToken: cancelToken);
     if (result.error) return Res.fromErrorRes(result);
-    return Res(MissAvParser.catalog(
-        result.data.data ?? '', result.data.realUri.toString(), kind));
+    final catalog = MissAvParser.catalog(
+        result.data.data ?? '', result.data.realUri.toString(), kind);
+    if (catalog.links.isEmpty) return Res(catalog);
+    final otherLanguage = selectedLanguage == 'en' ? 'cn' : 'en';
+    final counterpart = await getDocument(
+        MissAvSite.localize(result.data.realUri.toString(), otherLanguage),
+        timeout: const Duration(seconds: 5),
+        cancelToken: cancelToken);
+    if (!available || cancelToken?.isCancelled == true) {
+      return const Res.error('Request cancelled');
+    }
+    // A translation fetch must not turn a usable category into a CF error.
+    final other = counterpart.error ||
+            MissAvSite.languageOf(counterpart.data.realUri.toString()) !=
+                otherLanguage
+        ? <MissAvLink>[]
+        : MissAvParser.catalog(counterpart.data.data ?? '',
+                counterpart.data.realUri.toString(), kind)
+            .links;
+    return Res(MissAvCatalog(
+        MissAvParser.bilingualLinks(
+            catalog.links,
+            MissAvSite.languageOf(result.data.realUri.toString()) ?? '',
+            other,
+            otherLanguage),
+        nextUrl: catalog.nextUrl));
   }
 
   Future<Res<MissAvVideo>> getDetail(String id,
-      {CancelToken? cancelToken}) async {
+      {CancelToken? cancelToken, bool alternateNames = false}) async {
+    final selectedLanguage = language;
     String url;
     try {
-      url = MissAvVideoUrl.urlFor(id);
+      url = sitePath(MissAvVideoUrl.urlFor(id, language: language));
     } on ArgumentError {
       return const Res.error('Invalid MissAV ID');
     }
@@ -231,7 +297,35 @@ class MissAvNetwork {
         if (_csrfTokens.length >= 32) _csrfTokens.clear();
         if (token?.isNotEmpty == true) _csrfTokens[video.itemId!] = token!;
       }
-      return Res(video);
+      if (!alternateNames || video.links.isEmpty) return Res(video);
+      final otherLanguage = selectedLanguage == 'en' ? 'cn' : 'en';
+      final counterpart = await getDocument(
+          MissAvSite.localize(video.url, otherLanguage),
+          cancelToken: cancelToken,
+          timeout: const Duration(seconds: 5));
+      if (!available || cancelToken?.isCancelled == true)
+        return const Res.error('Request cancelled');
+      var other = <MissAvLink>[];
+      if (!counterpart.error &&
+          MissAvSite.languageOf(counterpart.data.realUri.toString()) ==
+              otherLanguage) {
+        try {
+          final alternate = MissAvParser.detail(
+              counterpart.data.data ?? '', counterpart.data.realUri.toString());
+          if (alternate.brief.id == video.brief.id) other = alternate.links;
+        } on FormatException {
+          // Optional names do not invalidate the verified primary detail.
+        }
+      }
+      return Res(MissAvVideo(
+          brief: video.brief,
+          url: video.url,
+          itemId: video.itemId,
+          description: video.description,
+          releaseDate: video.releaseDate,
+          recommendations: video.recommendations,
+          links: MissAvParser.bilingualLinks(video.links,
+              MissAvSite.languageOf(video.url) ?? '', other, otherLanguage)));
     } on FormatException {
       return const Res.error('无法解析 MissAV 影片详情');
     }

@@ -2,13 +2,19 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:pica_comic/foundation/state_controller.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
+import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
 
 import 'account.dart';
 import 'browse_page.dart';
+import 'language_button.dart';
 import 'player_page.dart';
 import 'tile.dart';
 
@@ -25,6 +31,7 @@ class MissAvVideoPage extends StatefulWidget {
 
 class _MissAvVideoPageState extends State<MissAvVideoPage> {
   late final _network = widget.network ?? MissAvNetwork();
+  final String _detailTag = 'MissAV detail ${Object().hashCode}';
   MissAvVideo? _video;
   MissAvFavoriteState? _favorite;
   String? _error, _favoriteError;
@@ -69,7 +76,8 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
       _favorite = null;
       _favoriteError = null;
     });
-    final result = await _network.getDetail(widget.id, cancelToken: _request);
+    final result = await _network.getDetail(widget.id,
+        cancelToken: _request, alternateNames: true);
     if (!mounted || run != _generation) return;
     setState(() {
       _loading = false;
@@ -133,18 +141,14 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
     if (mounted && _network.available) await _readFavorite(_generation);
   }
 
+  Future<void> _languageChanged(String value) async {
+    if (_saving) return;
+    await _network.setLanguage(value);
+    if (mounted && _network.available) await _load();
+  }
+
   @override
-  Widget build(BuildContext context) {
-    final video = _video;
-    return Scaffold(
-      appBar: AppBar(
-          title: Text(video?.brief.id.toUpperCase() ?? 'MissAV'),
-          actions: [
-            IconButton(
-                tooltip: '刷新',
-                onPressed: _saving || !_network.available ? null : _load,
-                icon: const Icon(Icons.refresh)),
-          ]),
+  Widget build(BuildContext context) => Scaffold(
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
@@ -152,232 +156,240 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
                   Expanded(
                       child: NetworkError(
                           message: _error!,
-                          retry: _network.available ? _load : null,
-                          withAppbar: false)),
+                          retry: _network.available ? _load : null)),
                   if (_error!.toLowerCase().contains('login'))
                     TextButton.icon(
                         onPressed: _login,
                         icon: const Icon(Icons.login),
                         label: const Text('登录')),
                 ])
-              : video == null
+              : _video == null
                   ? const SizedBox()
-                  : RefreshIndicator(
+                  : _MissAvDetailContent(
+                      tag: _detailTag,
+                      video: _video!,
+                      fallbackCover: widget.cover,
+                      network: _network,
+                      favoriteState: _favorite,
+                      favoriteError: _favoriteError,
+                      saving: _saving,
                       onRefresh: _load,
-                      child: CustomScrollView(slivers: [
-                        SliverToBoxAdapter(
-                            child: Center(
-                                child: ConstrainedBox(
-                                    constraints:
-                                        const BoxConstraints(maxWidth: 960),
-                                    child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.stretch,
-                                        children: [
-                                          AspectRatio(
-                                              aspectRatio: 16 / 9,
-                                              child: Stack(
-                                                  fit: StackFit.expand,
-                                                  children: [
-                                                    ColoredBox(
-                                                        color: Colors.black,
-                                                        child: video.brief.cover
-                                                                    .isEmpty &&
-                                                                (widget.cover
-                                                                        ?.isEmpty ??
-                                                                    true)
-                                                            ? const Icon(
-                                                                Icons
-                                                                    .movie_outlined,
-                                                                color: Colors
-                                                                    .white54,
-                                                                size: 48)
-                                                            : AnimatedImage(
-                                                                image: CachedImageProvider(
-                                                                    video
-                                                                            .brief
-                                                                            .cover
-                                                                            .isEmpty
-                                                                        ? widget
-                                                                            .cover!
-                                                                        : video
-                                                                            .brief
-                                                                            .cover,
-                                                                    headers:
-                                                                        missAvImageHeaders),
-                                                                fit: BoxFit
-                                                                    .contain)),
-                                                    Center(
-                                                        child: IconButton.filled(
-                                                            key: const Key(
-                                                                'missav-play'),
-                                                            tooltip: '播放',
-                                                            iconSize: 40,
-                                                            onPressed: _play,
-                                                            icon: const Icon(Icons
-                                                                .play_arrow))),
-                                                  ])),
-                                          Padding(
-                                              padding: const EdgeInsets.all(16),
-                                              child: Column(
-                                                  crossAxisAlignment:
-                                                      CrossAxisAlignment.start,
-                                                  children: [
-                                                    SelectableText(
-                                                        video.brief.title,
-                                                        style: Theme.of(context)
-                                                            .textTheme
-                                                            .titleLarge),
-                                                    const SizedBox(height: 8),
-                                                    Text([
-                                                      video.brief.id
-                                                          .toUpperCase(),
-                                                      video.releaseDate,
-                                                      video.brief.duration
-                                                    ]
-                                                        .where(
-                                                            (s) => s.isNotEmpty)
-                                                        .join(' | ')),
-                                                    const SizedBox(height: 16),
-                                                    Wrap(
-                                                        spacing: 12,
-                                                        runSpacing: 8,
-                                                        children: [
-                                                          FilledButton.icon(
-                                                              onPressed: _play,
-                                                              icon: const Icon(
-                                                                  Icons
-                                                                      .play_arrow),
-                                                              label: const Text(
-                                                                  '播放')),
-                                                          OutlinedButton.icon(
-                                                              key: const Key(
-                                                                  'missav-favorite'),
-                                                              onPressed: _saving ||
-                                                                      _favorite ==
-                                                                          null
-                                                                  ? null
-                                                                  : _save,
-                                                              icon: _saving
-                                                                  ? const SizedBox
-                                                                      .square(
-                                                                      dimension:
-                                                                          18,
-                                                                      child: CircularProgressIndicator(
-                                                                          strokeWidth:
-                                                                              2))
-                                                                  : Icon(_favorite
-                                                                              ?.saved ==
-                                                                          true
-                                                                      ? Icons
-                                                                          .bookmark
-                                                                      : Icons
-                                                                          .bookmark_border),
-                                                              label: Text(_favorite ==
-                                                                      null
-                                                                  ? '收藏状态加载中'
-                                                                  : !_favorite!
-                                                                          .authenticated
-                                                                      ? '登录收藏'
-                                                                      : _favorite!
-                                                                              .saved
-                                                                          ? '取消收藏'
-                                                                          : '收藏')),
-                                                        ]),
-                                                    if (_favoriteError != null)
-                                                      Padding(
-                                                          padding:
-                                                              const EdgeInsets
-                                                                  .only(
-                                                                  top: 12),
-                                                          child: Column(
-                                                              crossAxisAlignment:
-                                                                  CrossAxisAlignment
-                                                                      .start,
-                                                              children: [
-                                                                SizedBox(
-                                                                    height: 160,
-                                                                    child: NetworkError(
-                                                                        message:
-                                                                            _favoriteError!,
-                                                                        withAppbar:
-                                                                            false,
-                                                                        retry: _saving || !_network.available
-                                                                            ? null
-                                                                            : () =>
-                                                                                unawaited(_readFavorite(_generation)))),
-                                                                if (_favoriteError!
-                                                                        .contains(
-                                                                            'Login') ||
-                                                                    _favoriteError!
-                                                                        .contains(
-                                                                            'login'))
-                                                                  TextButton.icon(
-                                                                      onPressed:
-                                                                          _login,
-                                                                      icon: const Icon(
-                                                                          Icons
-                                                                              .login),
-                                                                      label: const Text(
-                                                                          '登录')),
-                                                              ])),
-                                                    if (video.links.isNotEmpty)
-                                                      Padding(
-                                                          padding:
-                                                              const EdgeInsets
-                                                                  .only(
-                                                                  top: 16),
-                                                          child: Wrap(
-                                                              spacing: 8,
-                                                              runSpacing: 8,
-                                                              children: [
-                                                                for (final link
-                                                                    in video
-                                                                        .links)
-                                                                  ActionChip(
-                                                                      avatar: Icon(
-                                                                          link.kind == 'actresses'
-                                                                              ? Icons
-                                                                                  .person_outline
-                                                                              : Icons
-                                                                                  .label_outline,
-                                                                          size:
-                                                                              18),
-                                                                      label: Text(link
-                                                                          .name),
-                                                                      onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                                                                          builder: (_) => MissAvBrowsePage(
-                                                                              path: link.url,
-                                                                              title: link.name,
-                                                                              network: _network)))),
-                                                              ])),
-                                                    if (video
-                                                        .description.isNotEmpty)
-                                                      Padding(
-                                                          padding:
-                                                              const EdgeInsets
-                                                                  .only(
-                                                                  top: 16),
-                                                          child: Text(video
-                                                              .description)),
-                                                    if (video.recommendations
-                                                        .isNotEmpty)
-                                                      Padding(
-                                                          padding:
-                                                              const EdgeInsets
-                                                                  .only(
-                                                                  top: 24),
-                                                          child: Text('相关影片',
-                                                              style: Theme.of(
-                                                                      context)
-                                                                  .textTheme
-                                                                  .titleMedium)),
-                                                  ])),
-                                        ])))),
-                        SliverPadding(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                            sliver: MissAvGrid(videos: video.recommendations)),
-                      ])),
-    );
+                      onPlay: _play,
+                      onSave: _save,
+                      onLogin: _login,
+                      onReadFavorite: () => _readFavorite(_generation),
+                      onLanguage: (value) => unawaited(_languageChanged(value)),
+                      onLink: (link) => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                              builder: (_) => MissAvBrowsePage(
+                                  path: link.url,
+                                  title: link.bilingualName,
+                                  network: _network))),
+                    ));
+}
+
+/// Reuse comic detail rendering; the parent retains request and mutation guards.
+class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
+  const _MissAvDetailContent(
+      {required this.tag,
+      required this.video,
+      required this.network,
+      required this.favoriteState,
+      required this.favoriteError,
+      required this.saving,
+      required this.onRefresh,
+      required this.onPlay,
+      required this.onSave,
+      required this.onLogin,
+      required this.onReadFavorite,
+      required this.onLanguage,
+      required this.onLink,
+      this.fallbackCover});
+
+  @override
+  final String tag;
+  final MissAvVideo video;
+  final MissAvNetwork network;
+  final String? fallbackCover, favoriteError;
+  final MissAvFavoriteState? favoriteState;
+  final bool saving;
+  final Future<void> Function() onRefresh,
+      onPlay,
+      onSave,
+      onLogin,
+      onReadFavorite;
+  final ValueChanged<String> onLanguage;
+  final ValueChanged<MissAvLink> onLink;
+
+  @override
+  String get title => video.brief.title;
+  @override
+  String get id => video.brief.id;
+  @override
+  String get source => 'MissAV';
+  @override
+  String get sourceKey => missavKey;
+  @override
+  String get downloadedId => 'missav:$id';
+  @override
+  String get url => video.url;
+  @override
+  String? get cover => video.brief.cover.isNotEmpty
+      ? video.brief.cover
+      : fallbackCover?.isNotEmpty == true
+          ? fallbackCover
+          : null;
+  @override
+  int? get pages => null;
+  @override
+  String get subTitle => [
+        id.toUpperCase(),
+        video.releaseDate,
+        video.brief.duration
+      ].where((s) => s.isNotEmpty).join(' | ');
+  @override
+  Map<String, List<String>> get tags => {
+        for (final entry in MissAvSite.relationNames.entries)
+          if (video.links.any((l) => l.kind == entry.key))
+            entry.value: [
+              for (final link in video.links.where((l) => l.kind == entry.key))
+                link.bilingualName
+            ],
+      };
+  @override
+  String? get introduction =>
+      video.description.isEmpty ? null : video.description;
+  @override
+  Card? get uploaderInfo => null;
+  @override
+  EpsData? get eps => null;
+  @override
+  ThumbnailsData? get thumbnailsCreator => null;
+  @override
+  Future<Res<MissAvVideo>> loadData() async => Res(video);
+  @override
+  Future<bool> loadFavorite(MissAvVideo data) async =>
+      favoriteState?.saved ?? false;
+  @override
+  void read(History? history) => unawaited(onPlay());
+  @override
+  void download() =>
+      throw UnsupportedError('MissAV media download is unavailable');
+  @override
+  void openFavoritePanel() => unawaited(onSave());
+  @override
+  FavoriteItem toLocalFavoriteItem() => FavoriteItem.fromBaseComic(video.brief);
+
+  @override
+  void tapOnTag(String value, String key) {
+    final link = video.links
+        .where((l) =>
+            l.bilingualName == value && MissAvSite.relationNames[l.kind] == key)
+        .firstOrNull;
+    if (link != null) onLink(link);
   }
+
+  @override
+  Widget build(BuildContext context) =>
+      StateBuilder<ComicPageLogic<MissAvVideo>>(
+          tag: tag,
+          init: ComicPageLogic<MissAvVideo>()..loading = false,
+          builder: (logic) {
+            logic.data = video;
+            return RefreshIndicator(
+                onRefresh: onRefresh,
+                child: CustomScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    controller: logic.controller,
+                    slivers: [
+                      SliverAppbar(title: Text(id.toUpperCase()), actions: [
+                        if (!saving)
+                          MissAvLanguageButton(
+                              network: network, onChanged: onLanguage),
+                        IconButton(
+                            tooltip: '刷新',
+                            onPressed:
+                                saving || !network.available ? null : onRefresh,
+                            icon: const Icon(Icons.refresh)),
+                      ]),
+                      buildComicInfo(logic, context),
+                      buildTags(logic, context),
+                      ...buildIntroduction(context),
+                      ...buildRecommendation(context),
+                      SliverPadding(
+                          padding: EdgeInsets.only(
+                              bottom:
+                                  MediaQuery.paddingOf(context).bottom + 24)),
+                    ]));
+          });
+
+  @override
+  Widget buildCover(
+      BuildContext context, ComicPageLogic logic, double height, double width) {
+    if (cover == null) return super.buildCover(context, logic, height, width);
+    return ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: SizedBox(
+            width: width,
+            height: height,
+            child: AnimatedImage(
+                image: CachedImageProvider(cover!, headers: missAvImageHeaders),
+                fit: BoxFit.contain)));
+  }
+
+  @override
+  Widget buildActions(
+          ComicPageLogic logic, BuildContext context, bool center) =>
+      Column(
+          crossAxisAlignment:
+              center ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+          children: [
+            Wrap(spacing: 12, runSpacing: 8, children: [
+              FilledButton.icon(
+                  key: const Key('missav-play'),
+                  onPressed: onPlay,
+                  icon: const Icon(Icons.play_arrow),
+                  label: const Text('播放')),
+              OutlinedButton.icon(
+                  key: const Key('missav-favorite'),
+                  onPressed: saving || favoriteState == null ? null : onSave,
+                  icon: saving
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : Icon(favoriteState?.saved == true
+                          ? Icons.bookmark
+                          : Icons.bookmark_border),
+                  label: Text(favoriteState == null
+                      ? '收藏状态'
+                      : !favoriteState!.authenticated
+                          ? '登录收藏'
+                          : favoriteState!.saved
+                              ? '取消收藏'
+                              : '收藏')),
+            ]),
+            if (favoriteError != null) ...[
+              SizedBox(
+                  height: 160,
+                  child: NetworkError(
+                      message: favoriteError!,
+                      withAppbar: false,
+                      retry: saving || !network.available
+                          ? null
+                          : onReadFavorite)),
+              if (favoriteError!.toLowerCase().contains('login'))
+                TextButton.icon(
+                    onPressed: onLogin,
+                    icon: const Icon(Icons.login),
+                    label: const Text('登录')),
+            ],
+          ]);
+
+  @override
+  Widget? recommendationBuilder(MissAvVideo data) =>
+      video.recommendations.isEmpty
+          ? null
+          : SliverPadding(
+              padding: const EdgeInsets.all(16),
+              sliver: MissAvGrid(videos: video.recommendations));
 }

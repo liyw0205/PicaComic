@@ -134,6 +134,7 @@ class AppWebview extends StatefulWidget {
       this.enableMediaPlayback = false,
       this.userAgent,
       this.onFullscreenChanged,
+      this.mainFrameNavigationOnly = false,
       super.key});
 
   final String initialUrl;
@@ -145,6 +146,7 @@ class AppWebview extends StatefulWidget {
   final bool enableMediaPlayback;
   final String? userAgent;
   final ValueChanged<bool>? onFullscreenChanged;
+  final bool mainFrameNavigationOnly;
 
   final void Function(String title, InAppWebViewController controller)?
       onTitleChange;
@@ -164,6 +166,11 @@ class AppWebview extends StatefulWidget {
   final void Function()? onClose;
 
   final bool singlePage;
+
+  bool blocksNavigation(String url, {bool? isMainFrame}) {
+    if (mainFrameNavigationOnly && isMainFrame == false) return false;
+    return onNavigation?.call(url) ?? false;
+  }
 
   @override
   State<AppWebview> createState() => _AppWebviewState();
@@ -319,8 +326,8 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
         }
       },
       shouldOverrideUrlLoading: (c, r) async {
-        var res =
-            widget.onNavigation?.call(r.request.url?.toString() ?? "") ?? false;
+        var res = widget.blocksNavigation(r.request.url?.toString() ?? "",
+            isMainFrame: r.isForMainFrame);
         if (res) {
           return NavigationActionPolicy.CANCEL;
         } else {

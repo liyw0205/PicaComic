@@ -1,5 +1,7 @@
 import 'package:pica_comic/network/base_comic.dart';
 
+import 'site.dart';
+
 const missavKey = 'missav';
 
 /// A video returned by MissAV list and favorite pages.
@@ -27,7 +29,7 @@ class MissAvVideoUrl {
 
   static const baseUrl = 'https://missav.ai';
 
-  static String urlFor(String id) {
+  static String urlFor(String id, {String language = 'cn'}) {
     final value = id.trim();
     final uri = Uri.tryParse(value);
     if (uri?.hasAuthority == true || value.startsWith('/')) {
@@ -41,15 +43,24 @@ class MissAvVideoUrl {
     if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$').hasMatch(value)) {
       throw ArgumentError('Invalid MissAV ID');
     }
-    return '$baseUrl/en/${Uri.encodeComponent(value)}';
+    return '$baseUrl/${MissAvSite.languages.containsKey(language) ? language : 'cn'}/${Uri.encodeComponent(value)}';
   }
 }
 
 class MissAvLink {
-  const MissAvLink(this.name, this.url, {this.kind = ''});
+  const MissAvLink(this.name, this.url,
+      {this.kind = '', this.chineseName, this.englishName});
   final String name;
   final String url;
   final String kind;
+  final String? chineseName;
+  final String? englishName;
+
+  String get bilingualName => {
+        if (chineseName?.isNotEmpty == true) chineseName!,
+        if (englishName?.isNotEmpty == true) englishName!,
+        if (name.isNotEmpty) name,
+      }.join(' / ');
 }
 
 class MissAvCatalog {

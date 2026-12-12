@@ -2,6 +2,7 @@ import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 
 import 'models.dart';
+import 'site.dart';
 
 class MissAvParser {
   MissAvParser._();
@@ -35,6 +36,7 @@ class MissAvParser {
     'weekly-hot',
     'monthly-hot',
     'english-subtitle',
+    'chinese-subtitle',
     'uncensored-leak',
     'api',
     'random',
@@ -57,8 +59,8 @@ class MissAvParser {
     return uri?.scheme == 'https' &&
             uri?.host == 'missav.ai' &&
             uri?.userInfo.isEmpty == true &&
-            !uri!.hasFragment
-        ? uri.toString()
+            uri?.port == 443
+        ? uri!.toString()
         : null;
   }
 
@@ -184,23 +186,15 @@ class MissAvParser {
   static List<MissAvLink> navigation(String page, {String? pageUrl}) {
     final result = <MissAvLink>[];
     final seen = <String>{};
-    const sections = {
-      'new',
-      'release',
-      'today-hot',
-      'weekly-hot',
-      'monthly-hot',
-      'english-subtitle',
-      'uncensored-leak'
-    };
     for (final a in html.parse(page).querySelectorAll('a[href]')) {
       final url = siteUrl(a.attributes['href'], base: pageUrl ?? baseUrl);
       if (url == null) continue;
       final parts = Uri.parse(url).pathSegments;
       if (parts.isNotEmpty &&
-          sections.contains(parts.last) &&
+          MissAvSite.sections.containsKey(parts.last) &&
           seen.add(parts.last)) {
-        result.add(MissAvLink(text(a), url, kind: parts.last));
+        result.add(MissAvLink(MissAvSite.sections[parts.last]!, url,
+            kind: parts.last));
       }
     }
     return result;
@@ -225,6 +219,28 @@ class MissAvParser {
       result.add(MissAvLink(name, url, kind: kind));
     }
     return MissAvCatalog(result, nextUrl: nextUrl(page, pageUrl));
+  }
+
+  static List<MissAvLink> bilingualLinks(List<MissAvLink> links,
+      String language, List<MissAvLink> alternate, String alternateLanguage) {
+    final names = {
+      for (final link in alternate) MissAvSite.routeKey(link.url): link.name
+    };
+    return [
+      for (final link in links)
+        MissAvLink(link.name, link.url,
+            kind: link.kind,
+            chineseName: language == 'cn'
+                ? link.name
+                : alternateLanguage == 'cn'
+                    ? names[MissAvSite.routeKey(link.url)]
+                    : null,
+            englishName: language == 'en'
+                ? link.name
+                : alternateLanguage == 'en'
+                    ? names[MissAvSite.routeKey(link.url)]
+                    : null),
+    ];
   }
 
   static String? csrf(String page) => html
