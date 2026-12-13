@@ -11,6 +11,8 @@ import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/pages/rule34video/video_page.dart';
 import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/pages/missav/video_page.dart';
+import 'package:pica_comic/network/hanime/models.dart';
+import 'package:pica_comic/pages/hanime/video_page.dart';
 import 'package:pica_comic/tools/time.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/log.dart';
@@ -210,6 +212,7 @@ class _HistoryPageState extends State<HistoryPage> {
           history.cover.isNotEmpty
               ? history.cover
               : history.type.value == missavKey.hashCode ||
+                      history.type.value == hanimeKey.hashCode ||
                       history.type.value == rule34videoKey.hashCode
                   ? ''
                   : getJmCoverUrl(history.target),
@@ -228,6 +231,7 @@ class _HistoryPageState extends State<HistoryPage> {
           subTitle_: comic.author,
           badgeName: history.type.name,
           headers: {
+            if (history.type.value == hanimeKey.hashCode) ...hanimeImageHeaders,
             if (history.type.value == rule34videoKey.hashCode) ...{
               'User-Agent': webUA,
               'Referer': 'https://rule34video.com/',
@@ -379,6 +383,16 @@ Future<void> toComicPageWithHistory(
       return;
     }
     await context.to<void>(() => MissAvVideoPage(id: id, cover: history.cover));
+    return;
+  }
+  if (history.type.value == hanimeKey.hashCode) {
+    final id = hanimeHistoryId(history.target);
+    if (id == null) return;
+    if (ComicSource.find(hanimeKey) == null) {
+      showToast(message: 'Comic Source Not Found');
+      return;
+    }
+    await context.to<void>(() => HanimeVideoPage(id: id, cover: history.cover));
     return;
   }
   var source = history.type.comicSource;

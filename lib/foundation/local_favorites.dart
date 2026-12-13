@@ -25,6 +25,7 @@ import 'package:pica_comic/network/nhentai_network/models.dart';
 import 'package:pica_comic/network/picacg_network/models.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
+import 'package:pica_comic/network/hanime/models.dart';
 import 'package:pica_comic/pages/favorites/main_favorites_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -124,6 +125,7 @@ final class FavoriteType {
           comicSourceOrNull?.key;
 
   String get name {
+    if (key == hanimeKey.hashCode) return 'Hanime';
     if (key == rule34videoKey.hashCode) return 'Rule34Video';
     if (comicType != ComicType.other) {
       return comicType.name;
@@ -1256,8 +1258,13 @@ class LocalFavoritesManager {
 
   Future<void> _cacheCover(FavoriteItem comic) async {
     try {
-      var file =
-          (await (ImageManager().getImage(comic.coverPath)).last).getFile();
+      var file = (await (ImageManager().getImage(
+                  comic.coverPath,
+                  comic.type.key == hanimeKey.hashCode
+                      ? hanimeImageHeaders
+                      : null))
+              .last)
+          .getFile();
       var path =
           "${(await getApplicationSupportDirectory()).path}${pathSep}favoritesCover";
       var directory = Directory(path);
@@ -1293,6 +1300,7 @@ class LocalFavoritesManager {
         await EhNetwork().getCookies(false);
       }
       var res = await (ImageManager().getImage(item.coverPath, {
+        if (item.type.key == hanimeKey.hashCode) ...hanimeImageHeaders,
         if (item.type == FavoriteType.ehentai) "cookie": EhNetwork().cookiesStr,
         if (item.type == FavoriteType.hitomi) "Referer": "https://hitomi.la/"
       }).last);

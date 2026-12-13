@@ -5,11 +5,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pica_comic/components/components.dart';
-import 'package:pica_comic/foundation/def.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/log.dart';
-import 'package:pica_comic/network/rule34video/models.dart';
-import 'package:pica_comic/network/rule34video/rule34video_network.dart';
+import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/network/video/playback_source.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -26,7 +25,7 @@ class R34PlayerPage extends StatefulWidget {
       this.externalOpener,
       super.key});
 
-  final R34Video video;
+  final PlayableVideo video;
   final R34Playback playback;
   final ValueChanged<R34Playback>? onProgress;
   final Future<void> Function()? onSaveForSwitch;
@@ -42,6 +41,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
   static R34PlayerPageState? active;
   TransitionRoute<dynamic>? route;
   String get videoId => widget.video.id;
+  String get sourceKey => widget.video.sourceKey;
   Future<bool> get exited => widget.exitResult ?? Future<bool>.value(false);
 
   Future<bool> saveForSwitch() async {
@@ -171,9 +171,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
                 mode: LaunchMode.externalApplication);
           }
         } else {
-          opened = await launchUrl(
-              Uri.parse(
-                  '${Rule34VideoNetwork.baseUrl}/video/${widget.video.id}/'),
+          opened = await launchUrl(Uri.parse(widget.video.publicUrl),
               mode: LaunchMode.externalApplication);
         }
       }
@@ -203,10 +201,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
   }
 
   Widget _image(String url) => AnimatedImage(
-      image: CachedImageProvider(url, headers: const {
-        'User-Agent': webUA,
-        'Referer': '${Rule34VideoNetwork.baseUrl}/',
-      }),
+      image: CachedImageProvider(url, headers: widget.video.imageHeaders),
       fit: BoxFit.contain);
 
   Widget _scene() {
@@ -229,13 +224,26 @@ class R34PlayerPageState extends State<R34PlayerPage>
                   child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Text('视频播放失败'.tl, textAlign: TextAlign.center),
+              Text(
+                  _playback.challenge == null
+                      ? '视频播放失败'.tl
+                      : '需要进行Cloudflare验证'.tl,
+                  textAlign: TextAlign.center),
               const SizedBox(height: 8),
               TextButton.icon(
                   key: const Key('r34-player-retry'),
-                  onPressed: () => unawaited(_playback.load()),
+                  onPressed: () {
+                    final challenge = _playback.challenge;
+                    if (challenge == null) {
+                      unawaited(_playback.load());
+                    } else {
+                      unawaited(passCloudflare(challenge, () {
+                        if (mounted && !_departed) unawaited(_playback.load());
+                      }));
+                    }
+                  },
                   icon: const Icon(Icons.refresh),
-                  label: Text('重试'.tl)),
+                  label: Text(_playback.challenge == null ? '重试'.tl : '继续'.tl)),
             ]),
           ))),
         if (_playback.loading || (value.isBuffering && !value.hasError))

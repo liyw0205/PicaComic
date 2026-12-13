@@ -190,6 +190,7 @@ class HistoryWidgetNavigation {
     final previous = ComicReadingPage.active;
     final previousVideo = R34PlayerPageState.active;
     if (previousVideo != null &&
+        identity.sourceKey == previousVideo.sourceKey &&
         identity.videoId?.split('/').first ==
             previousVideo.videoId.split('/').first) {
       return;

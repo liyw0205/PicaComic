@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/foundation/runtime_metrics.dart';
 
@@ -14,15 +15,22 @@ class FileDownloader {
   final String? proxy;
   final int maxConcurrent;
   final String? resumeKey;
+  final bool _hasClient;
 
   FileDownloader(this.url, this.savePath, this.proxy,
       {this.maxConcurrent = 4,
       this.resumeKey,
-      Map<String, String> headers = const {}}) {
+      HttpClient? client,
+      Map<String, String> headers = const {}})
+      : _hasClient = client != null {
     if (maxConcurrent < 1)
       throw ArgumentError.value(maxConcurrent, 'maxConcurrent');
     _dio.options.headers.addAll(headers);
     _dio.options.headers['Accept-Encoding'] = 'identity';
+    if (client != null) {
+      _dio.httpClientAdapter =
+          IOHttpClientAdapter(createHttpClient: () => client);
+    }
   }
 
   final _dio = Dio(BaseOptions(
@@ -49,7 +57,7 @@ class FileDownloader {
   Stream<DownloadingStatus> start() {
     if (_started) throw StateError('Downloader has already started');
     _started = true;
-    setProxy(proxy);
+    if (!_hasClient) setProxy(proxy);
     late StreamController<DownloadingStatus> controller;
     controller = StreamController<DownloadingStatus>(
       onListen: () {

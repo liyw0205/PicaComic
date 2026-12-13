@@ -16,6 +16,7 @@ import 'package:pica_comic/tools/io_tools.dart';
 
 import 'models.dart';
 import 'rule34video_network.dart';
+import 'stream_relay.dart';
 
 const r34VideoFileName = 'video.mp4';
 
@@ -228,8 +229,19 @@ class R34VideoDownloadingItem extends DownloadingItem {
     if (!_current(run)) return;
     _actualQuality = source.label;
     final temporary = File('$destination/$r34VideoFileName.part');
-    final downloader = FileDownloader(source.url, temporary.path, proxy,
-        headers: headers, resumeKey: '$id:${source.label}');
+    final proxyConfig = proxy == null ? null : AppProxyConfig.tryParse(proxy);
+    final relay = await R34StreamRelay.start(Uri.parse(source.url),
+        client: ProxyHttpOverrides(proxyConfig?.proxyRule, proxyConfig)
+            .createHttpClient(null));
+    if (!_current(run)) {
+      await relay.close();
+      return;
+    }
+    final downloader = FileDownloader(
+        relay.uri.toString(), temporary.path, null,
+        client: ProxyHttpOverrides(null).createHttpClient(null),
+        headers: headers,
+        resumeKey: '$id:${source.label}');
     _downloader = downloader;
     var finished = false;
     try {
@@ -243,6 +255,7 @@ class R34VideoDownloadingItem extends DownloadingItem {
       }
     } finally {
       await downloader.stop();
+      await relay.close();
       if (identical(_downloader, downloader)) _downloader = null;
     }
     if (!_current(run)) return;

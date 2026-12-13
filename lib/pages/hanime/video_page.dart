@@ -1,0 +1,387 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/foundation/hanime_state.dart';
+import 'package:pica_comic/foundation/app_page_route.dart';
+import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/image_loader/cached_image.dart';
+import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/state_controller.dart';
+import 'package:pica_comic/network/hanime/hanime_network.dart';
+import 'package:pica_comic/network/hanime/models.dart';
+import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/pages/rule34video/playback.dart';
+import 'package:pica_comic/pages/rule34video/player_page.dart';
+import 'package:pica_comic/pages/rule34video/viewing_session.dart';
+import 'package:share_plus/share_plus.dart';
+
+import 'browse_page.dart';
+
+class HanimeVideoPage extends StatefulWidget {
+  const HanimeVideoPage(
+      {required this.id, this.cover, this.network, super.key});
+  final String id;
+  final String? cover;
+  final HanimeNetwork? network;
+  @override
+  State<HanimeVideoPage> createState() => _HanimeVideoPageState();
+}
+
+class _HanimeVideoPageState extends State<HanimeVideoPage> {
+  late final _network = widget.network ?? HanimeNetwork();
+  final _tag = 'Hanime detail ${Object().hashCode}';
+  CancelToken? _request;
+  HanimeVideo? _video;
+  String? _error;
+  bool _loading = true, _opening = false;
+  int _generation = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _network.availabilityChanges?.addListener(_sourceChanged);
+    unawaited(_load());
+  }
+
+  void _sourceChanged() {
+    if (_network.isAvailable) return;
+    ++_generation;
+    _request?.cancel();
+    if (mounted) {
+      setState(() {
+        _loading = false;
+        _error = '漫画源已关闭或已变更';
+      });
+    }
+  }
+
+  Future<void> _load() async {
+    if (_opening) return;
+    final run = ++_generation;
+    _request?.cancel();
+    final token = _request = CancelToken();
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final result = await _network.getVideo(widget.id, cancelToken: token);
+    if (!mounted || run != _generation) return;
+    setState(() {
+      _loading = false;
+      _error = result.errorMessage;
+      if (!result.error) _video = result.data;
+    });
+    if (!result.error && HistoryManager().isOpen) {
+      try {
+        await HistoryManager().addBrowsingHistory(
+            History.fromModel(model: result.data, ep: 0, page: 0));
+      } catch (error) {
+        Log.warning(
+            'Hanime', 'Browsing history write failed: ${error.runtimeType}');
+      }
+    }
+  }
+
+  Future<void> _play() async {
+    final video = _video;
+    if (_opening ||
+        video == null ||
+        video.sources.isEmpty ||
+        !_network.isAvailable) {
+      return;
+    }
+    final run = _generation;
+    setState(() => _opening = true);
+    R34Playback? playback;
+    R34ViewingSession? session;
+    final exited = Completer<bool>();
+    try {
+      final store = hanimeWatchStore;
+      final saved = await store.read(video.id);
+      if (!mounted || run != _generation || !_network.isAvailable) return;
+      final engine = playback = R34Playback(
+          id: video.id,
+          network: _network,
+          initialPosition: saved?.position ?? Duration.zero,
+          initialQuality: saved?.quality ?? '',
+          initialSpeed: saved?.speed ?? 1);
+      final viewing =
+          session = R34ViewingSession(video, store, HistoryManager());
+      await Navigator.of(context).push(AppPageRoute<void>(
+          builder: (_) => R34PlayerPage(
+              video: video,
+              playback: engine,
+              exitResult: exited.future,
+              onProgress: viewing.observe,
+              onSaveForSwitch: () async {
+                await engine.setPlaying(false);
+                viewing.observe(engine);
+                await viewing.flush(finalSave: true);
+              })));
+    } catch (error) {
+      Log.warning('Hanime', 'Player open failed: ${error.runtimeType}');
+      if (mounted) showToast(message: '播放器打开失败，请重试');
+    } finally {
+      if (playback != null) {
+        session?.observe(playback);
+        await playback.close();
+        playback.dispose();
+      }
+      try {
+        await session?.close();
+        exited.complete(true);
+      } catch (error) {
+        exited.complete(false);
+        Log.warning(
+            'Hanime', 'Watch history write failed: ${error.runtimeType}');
+      }
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    ++_generation;
+    _request?.cancel();
+    _network.availabilityChanges?.removeListener(_sourceChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading || _error != null || _video == null) {
+      return Scaffold(
+          appBar: AppBar(title: const Text('Hanime')),
+          body: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : NetworkError(
+                  message: _error ?? '视频不可用',
+                  withAppbar: false,
+                  retry:
+                      _network.isAvailable ? () => unawaited(_load()) : null));
+    }
+    return _HanimeDetail(
+        context: context,
+        video: _video!,
+        detailTag: _tag,
+        onPlay: _play,
+        onRefresh: _load,
+        opening: _opening,
+        network: _network);
+  }
+}
+
+class _HanimeDetail extends BaseComicPage<HanimeVideo> {
+  const _HanimeDetail(
+      {required this.context,
+      required this.video,
+      required this.detailTag,
+      required this.onPlay,
+      required this.onRefresh,
+      required this.opening,
+      required this.network});
+  @override
+  final BuildContext context;
+  final HanimeVideo video;
+  final String detailTag;
+  final Future<void> Function() onPlay, onRefresh;
+  final bool opening;
+  final HanimeNetwork network;
+
+  @override
+  String get title => video.title;
+  @override
+  String get tag => detailTag;
+  @override
+  String get id => video.id;
+  @override
+  String get sourceKey => hanimeKey;
+  @override
+  String get source => 'Hanime';
+  @override
+  String get downloadedId => 'hanime-$id';
+  @override
+  String get url => video.publicUrl;
+  @override
+  String? get cover => video.cover.isEmpty ? null : video.cover;
+  @override
+  String? get subTitle => video.subTitle.isEmpty ? null : video.subTitle;
+  @override
+  int? get pages => null;
+  @override
+  Map<String, List<String>> get tags => {'标签': video.tags};
+  @override
+  Map<String, String> get headers => hanimeImageHeaders;
+  @override
+  String? get introduction =>
+      video.description.isEmpty ? null : video.description;
+  @override
+  Card? get uploaderInfo => null;
+  @override
+  EpsData? get eps => null;
+  @override
+  ThumbnailsData? get thumbnailsCreator => null;
+  @override
+  Future<Res<HanimeVideo>> loadData() async => Res(video);
+  @override
+  Future<bool> loadFavorite(HanimeVideo data) async =>
+      (await LocalFavoritesManager().find(id, FavoriteType(hanimeKey.hashCode)))
+          .isNotEmpty;
+  @override
+  void read(History? history) => unawaited(onPlay());
+  @override
+  void download() {}
+  @override
+  void openFavoritePanel() {
+    unawaited(_showFavorites());
+  }
+
+  Future<void> _showFavorites() async {
+    try {
+      await showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          builder: (sheetContext) => SizedBox(
+              height: MediaQuery.sizeOf(sheetContext).height * 0.6,
+              child: FavoriteComicWidget(
+                  havePlatformFavorite: false,
+                  needLoadFolderData: false,
+                  localFavoriteItem: toLocalFavoriteItem(),
+                  setFavorite: (value) {},
+                  selectFolderCallback: (folder, _) async {
+                    await LocalFavoritesManager()
+                        .addComic(folder, toLocalFavoriteItem());
+                    return const Res(true);
+                  })));
+    } catch (error) {
+      Log.warning('Hanime', 'Favorite panel failed: ${error.runtimeType}');
+      if (context.mounted) showToast(message: '本地收藏操作失败，请重试');
+    }
+  }
+
+  @override
+  FavoriteItem toLocalFavoriteItem() => FavoriteItem(
+      target: video.id,
+      name: video.title,
+      coverPath: video.cover,
+      author: video.subTitle,
+      type: FavoriteType(hanimeKey.hashCode),
+      tags: video.tags);
+  @override
+  void tapOnTag(String value, String key) {
+    unawaited(Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => HanimeBrowsePage(tag: value, network: network))));
+  }
+
+  @override
+  Widget buildActions(
+          ComicPageLogic logic, BuildContext context, bool center) =>
+      Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          alignment: center ? WrapAlignment.center : WrapAlignment.start,
+          children: [
+            FilledButton.icon(
+                onPressed: opening || video.sources.isEmpty
+                    ? null
+                    : () => unawaited(onPlay()),
+                icon: const Icon(Icons.play_arrow),
+                label: Text(video.sources.isEmpty ? '暂无可用视频源' : '播放')),
+            IconButton(
+                tooltip: '分享',
+                icon: const Icon(Icons.share),
+                onPressed: () => unawaited(
+                    Share.share('${video.title}\n${video.publicUrl}'))),
+            IconButton(
+                tooltip: '本地收藏',
+                onPressed: openFavoritePanel,
+                icon: const Icon(Icons.collections_bookmark_outlined)),
+          ]);
+
+  @override
+  Widget buildCover(BuildContext context, ComicPageLogic logic, double height,
+          double width) =>
+      InkWell(
+          onTap: opening || video.sources.isEmpty
+              ? null
+              : () => unawaited(onPlay()),
+          child: SizedBox(
+              width: width,
+              height: height,
+              child: cover == null
+                  ? const Icon(Icons.video_library_outlined)
+                  : AnimatedImage(
+                      image: CachedImageProvider(cover!,
+                          headers: hanimeImageHeaders),
+                      fit: BoxFit.contain)));
+
+  Widget _section(String title, List<HanimeVideoBrief> videos) =>
+      SliverMainAxisGroup(slivers: [
+        SliverToBoxAdapter(
+            child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(title,
+                    style: Theme.of(context).textTheme.titleMedium))),
+        SliverLayoutBuilder(builder: (context, constraints) {
+          final columns =
+              (constraints.crossAxisExtent / 260).floor().clamp(1, 5);
+          final width =
+              (constraints.crossAxisExtent - 32 - (columns - 1) * 16) / columns;
+          return SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverGrid.builder(
+                  itemCount: videos.length,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: columns,
+                      mainAxisExtent: width * 9 / 16 + 110,
+                      mainAxisSpacing: 12,
+                      crossAxisSpacing: 16),
+                  itemBuilder: (_, i) =>
+                      HanimeTile(video: videos[i], network: network)));
+        }),
+      ]);
+
+  @override
+  Widget? recommendationBuilder(HanimeVideo data) =>
+      SliverMainAxisGroup(slivers: [
+        if (data.series.isNotEmpty) _section('系列剧集', data.series),
+        if (data.related.isNotEmpty) _section('相关推荐', data.related),
+      ]);
+
+  @override
+  Widget build(BuildContext context) =>
+      StateBuilder<ComicPageLogic<HanimeVideo>>(
+          tag: tag,
+          init: ComicPageLogic<HanimeVideo>()..loading = false,
+          builder: (logic) {
+            logic.data = video;
+            return Scaffold(
+                body: RefreshIndicator(
+                    onRefresh: onRefresh,
+                    child: CustomScrollView(
+                        controller: logic.controller,
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        slivers: [
+                          SliverAppbar(title: const Text('Hanime'), actions: [
+                            IconButton(
+                                tooltip: '刷新',
+                                icon: const Icon(Icons.refresh),
+                                onPressed: opening
+                                    ? null
+                                    : () => unawaited(onRefresh()))
+                          ]),
+                          buildComicInfo(logic, context),
+                          buildTags(logic, context),
+                          ...buildIntroduction(context),
+                          ...buildRecommendation(context),
+                          SliverPadding(
+                              padding: EdgeInsets.only(
+                                  bottom: MediaQuery.paddingOf(context).bottom +
+                                      24)),
+                        ])));
+          });
+}

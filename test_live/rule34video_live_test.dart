@@ -9,6 +9,7 @@ import 'package:pica_comic/comic_source/built_in/rule34video.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/file_downloader.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/res.dart';
@@ -82,6 +83,9 @@ void main() {
     final oldSources = ComicSource.sources;
     final oldOverrides = HttpOverrides.current;
     final oldProxy = proxyHttpOverrides;
+    final oldJar = SingleInstanceCookieJar.instance;
+    SingleInstanceCookieJar.instance = null;
+    final jar = SingleInstanceCookieJar(':memory:');
     final evidence = <String, Object?>{'passed': false, 'stages': <String>[]};
     final stages = evidence['stages'] as List<String>;
     R34StreamRelay? relay;
@@ -149,7 +153,8 @@ void main() {
       stages.add('relay-range');
       stage = 'short-download';
       final file = File('${root.path}/video.mp4');
-      downloader = FileDownloader(source.url, file.path, await getProxy(),
+      downloader = FileDownloader(relay.uri.toString(), file.path, null,
+          client: ProxyHttpOverrides(null).createHttpClient(null),
           maxConcurrent: 1,
           resumeKey: 'r34-live:${video.number}:${source.label}',
           headers: const {
@@ -191,6 +196,8 @@ void main() {
     } finally {
       await downloader?.stop();
       await relay?.close();
+      jar.dispose();
+      SingleInstanceCookieJar.instance = oldJar;
       appdata = oldData;
       ComicSource.sources = oldSources;
       HttpOverrides.global = oldOverrides;

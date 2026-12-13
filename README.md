@@ -35,6 +35,8 @@ https://github.com/liyw0205/PicaComic
 - HTManga (`htmanga`)
 - nhentai (`nhentai`)
 
+内置视频源：MissAV、Rule34Video、Hanime (`hanime1.me`)，在设置中单独启用。
+
 以下远程 JavaScript 漫画源由配套的
 [pica_configs 仓库](https://github.com/liyw0205/pica_configs) 提供：
 
@@ -67,3 +69,4 @@ https://github.com/liyw0205/PicaComic
 项目源自 [wgh136/PicaComic](https://github.com/wgh136/PicaComic)。
 JM 图片重组算法参考 [JMComic-qt](https://github.com/tonquer/JMComic-qt)。
 标签翻译使用 [EhTagTranslation 数据库](https://github.com/EhTagTranslation/Database)。
+视频源协议参考 [HaRu](https://github.com/Hanestl/HaRu)，按本项目的网络、播放器与本地记录结构独立实现，见 [视频源参考记录](docs/video-sources.md)。

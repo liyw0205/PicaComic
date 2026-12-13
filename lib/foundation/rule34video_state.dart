@@ -31,11 +31,12 @@ class R34WatchState {
         'speed': speed,
       };
 
-  factory R34WatchState.fromJson(Object? value) {
+  factory R34WatchState.fromJson(Object? value,
+      {bool Function(String) validateId = isR34VideoId}) {
     if (value is! Map ||
         value['id'] is! String ||
         (value['id'] as String).length > 512 ||
-        !isR34VideoId(value['id'] as String) ||
+        !validateId(value['id'] as String) ||
         value['position'] is! int ||
         value['duration'] is! int ||
         value['quality'] is! String ||
@@ -60,12 +61,19 @@ class R34WatchState {
 /// Small, atomic playback preferences independent of enabled source instances.
 /// The original history database remains the owner of browsing/watched entries.
 class R34WatchStore {
-  R34WatchStore(this.path, {this.limit = 500}) {
+  R34WatchStore(this.path,
+      {this.limit = 500,
+      this.validateId = isR34VideoId,
+      String Function(String)? identity})
+      : _identity = identity ?? _r34Identity {
     if (limit <= 0) throw ArgumentError.value(limit, 'limit');
   }
 
   final String path;
   final int limit;
+  final bool Function(String) validateId;
+  final String Function(String) _identity;
+  static String _r34Identity(String id) => id.split('/').first;
   final _entries = <String, R34WatchState>{};
   final _owners = <String, Object>{};
   Future<void>? _loading;
@@ -79,10 +87,10 @@ class R34WatchStore {
   }
 
   String _number(String id) {
-    if (id.length > 512 || !isR34VideoId(id)) {
+    if (id.length > 512 || !validateId(id)) {
       throw const FormatException('Invalid video ID');
     }
-    return id.split('/').first;
+    return _identity(id);
   }
 
   Future<void> _load() => _loading ??= _read().catchError((Object error) {
@@ -103,7 +111,7 @@ class R34WatchStore {
       }
       for (final item
           in (json['items'] as List).take(limit).toList().reversed) {
-        final entry = R34WatchState.fromJson(item);
+        final entry = R34WatchState.fromJson(item, validateId: validateId);
         _entries[_number(entry.id)] = entry;
       }
     } on FormatException {
@@ -133,7 +141,7 @@ class R34WatchStore {
   }
 
   Future<void> save(R34WatchState state, Object owner) async {
-    R34WatchState.fromJson(state.toJson());
+    R34WatchState.fromJson(state.toJson(), validateId: validateId);
     await _load();
     final operation = _tail.then((_) async {
       if (!owns(state.id, owner)) return;

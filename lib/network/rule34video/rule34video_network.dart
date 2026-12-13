@@ -6,8 +6,10 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/def.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/network/video/playback_source.dart';
 
 import 'models.dart';
 import 'parser.dart';
@@ -15,7 +17,7 @@ import 'parser.dart';
 typedef R34PageLoader = Future<Res<String>> Function(
     String url, CancelToken? cancelToken);
 
-class Rule34VideoNetwork {
+class Rule34VideoNetwork implements VideoPlaybackSource {
   Rule34VideoNetwork()
       : _source = ComicSource.find(rule34videoKey),
         _epoch = ComicSource.find(rule34videoKey)?.requestEpoch.value,
@@ -74,6 +76,13 @@ class Rule34VideoNetwork {
   static const topRatedPath = '/top-rated/';
   static const unavailableMessage = '漫画源已关闭或已变更';
 
+  @override
+  String get referer => '$baseUrl/';
+  @override
+  bool acceptsVideoId(String id) => isR34VideoId(id);
+  @override
+  String playbackIdentity(String id) => id.split('/').first;
+
   static Future<Res<String>> _loadPage(
       String url, CancelToken? cancelToken) async {
     try {
@@ -90,6 +99,8 @@ class Rule34VideoNetwork {
         cancelToken: cancelToken,
       );
       return Res(response.data);
+    } on CloudflareException catch (error) {
+      return Res.error(error.toString());
     } on DioException catch (error) {
       if (error.response?.statusCode == 404) {
         return const Res.error('Not found');

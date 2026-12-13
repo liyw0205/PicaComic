@@ -1,6 +1,11 @@
 // Adapted from Et3rW/PicaComic at 06ff90f6 (MIT; see LICENSE).
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/network/base_comic.dart';
+import 'package:pica_comic/foundation/def.dart';
+import 'package:pica_comic/network/video/playback_source.dart';
+
+typedef R34VideoSource = VideoStream;
+typedef R34Timeline = VideoTimeline;
 
 const rule34videoKey = 'rule34video';
 
@@ -43,28 +48,7 @@ class R34Link {
   int get hashCode => Object.hash(name, path);
 }
 
-class R34VideoSource {
-  const R34VideoSource(this.label, this.url);
-
-  final String label;
-  final String url;
-
-  int get height {
-    final match = RegExp(r'(\d+)\s*([kKpP]?)').firstMatch(label);
-    if (match == null) return 0;
-    final number = int.parse(match[1]!);
-    if (match[2]!.toLowerCase() != 'k') return number;
-    return number == 2 ? 1440 : number * 540;
-  }
-
-  Map<String, dynamic> toJson() => {'label': label, 'url': url};
-
-  R34VideoSource.fromJson(Map<String, dynamic> json)
-      : label = json['label'] as String,
-        url = json['url'] as String;
-}
-
-class R34Video with HistoryMixin {
+class R34Video with HistoryMixin implements PlayableVideo {
   R34Video({
     required this.id,
     required this.title,
@@ -97,6 +81,16 @@ class R34Video with HistoryMixin {
   final R34Timeline? timeline;
 
   String get number => id.split('/').first;
+
+  @override
+  String get sourceKey => rule34videoKey;
+  @override
+  String get publicUrl => 'https://rule34video.com/video/$id/';
+  @override
+  Map<String, String> get imageHeaders => const {
+        'User-Agent': webUA,
+        'Referer': 'https://rule34video.com/',
+      };
 
   @override
   String? get subTitle => artists.isNotEmpty
@@ -172,20 +166,6 @@ class R34Video with HistoryMixin {
       categories: links('categories'),
       tags: links('tags'),
     );
-  }
-}
-
-class R34Timeline {
-  const R34Timeline(this.urlTemplate, this.interval, this.count);
-
-  final String urlTemplate;
-  final int interval;
-  final int count;
-
-  String? at(Duration position) {
-    if (interval <= 0 || count <= 0 || position.isNegative) return null;
-    final index = (position.inSeconds ~/ interval + 1).clamp(1, count);
-    return urlTemplate.replaceAll('{time}', '$index');
   }
 }
 

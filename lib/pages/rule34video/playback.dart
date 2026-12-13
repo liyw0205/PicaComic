@@ -4,8 +4,9 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/widgets.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
-import 'package:pica_comic/network/rule34video/models.dart';
+import 'package:pica_comic/network/video/playback_source.dart';
 import 'package:pica_comic/network/rule34video/rule34video_network.dart';
 import 'package:pica_comic/network/rule34video/stream_relay.dart';
 import 'package:video_player/video_player.dart';
@@ -25,7 +26,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
     String initialQuality = '',
     Duration initialPosition = Duration.zero,
     double initialSpeed = 1,
-    Rule34VideoNetwork? network,
+    VideoPlaybackSource? network,
     vp.VideoPlayerPlatform? platform,
     R34RelayFactory? relayFactory,
     this.timeout = const Duration(seconds: 30),
@@ -33,12 +34,12 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
         _speed = speeds.contains(initialSpeed) ? initialSpeed : 1,
         _network = network ?? Rule34VideoNetwork(),
         _platform = platform ?? vp.VideoPlayerPlatform.instance,
-        _relayFactory = relayFactory ?? R34StreamRelay.start,
+        _relayFactory = relayFactory,
         super(VideoPlayerValue(
             duration: Duration.zero,
             position:
                 initialPosition.isNegative ? Duration.zero : initialPosition)) {
-    if (!isR34VideoId(id) || timeout <= Duration.zero) {
+    if (!_network.acceptsVideoId(id) || timeout <= Duration.zero) {
       throw ArgumentError('Invalid playback identity or timeout');
     }
     _network.availabilityChanges?.addListener(_sourceChanged);
@@ -51,10 +52,11 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
   final String localQuality;
   final bool allowNetwork;
   final Duration timeout;
-  final Rule34VideoNetwork _network;
+  final VideoPlaybackSource _network;
   final vp.VideoPlayerPlatform _platform;
-  final R34RelayFactory _relayFactory;
-  R34Video? video;
+  final R34RelayFactory? _relayFactory;
+  PlayableVideo? video;
+  CloudflareException? challenge;
   bool loading = false;
   bool isLocal = false;
   bool hasPlayed = false;
@@ -105,6 +107,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
     _requests?.cancel();
     final requests = CancelToken();
     _requests = requests;
+    challenge = null;
     final old = _handle;
     _handle = null;
     loading = true;
@@ -138,7 +141,19 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
         final fresh =
             await _network.getVideo(id, cancelToken: requests).timeout(timeout);
         if (!_current(run)) return;
-        if (fresh.error || fresh.data.number != id.split('/').first) {
+        if (fresh.error) {
+          final verification =
+              CloudflareException.fromString(fresh.errorMessage ?? '');
+          final uri = Uri.tryParse(verification?.url ?? '');
+          if (uri?.hasAuthority == true &&
+              uri!.userInfo.isEmpty &&
+              uri.origin == Uri.parse(_network.referer).origin) {
+            challenge = verification;
+          }
+          throw StateError('Video unavailable');
+        }
+        if (_network.playbackIdentity(fresh.data.id) !=
+            _network.playbackIdentity(id)) {
           throw StateError('Video unavailable');
         }
         video = fresh.data;
@@ -147,7 +162,10 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
         if (source == null) throw const FormatException('Missing stream');
         _quality = source.label;
         // Keep ownership of a relay even if opening it completes after timeout.
-        relay = await _relayFactory(Uri.parse(source.url)).then((opened) async {
+        final target = Uri.parse(source.url);
+        relay = await (_relayFactory?.call(target) ??
+                R34StreamRelay.start(target, referer: _network.referer))
+            .then((opened) async {
           if (!_current(run) || requests.isCancelled) await opened.close();
           return opened;
         }).timeout(timeout);

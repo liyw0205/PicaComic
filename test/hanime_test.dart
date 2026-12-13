@@ -1,0 +1,379 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/built_in/hanime.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/comic_source/contract.dart';
+import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/app_page_route.dart';
+import 'package:pica_comic/foundation/data_maintenance.dart';
+import 'package:pica_comic/foundation/hanime_state.dart';
+import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/rule34video_state.dart';
+import 'package:pica_comic/foundation/settings_schema.dart';
+import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/network/hanime/hanime_network.dart';
+import 'package:pica_comic/network/hanime/models.dart';
+import 'package:pica_comic/network/hanime/parser.dart';
+import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/rule34video/stream_relay.dart';
+import 'package:pica_comic/pages/hanime/browse_page.dart';
+import 'package:pica_comic/pages/hanime/video_page.dart';
+import 'package:pica_comic/pages/favorites/local_favorites.dart';
+import 'package:pica_comic/pages/rule34video/playback.dart';
+import 'package:pica_comic/pages/rule34video/viewing_session.dart';
+import 'package:pica_comic/tools/translations.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/rule34video_player_fakes.dart';
+
+String _card(String id, String title) => '''
+<div class="search-doujin-videos" title="$title">
+  <a class="overlay" href="/watch?v=$id"></a>
+  <img src="https://media.test/image/icon/card_doujin_background.jpg">
+  <img src="https://media.test/$id.jpg">
+  <div class="card-mobile-title">$title</div>
+  <div class="card-mobile-duration">12:34</div>
+  <a class="card-mobile-user" href="/search?query=artist">Artist $id</a>
+</div>''';
+
+String _list() => '''<main>
+<div class="home-rows-videos-wrapper">${_card('42', 'First')}</div>
+<div class="home-rows-videos-wrapper">${_card('43', 'Second')}${_card('42', 'First')}</div>
+<ul class="pagination"><li><a href="?page=3">3</a></li></ul>
+</main>''';
+
+String _detail({bool streams = true}) => '''
+<link rel="canonical" href="https://hanime1.me/watch?v=42">
+<h3 id="shareBtn-title">Test video</h3>
+<video id="player">${streams ? '''
+<source src="https://media.test/video-720p.mp4?token=private" size="720">
+<source data-src="https://media.test/video-1080p.mp4?token=private" size="1080">
+<source src="https://media.test/video.m3u8" size="2160">
+''' : ''}</video>
+<div class="video-description-panel"><div class="video-caption-text">Description</div></div>
+<div class="video-tags"><a href="/search?tags%5B%5D=Tag">Tag <span>(42)</span></a></div>
+<div id="playlist-scroll">${_card('42', 'Test video')}${_card('43', 'Episode two')}</div>
+<div id="related-tabcontent">${_card('43', 'Episode two')}${_card('44', 'Related video')}</div>
+''';
+
+class _Routes extends NavigatorObserver {
+  final pages = <AppPageRoute>[];
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is AppPageRoute) pages.add(route);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Appdata oldData;
+  late List<ComicSource> oldSources;
+  late Directory root;
+
+  setUpAll(() async {
+    root = await Directory.systemTemp.createTemp('hanime-');
+    App.dataPath = root.path;
+    AppTranslation.translations = const {};
+  });
+  tearDownAll(() => root.delete(recursive: true));
+  setUp(() {
+    oldData = appdata;
+    oldSources = ComicSource.sources;
+    appdata = Appdata()..settings[82] = '000000';
+    appdata.appSettings.setComicSourceEnabled(hanimeKey, true);
+    ComicSource.sources = [hanime];
+    SharedPreferences.setMockInitialValues({});
+  });
+  tearDown(() {
+    hanime.invalidateRequests();
+    appdata = oldData;
+    ComicSource.sources = oldSources;
+  });
+
+  test('source registers specialized pages and safe numeric identities', () {
+    expect(ComicSourceContract.validateDefinition(hanime), isEmpty);
+    expect(hanime.loadComicPages, isNull);
+    expect(hanime.searchPageData!.createSession, isNotNull);
+    for (final input in ['42', '/watch?v=42', hanimeVideoUrl('42')]) {
+      expect(hanimeIdOf(input), '42');
+    }
+    for (final input in [
+      '0',
+      '42/slug',
+      '//other.test/watch?v=42',
+      'https://hanime1.me@other.test/watch?v=42',
+      '/watch?v=42&v=43',
+      '/watch?v=42#fragment'
+    ]) {
+      expect(hanimeIdOf(input), isNull, reason: input);
+    }
+    expect(hanimeHistoryId('hanime:42'), '42');
+    expect(hanimeHistoryId('rule34video:42/slug'), isNull);
+    expect(hanimeHistoryId('hanime:${hanimeVideoUrl('42')}'), isNull);
+    final video = HanimeParser.video(_detail(), '42');
+    final favorite = FavoriteItem.fromBaseComic(video.brief);
+    expect(favorite.target, '42');
+    expect(favorite.type, FavoriteType(hanimeKey.hashCode));
+    expect(video.target, 'hanime:42');
+    expect(video.historyType.name, 'Hanime');
+  });
+
+  test('old settings migrate with Hanime disabled and preserve source bits',
+      () {
+    final defaults = Appdata().settings;
+    for (var bits = 0; bits < 64; bits++) {
+      final flags = bits.toRadixString(2).padLeft(6, '0');
+      appdata.settings = SettingsSchema.decode(
+          defaults.take(hanimeEnabledSettingIndex).toList()..[82] = flags,
+          defaults,
+          strict: true);
+      expect(appdata.appSettings.isComicSourceEnabled(hanimeKey), isFalse);
+      appdata.appSettings.setComicSourceEnabled(hanimeKey, true);
+      expect(appdata.settings[82], flags);
+      expect(appdata.settings[rule34videoEnabledSettingIndex], '0');
+      expect(appdata.appSettings.isComicSourceEnabled(hanimeKey), isTrue);
+    }
+    final invalid = List.of(defaults)..[hanimeEnabledSettingIndex] = 'yes';
+    expect(SettingsSchema.decode(invalid, defaults)[hanimeEnabledSettingIndex],
+        '0');
+    expect(() => SettingsSchema.decode(invalid, defaults, strict: true),
+        throwsFormatException);
+  });
+
+  test(
+      'list parses overlay cards across sections without titles or covers leaking',
+      () {
+    final (videos, last) =
+        HanimeParser.list(_list(), Uri.parse('$hanimeBaseUrl/'));
+    expect(videos.map((v) => v.id), ['42', '43']);
+    expect(videos.map((v) => v.title), ['First', 'Second']);
+    expect(videos.map((v) => v.cover),
+        ['https://media.test/42.jpg', 'https://media.test/43.jpg']);
+    expect(videos.first.duration, '12:34');
+    expect(videos.last.info, 'Artist 43');
+    expect(last, 3);
+    const directCards = '''<div class="home-rows-videos-wrapper">
+    <a href="/watch?v=51"><img src="/51.jpg"><div class="home-rows-videos-title">One</div></a>
+    <a href="/watch?v=52"><img src="/52.jpg"><div class="home-rows-videos-title">Two</div></a>
+    </div>''';
+    expect(
+        HanimeParser.list(directCards, Uri.parse('$hanimeBaseUrl/'))
+            .$1
+            .map((v) => v.title),
+        ['One', 'Two']);
+  });
+
+  test('canonical may omit pagination while wrong document identities fail',
+      () {
+    final target = Uri.parse('$hanimeBaseUrl/search?query=test&page=2');
+    expect(
+        HanimeParser.list(
+                '<link rel="canonical" href="$hanimeBaseUrl/search?query=test">${_list()}',
+                target)
+            .$1,
+        hasLength(2));
+    for (final canonical in [
+      '$hanimeBaseUrl/',
+      '$hanimeBaseUrl/search?query=other',
+      'https://other.test/search?query=test'
+    ]) {
+      expect(
+          () => HanimeParser.list(
+              '<link rel="canonical" href="$canonical">${_list()}', target),
+          throwsFormatException);
+    }
+    expect(
+        () => HanimeParser.video(
+            _detail().replaceFirst('watch?v=42', 'watch?v=43'), '42'),
+        throwsFormatException);
+    expect(() => HanimeParser.list('<html>Error</html>', target),
+        throwsFormatException);
+    expect(HanimeParser.list('<div class="search-results"></div>', target).$1,
+        isEmpty);
+  });
+
+  test(
+      'detail extracts fresh MP4 qualities and separate series and recommendations',
+      () {
+    final video = HanimeParser.video(_detail(), '42');
+    expect(video.title, 'Test video');
+    expect(video.sources.map((v) => v.height), [720, 1080]);
+    expect(video.sources.last.url, contains('token=private'));
+    expect(video.description, 'Description');
+    expect(video.tags, ['Tag']);
+    expect(video.series.map((v) => v.id), ['43']);
+    expect(video.related.map((v) => v.id), ['44']);
+    expect(HanimeParser.video(_detail(streams: false), '42').sources, isEmpty);
+  });
+
+  test('network sends site values and distinguishes CF from ordinary failures',
+      () async {
+    late Uri requested;
+    var body = _list();
+    final network = HanimeNetwork(loader: (uri, token) async {
+      requested = uri;
+      return Res(body);
+    });
+    final list = await network.getList(2,
+        keyword: 'test value', genre: '裏番', sort: '最新上傳', tag: 'Tag');
+    expect(list.error, isFalse);
+    expect(requested.path, '/search');
+    expect(requested.queryParameters, {
+      'page': '2',
+      'query': 'test value',
+      'genre': '裏番',
+      'sort': '最新上傳',
+      'tags[]': 'Tag'
+    });
+    expect(list.subData, 3);
+    body =
+        '<html><title>Just a moment...</title><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></html>';
+    final challenge = await network.getList(1);
+    expect(CloudflareException.fromString(challenge.errorMessage!), isNotNull);
+    final badGateway = await HanimeNetwork(
+        loader: (_, __) async => const Res.error('HTTP 502')).getList(1);
+    expect(badGateway.errorMessage, 'HTTP 502');
+    expect(CloudflareException.fromString(badGateway.errorMessage!), isNull);
+  });
+
+  test('disabled or replaced source cancels and cannot revive a late response',
+      () async {
+    final pending = Completer<Res<String>>();
+    late CancelToken request;
+    var calls = 0;
+    final network = HanimeNetwork(loader: (_, token) {
+      calls++;
+      request = token;
+      return pending.future;
+    });
+    final result = network.getList(1);
+    appdata.appSettings.setComicSourceEnabled(hanimeKey, false);
+    hanime.invalidateRequests();
+    expect(request.isCancelled, isTrue);
+    appdata.appSettings.setComicSourceEnabled(hanimeKey, true);
+    pending.complete(Res(_list()));
+    expect((await result).error, isTrue);
+    expect((await network.getList(1)).error, isTrue);
+    expect(calls, 1);
+    ComicSource.sources = [];
+    expect(
+        (await HanimeNetwork(loader: (_, __) async {
+          fail('Disabled source must not fetch');
+        }).getList(1))
+            .error,
+        isTrue);
+  });
+
+  test(
+      'numeric Hanime IDs play through shared engine and persist independent history',
+      () async {
+    final history = HistoryManager.create();
+    await history.init(
+        databasePath: '${root.path}/history.db', importLegacy: false);
+    final network = HanimeNetwork(loader: (_, __) async => Res(_detail()));
+    final platform = FakeR34Platform();
+    final playback = R34Playback(
+        id: '42',
+        network: network,
+        platform: platform,
+        initialPosition: const Duration(seconds: 12),
+        relayFactory: (target) =>
+            R34StreamRelay.start(target, userAgent: 'Fixture'));
+    final video = HanimeParser.video(_detail(), '42');
+    final store = hanimeWatchStore;
+    final session = R34ViewingSession(video, store, history);
+    try {
+      await history
+          .addBrowsingHistory(History.fromModel(model: video, ep: 0, page: 0));
+      await playback.load();
+      expect(playback.value.isInitialized, isTrue);
+      expect(playback.value.isPlaying, isTrue);
+      expect(playback.quality, '1080p');
+      expect(playback.value.position.inSeconds, 12);
+      expect(Uri.parse(platform.sources.single.uri!).host, '127.0.0.1');
+      expect(platform.sources.single.uri!, isNot(contains('private')));
+      playback.hasPlayed = true;
+      playback.value =
+          playback.value.copyWith(position: const Duration(seconds: 20));
+      session.observe(playback);
+      await session.close();
+      expect(history.getPage().single.target, 'hanime:42');
+      expect(history.getPage(browsing: true).single.type.name, 'Hanime');
+      final reopened = R34WatchStore(store.path,
+          validateId: isHanimeId, identity: (id) => id);
+      expect((await reopened.read('42'))!.position.inSeconds, 20);
+      expect(
+          await R34WatchStore('${root.path}/rule34video_playback.json')
+              .read('42/fixture'),
+          isNull);
+      expect(await File(store.path).readAsString(), isNot(contains('token')));
+    } finally {
+      await playback.close();
+      playback.dispose();
+      await session.close();
+      await DataMaintenance.waitForIdle();
+      history.close();
+    }
+  });
+
+  testWidgets('detail uses shared comic layout and disables missing streams',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+        home: HanimeVideoPage(
+            id: '42',
+            network: HanimeNetwork(
+                loader: (_, __) async => Res(_detail(streams: false)
+                    .replaceAll(RegExp(r'<img[^>]*>'), ''))))));
+    await tester.pumpAndSettle();
+    expect(find.text('Test video'), findsOneWidget);
+    expect(find.byTooltip('本地收藏'), findsOneWidget);
+    expect(find.byTooltip('分享'), findsOneWidget);
+    final button = tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, '暂无可用视频源'));
+    expect(button.onPressed, isNull);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('source builders provide video browsing and categories',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) {
+      expect(hanime.explorePages.single.overridePageBuilder!(context),
+          isA<HanimeBrowsePage>());
+      expect(hanime.categoryData!.overridePageBuilder!(context),
+          isA<HanimeCategoryPage>());
+      expect(hanime.comicPageBuilder!(context, hanimeVideoUrl('42'), null),
+          isA<HanimeVideoPage>());
+      return const SizedBox();
+    })));
+  });
+
+  testWidgets('favorite read opens Hanime detail instead of comic chapters',
+      (tester) async {
+    final observer = _Routes();
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        navigatorObservers: [observer],
+        home: const Scaffold()));
+    final favorite =
+        FavoriteItem.fromBaseComic(HanimeParser.video(_detail(), '42').brief);
+    expect(favorite.canDownload, isFalse);
+    final opening =
+        LocalFavoriteTile(favorite, 'Videos', () {}, true).readComic();
+    expect(observer.pages, hasLength(1));
+    final page =
+        observer.pages.single.builder(App.globalContext!) as HanimeVideoPage;
+    expect(page.id, '42');
+    App.navigatorKey.currentState!.pop();
+    await opening;
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+}

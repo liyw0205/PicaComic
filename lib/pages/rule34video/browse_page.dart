@@ -146,7 +146,7 @@ class _R34VideoListPageState extends State<R34VideoListPage> {
               ]),
             ),
             Expanded(
-              child: _R34PagedGrid<R34VideoBrief>(
+              child: VideoPagedGrid<R34VideoBrief>(
                 key: ValueKey((network, widget.path, widget.keyword, sort)),
                 load: (page, token) => widget.keyword == null
                     ? network.getList(widget.path, page,
@@ -234,7 +234,7 @@ class _R34CategoryPageState extends State<R34CategoryPage> {
       appBar: AppBar(title: Text('分类'.tl)),
       body: R34NetworkScope(
           network: client,
-          child: _R34PagedGrid<R34Category>(
+          child: VideoPagedGrid<R34Category>(
             key: ValueKey(client),
             load: (page, token) =>
                 client.getCategories(page, cancelToken: token),
@@ -304,7 +304,7 @@ class _R34SearchResultsState extends State<R34SearchResults> {
     final network = widget.network ?? _defaultNetwork;
     return R34NetworkScope(
       network: network,
-      child: _R34PagedGrid<R34VideoBrief>(
+      child: VideoPagedGrid<R34VideoBrief>(
         key: ValueKey((widget.keyword, widget.sort, network)),
         header: widget.header,
         load: (page, token) => network.search(widget.keyword, page,
@@ -432,8 +432,8 @@ class _MediaTile extends StatelessWidget {
       );
 }
 
-class _R34PagedGrid<T> extends StatefulWidget {
-  const _R34PagedGrid(
+class VideoPagedGrid<T> extends StatefulWidget {
+  const VideoPagedGrid(
       {required this.load,
       required this.identity,
       required this.tile,
@@ -448,10 +448,10 @@ class _R34PagedGrid<T> extends StatefulWidget {
   final Widget? header;
 
   @override
-  State<_R34PagedGrid<T>> createState() => _R34PagedGridState<T>();
+  State<VideoPagedGrid<T>> createState() => _R34PagedGridState<T>();
 }
 
-class _R34PagedGridState<T> extends State<_R34PagedGrid<T>> {
+class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
   final _scroll = ScrollController();
   List<T>? _items;
   String? _error;
@@ -561,13 +561,21 @@ class _R34PagedGridState<T> extends State<_R34PagedGrid<T>> {
         padding: const EdgeInsets.all(16),
         child: Column(children: [
           if (_error != null) ...[
-            Text(_error!, textAlign: TextAlign.center),
-            TextButton.icon(
-              key: const Key('r34-retry'),
-              icon: const Icon(Icons.refresh),
-              label: Text('重试'.tl),
-              onPressed: _loading ? null : () => unawaited(_load(_failedPage)),
-            ),
+            if (_error!.contains('CloudflareException:'))
+              NetworkError(
+                  message: _error!,
+                  withAppbar: false,
+                  retry: () => unawaited(_load(_failedPage)))
+            else
+              Text(_error!, textAlign: TextAlign.center),
+            if (!_error!.contains('CloudflareException:'))
+              TextButton.icon(
+                key: const Key('r34-retry'),
+                icon: const Icon(Icons.refresh),
+                label: Text('重试'.tl),
+                onPressed:
+                    _loading ? null : () => unawaited(_load(_failedPage)),
+              ),
           ] else if (_loading)
             const CircularProgressIndicator()
           else if (!_end)

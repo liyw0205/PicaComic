@@ -76,6 +76,7 @@ class SettingsSchema {
       103,
       rule34videoEnabledSettingIndex,
       missavEnabledSettingIndex,
+      hanimeEnabledSettingIndex,
       ReaderSettingsData.statusIndex,
     ]) {
       range(i, 0, 1);

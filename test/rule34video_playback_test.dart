@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
@@ -82,6 +83,21 @@ void main() {
     expect(playback.hasPlayed, isFalse);
     await playback.close();
     expect(platform.disposed, [1]);
+  });
+
+  test('metadata challenge retains verification entry and clears after retry',
+      () async {
+    network.loader = () async => Res.error(
+        const CloudflareException('https://rule34video.com/video/42/fixture/')
+            .toString());
+    await playback.load();
+    expect(playback.value.hasError, isTrue);
+    expect(playback.challenge, isNotNull);
+    expect(platform.sources, isEmpty);
+    network.loader = null;
+    await playback.load();
+    expect(playback.challenge, isNull);
+    expect(playback.value.isPlaying, isTrue);
   });
 
   test('local files open offline without metadata or relay requests', () async {

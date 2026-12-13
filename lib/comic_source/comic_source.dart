@@ -28,6 +28,7 @@ import 'built_in/missav.dart';
 import 'built_in/nhentai.dart';
 import 'built_in/picacg.dart';
 import 'built_in/rule34video.dart';
+import 'built_in/hanime.dart';
 
 part 'category.dart';
 
@@ -71,6 +72,7 @@ class ComicSource {
     htManga,
     picacg,
     missav,
+    hanime,
     rule34video
   ];
 

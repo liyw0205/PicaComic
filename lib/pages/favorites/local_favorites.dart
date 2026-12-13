@@ -13,6 +13,9 @@ import 'package:flutter/material.dart';
 import 'package:pica_comic/tools/tags_translation.dart';
 import 'package:pica_comic/pages/download_page.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
+import 'package:pica_comic/network/hanime/hanime_network.dart';
+import 'package:pica_comic/network/hanime/models.dart';
+import 'package:pica_comic/pages/hanime/video_page.dart';
 import 'package:pica_comic/network/rule34video/rule34video_network.dart';
 import 'package:pica_comic/pages/rule34video/video_page.dart';
 import 'main_favorites_page.dart';
@@ -32,7 +35,13 @@ import '../../network/picacg_network/methods.dart';
 import '../../tools/io_tools.dart';
 
 extension LocalFavoritesExt on FavoriteItem {
+  bool get canDownload => type.key != hanimeKey.hashCode;
+
   void addDownload() {
+    if (!canDownload) {
+      showToast(message: '此来源暂不支持下载');
+      return;
+    }
     if (DownloadManager().isExists(toDownloadId())) {
       return;
     }
@@ -54,6 +63,14 @@ extension LocalFavoritesExt on FavoriteItem {
       tags = [...res.data.artists, ...res.data.categories, ...res.data.tags]
           .map((link) => link.name)
           .toList();
+      coverPath = res.data.cover;
+    } else if (type.key == hanimeKey.hashCode) {
+      if (!available) return false;
+      final res = await HanimeNetwork().getVideo(target);
+      if (res.error) return false;
+      name = res.data.title;
+      author = res.data.subTitle;
+      tags = res.data.tags;
       coverPath = res.data.cover;
     } else if (type.comicType == ComicType.picacg) {
       var res = await PicacgNetwork().getComicInfo(target);
@@ -612,13 +629,14 @@ class LocalFavoriteTile extends ComicTile {
           text: "编辑标签".tl,
           onClick: editTags,
         ),
-        DesktopMenuEntry(
-          text: "下载".tl,
-          onClick: () {
-            comic.addDownload();
-            showToast(message: "已添加下载任务".tl);
-          },
-        ),
+        if (comic.canDownload)
+          DesktopMenuEntry(
+            text: "下载".tl,
+            onClick: () {
+              comic.addDownload();
+              showToast(message: "已添加下载任务".tl);
+            },
+          ),
         DesktopMenuEntry(
           text: "更新漫画信息".tl,
           onClick: () {
@@ -707,15 +725,16 @@ class LocalFavoriteTile extends ComicTile {
                         editTags();
                       },
                     ),
-                    ListTile(
-                      leading: const Icon(Icons.download),
-                      title: Text("下载".tl),
-                      onTap: () {
-                        App.globalBack();
-                        comic.addDownload();
-                        showToast(message: "已添加下载任务".tl);
-                      },
-                    ),
+                    if (comic.canDownload)
+                      ListTile(
+                        leading: const Icon(Icons.download),
+                        title: Text("下载".tl),
+                        onTap: () {
+                          App.globalBack();
+                          comic.addDownload();
+                          showToast(message: "已添加下载任务".tl);
+                        },
+                      ),
                     ListTile(
                       leading: const Icon(Icons.update),
                       title: Text("更新漫画信息".tl),
@@ -753,6 +772,15 @@ class LocalFavoriteTile extends ComicTile {
     bool cancel = false;
     LoadingDialogController? controller;
     try {
+      if (comic.type.key == hanimeKey.hashCode) {
+        if (comic.available) {
+          await App.globalContext!.to<void>(
+              () => HanimeVideoPage(id: comic.target, cover: comic.coverPath));
+        } else {
+          showToast(message: '无效的漫画'.tl);
+        }
+        return;
+      }
       if (comic.type.key == rule34videoKey.hashCode) {
         final local = await findR34DownloadedVideo(comic.target);
         if (local != null) {
@@ -1351,7 +1379,9 @@ Future<void> checkFolder(String name) async {
             available = false;
           }
         default:
-          var res = await comic.type.comicSource.loadComicInfo!(comic.target);
+          final res = comic.type.key == hanimeKey.hashCode
+              ? await HanimeNetwork().getVideo(comic.target)
+              : await comic.type.comicSource.loadComicInfo!(comic.target);
           if (res.error && !res.errorMessageWithoutNull.contains("404")) {
             networkError++;
           } else if (res.error) {

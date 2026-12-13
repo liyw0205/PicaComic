@@ -191,6 +191,19 @@ void main() {
     return _Task(video, callbacks: callbacks);
   }
 
+  test('media relay uses the configured proxy without resetting global proxy',
+      () async {
+    final previous = HttpOverrides.current;
+    final task = await prepareTask(
+        fixtureVideo(url: 'http://media.test/video.mp4?token=fresh'));
+    task.proxyLoader = () async => '127.0.0.1:${server.port}';
+    enqueue(task);
+    await until(() => manager.downloading.isEmpty);
+    expect(await File('${task.path}/video.mp4').readAsBytes(), bytes);
+    expect(requests, isNotEmpty);
+    expect(HttpOverrides.current, same(previous));
+  });
+
   test('partial transfer survives queue restart with a newly issued URL',
       () async {
     bytes = fixtureMp4(1024 * 1024);

@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/rule34video_state.dart';
-import 'package:pica_comic/network/rule34video/models.dart';
+import 'package:pica_comic/network/video/playback_source.dart';
 
 import 'playback.dart';
 
@@ -12,7 +12,7 @@ class R34ViewingSession {
       {this.interval = const Duration(seconds: 5)})
       : _owner = store.claim(video.id);
 
-  final R34Video video;
+  final PlayableVideo video;
   final R34WatchStore store;
   final HistoryManager history;
   final Duration interval;

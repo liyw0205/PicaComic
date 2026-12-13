@@ -10,6 +10,7 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/network/hanime/models.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'image_favorite_metadata.dart';
 import 'local_library/library.dart';
@@ -55,6 +56,7 @@ final class HistoryType {
   String get name {
     if (value == rule34videoKey.hashCode) return 'Rule34Video';
     if (value == missavKey.hashCode) return 'MissAV';
+    if (value == hanimeKey.hashCode) return 'Hanime';
     if (this == localFolder) return '本地漫画';
     if (value >= 0 && value <= 5) {
       return ["picacg", "ehentai", "jm", "hitomi", "htmanga", "nhentai"][value];

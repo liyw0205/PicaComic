@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/rule34video/stream_relay.dart';
 
@@ -137,6 +138,95 @@ void main() {
     expect(headStatus, 200);
     expect(headBytes, isEmpty);
     expect(headHeaders.contentLength, 4);
+  });
+
+  test('media requests reuse session cookies and the verified browser UA',
+      () async {
+    final jar = CookieJarSql(':memory:');
+    final target = Uri.parse('https://entry.test/video');
+    jar.saveFromResponse(target, [
+      Cookie('session', 'fixture')..path = '/',
+      Cookie('otherPath', 'private')..path = '/account',
+    ]);
+    await relay.close();
+    relay = await R34StreamRelay.start(target,
+        client: _HttpsFixtureClient({'entry.test': origin.port}),
+        cookieJar: jar,
+        userAgent: 'Verified browser',
+        referer: 'https://entry.test/watch');
+    serve = (req) async {
+      expect(req.cookies.map((c) => c.name), ['session']);
+      expect(req.cookies.single.value, 'fixture');
+      expect(req.headers.value('Authorization'), isNull);
+      expect(req.headers.value('User-Agent'), 'Verified browser');
+      expect(req.headers.value('Referer'), 'https://entry.test/watch');
+      req.response.statusCode = 206;
+      req.response.headers.set('Content-Range', 'bytes 0-1/4');
+      req.response.add([1, 2]);
+      await req.response.close();
+    };
+    try {
+      final result = await request(headers: {
+        'Range': 'bytes=0-1',
+        'Cookie': 'injected=secret',
+        'Authorization': 'secret'
+      });
+      expect(result.$1, 206);
+      expect(result.$2, [1, 2]);
+    } finally {
+      await relay.close();
+      jar.dispose();
+    }
+  });
+
+  test('redirects reselect scoped cookies and retain new CDN cookies',
+      () async {
+    final jar = CookieJarSql(':memory:');
+    jar.saveFromResponse(Uri.parse('https://entry.test/'), [
+      Cookie('entrySession', 'private')..path = '/',
+    ]);
+    jar.saveFromResponse(Uri.parse('https://cdn.test/'), [
+      Cookie('cdnSession', 'fixture')..path = '/',
+    ]);
+    await relay.close();
+    relay = await R34StreamRelay.start(Uri.parse('https://entry.test/video'),
+        cookieJar: jar,
+        userAgent: 'Fixture browser',
+        client: _HttpsFixtureClient(
+            {'entry.test': origin.port, 'cdn.test': origin.port}));
+    serve = (req) async {
+      if (req.uri.path == '/video') {
+        expect(req.cookies.map((c) => c.name), ['entrySession']);
+        req.response.statusCode = 302;
+        req.response.headers.set('Location', 'https://cdn.test/redirect');
+      } else if (req.uri.path == '/redirect') {
+        expect(req.cookies.map((c) => c.name), ['cdnSession']);
+        req.response.statusCode = 302;
+        req.response.cookies.add(Cookie('media', 'fresh')..path = '/media');
+        req.response.headers.set('Location', '/media/final');
+      } else {
+        expect(req.cookies.map((c) => c.name),
+            unorderedEquals(['cdnSession', 'media']));
+        expect(req.headers.value('Range'), 'bytes=0-1');
+        req.response.statusCode = 206;
+        req.response.add([1, 2]);
+      }
+      await req.response.close();
+    };
+    try {
+      final result = await request(headers: {'Range': 'bytes=0-1'});
+      expect(result.$1, 206);
+      expect(result.$2, [1, 2]);
+      expect(received.length, 3);
+      expect(
+          jar
+              .loadForRequest(Uri.parse('https://entry.test/'))
+              .map((c) => c.name),
+          ['entrySession']);
+    } finally {
+      await relay.close();
+      jar.dispose();
+    }
   });
 
   test('unknown token, query, host, method and multi-range are rejected',

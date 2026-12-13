@@ -6,13 +6,23 @@ import 'dart:math';
 import 'package:pica_comic/foundation/def.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/http_client.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 
 import 'rule34video_network.dart';
 
 /// A single stream, not a general-purpose proxy. Credentials stay in memory.
 class R34StreamRelay {
-  R34StreamRelay._(this._target, this._client, this._server, this._path,
-      this._timeout, this._maxConnections) {
+  R34StreamRelay._(
+      this._target,
+      this._client,
+      this._server,
+      this._path,
+      this._timeout,
+      this._maxConnections,
+      this._referer,
+      this._cookieJar,
+      this._userAgent) {
     _server.listen((request) => unawaited(_serve(request)));
   }
 
@@ -22,6 +32,9 @@ class R34StreamRelay {
   final String _path;
   final Duration _timeout;
   final int _maxConnections;
+  final String _referer;
+  final CookieJarSql? _cookieJar;
+  final String _userAgent;
   final _requests = <HttpClientRequest>{};
   int _connections = 0;
   bool _closed = false;
@@ -31,6 +44,9 @@ class R34StreamRelay {
 
   static Future<R34StreamRelay> start(Uri target,
       {HttpClient? client,
+      String referer = '${Rule34VideoNetwork.baseUrl}/',
+      CookieJarSql? cookieJar,
+      String? userAgent,
       Duration timeout = const Duration(seconds: 20),
       int maxConnections = 4}) async {
     if (!{'http', 'https'}.contains(target.scheme) ||
@@ -49,6 +65,10 @@ class R34StreamRelay {
     client.autoUncompress = false;
     client.connectionTimeout = timeout;
     client.idleTimeout = timeout;
+    final jar = cookieJar ?? SingleInstanceCookieJar.instance;
+    final agent = userAgent ??
+        await savedCloudflareUserAgent(Uri.parse(referer)) ??
+        webUA;
     try {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.idleTimeout = timeout;
@@ -56,8 +76,8 @@ class R34StreamRelay {
       final token = base64Url
           .encode(List.generate(24, (_) => random.nextInt(256)))
           .replaceAll('=', '');
-      return R34StreamRelay._(
-          target, client, server, '/$token/video.mp4', timeout, maxConnections);
+      return R34StreamRelay._(target, client, server, '/$token/video.mp4',
+          timeout, maxConnections, referer, jar, agent);
     } catch (_) {
       client.close(force: true);
       rethrow;
@@ -112,9 +132,13 @@ class R34StreamRelay {
         }
         _requests.add(request);
         request.followRedirects = false;
-        request.headers.set(HttpHeaders.userAgentHeader, webUA);
-        request.headers
-            .set(HttpHeaders.refererHeader, '${Rule34VideoNetwork.baseUrl}/');
+        request.headers.set(HttpHeaders.userAgentHeader, _userAgent);
+        request.headers.set(HttpHeaders.refererHeader, _referer);
+        // Re-select cookies for every hop; never forward the entry host's
+        // session to a CDN that does not match its cookie domain and path.
+        final cookies = _cookieJar?.loadForRequest(target) ?? <Cookie>[];
+        final acceptResponseCookies = _cookieJar?.responseCookieGuard(target);
+        request.cookies.addAll(cookies);
         request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
         if (range != null) request.headers.set(HttpHeaders.rangeHeader, range);
         final ifRange = incoming.headers.value(HttpHeaders.ifRangeHeader);
@@ -122,6 +146,9 @@ class R34StreamRelay {
           request.headers.set(HttpHeaders.ifRangeHeader, ifRange);
         }
         final response = await request.close().timeout(_timeout);
+        if (!_closed && (acceptResponseCookies?.call() ?? false)) {
+          _cookieJar?.saveFromResponse(target, response.cookies);
+        }
         if ({301, 302, 303, 307, 308}.contains(response.statusCode)) {
           final location = response.headers.value(HttpHeaders.locationHeader);
           await response.listen((_) {}).cancel();
