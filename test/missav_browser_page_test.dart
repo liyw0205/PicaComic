@@ -109,6 +109,13 @@ void main() {
     }
   }
 
+  Future<void> openPlayerOptions(WidgetTester tester, String name) async {
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(name));
+    await tester.pumpAndSettle();
+  }
+
   Future<void> openRecommendations(WidgetTester tester) async {
     final recorder = ui.PictureRecorder();
     ui.Canvas(recorder).drawColor(Colors.red, ui.BlendMode.src);
@@ -212,6 +219,110 @@ void main() {
     expect(find.text('Same detail recommendation'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('rendered recommendations do not wait for a busy SDK loader',
+      (tester) async {
+    attachRecommendations((_, __) async => {
+          'html': recommendationHtml,
+          'loading': true,
+          'more': true,
+        });
+    await openRecommendations(tester);
+    expect(find.text('Same detail recommendation'), findsOneWidget);
+    expect(find.text('相关推荐加载超时，请重试'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('next recommendations wait for new cards and trigger only once',
+      (tester) async {
+    final calls = <bool>[];
+    var nextReads = 0;
+    attachRecommendations((_, more) async {
+      calls.add(more);
+      if (calls.length == 1) {
+        return {'html': recommendationHtml, 'more': true};
+      }
+      final ready = ++nextReads > 1;
+      return {
+        'html': recommendationHtml +
+            (ready
+                ? recommendationHtml
+                    .replaceAll('ssis-002', 'ssis-003')
+                    .replaceAll(
+                        'Same detail recommendation', 'Next recommendation')
+                : ''),
+        'loading': !ready,
+        'more': false,
+      };
+    });
+    await openRecommendations(tester);
+    await tester.tap(find.byTooltip('加载更多推荐'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Next recommendation'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(find.text('Next recommendation'), findsOneWidget);
+    expect(calls, [false, true, false]);
+    expect(tester.widget<MissAvGrid>(find.byType(MissAvGrid)).videos,
+        hasLength(2));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('unparseable recommendation cards are not treated as empty',
+      (tester) async {
+    attachRecommendations((_, __) async => {
+          'cards': 1,
+          'html': '<article>Unrecognized card</article>',
+          'loading': false,
+          'hasListHost': true,
+          'more': false,
+        });
+    await openRecommendations(tester);
+    expect(find.text('无法解析相关推荐，请重试'), findsOneWidget);
+    expect(find.text('暂无推荐'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('recommendations recover from a transient challenge snapshot',
+      (tester) async {
+    var calls = 0;
+    attachRecommendations((_, __) async => ++calls == 1
+        ? {'challenge': true}
+        : {'html': recommendationHtml, 'more': false});
+    await openRecommendations(tester);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(find.text('Same detail recommendation'), findsOneWidget);
+    expect(find.textContaining('Cloudflare'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('completed empty recommendations display without a timeout',
+      (tester) async {
+    attachRecommendations((_, __) async => {
+          'html': '',
+          'loading': false,
+          'hasListHost': true,
+          'more': false,
+        });
+    await openRecommendations(tester);
+    for (var i = 0; i < 16; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+    }
+    expect(find.text('暂无推荐'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('missing recommendation transport is reported without polling',
+      (tester) async {
+    attachRecommendations((_, __) async => null);
+    await openRecommendations(tester);
+    expect(find.text('相关推荐页面已失效，请重新打开详情'), findsOneWidget);
+    expect(find.text('暂无推荐'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('recommendation results cannot update a disposed detail',
@@ -474,6 +585,52 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final size in [const Size(320, 568), const Size(1280, 800)]) {
+    testWidgets('compact player title and settings menu fit $size',
+        (tester) async {
+      platform.controller.snapshot = {
+        'url': 'https://missav.ai/cn/ssis-001',
+        'initialized': true,
+        'ready': true,
+        'paused': true,
+      };
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final title = List.filled(30, 'Long video title').join(' ');
+      await tester.pumpWidget(MaterialApp(
+          theme: ThemeData(
+              splashFactory: NoSplash.splashFactory,
+              appBarTheme:
+                  const AppBarTheme(titleTextStyle: TextStyle(fontSize: 20))),
+          home: MissAvPlayerPage(
+              video: MissAvVideo(
+                  brief:
+                      MissAvVideoBrief(id: 'ssis-001', title: title, cover: ''),
+                  url: 'https://missav.ai/cn/ssis-001'),
+              network: network)));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump();
+      }
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      final label = tester.widget<Text>(find.text(title));
+      expect(label.style?.fontSize, 8);
+      expect(label.maxLines, 2);
+      expect(label.overflow, TextOverflow.ellipsis);
+      expect(find.byTooltip('更多'), findsOneWidget);
+      expect(find.byTooltip('播放设置'), findsNothing);
+      expect(find.byTooltip('字幕设置'), findsNothing);
+      await openPlayerOptions(tester, '播放设置');
+      expect(find.text('播放速度'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   for (final resume in [true, false]) {
     testWidgets('resume choice $resume uses an absolute local seek command',
         (tester) async {
@@ -606,39 +763,33 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     await tester.pump();
-    await tester.tap(find.byTooltip('字幕设置'));
-    await tester.pumpAndSettle();
+    await openPlayerOptions(tester, '字幕设置');
     await tester.tap(find.text('加载本地字幕'));
     await tester.pumpAndSettle();
 
     expect(selector.calls, 1);
     expect(find.text('Local subtitle'), findsOneWidget);
-    await tester.tap(find.byTooltip('字幕设置'));
-    await tester.pumpAndSettle();
+    await openPlayerOptions(tester, '字幕设置');
     await tester.tap(find.text('提前 0.5 秒 (-0.5 秒)'));
     await tester.pump();
     expect(find.byKey(const Key('missav-subtitle-overlay')), findsNothing);
 
-    await tester.tap(find.byTooltip('字幕设置'));
-    await tester.pumpAndSettle();
+    await openPlayerOptions(tester, '字幕设置');
     await tester.tap(find.text('延后 0.5 秒 (+0.0 秒)'));
     await tester.pump();
     expect(find.text('Local subtitle'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('字幕设置'));
-    await tester.pumpAndSettle();
+    await openPlayerOptions(tester, '字幕设置');
     await tester.tap(find.text('放大字幕 (24)'));
     await tester.pump();
     final overlay =
         tester.widget<Text>(find.byKey(const Key('missav-subtitle-overlay')));
     expect(overlay.style!.fontSize, 26);
-    await tester.tap(find.byTooltip('字幕设置'));
-    await tester.pumpAndSettle();
+    await openPlayerOptions(tester, '字幕设置');
     await tester.tap(find.text('延后 0.5 秒 (+0.5 秒)'));
     await tester.pumpAndSettle();
     for (final option in ['1.50x', '720p', '竖屏']) {
-      await tester.tap(find.byTooltip('播放设置'));
-      await tester.pumpAndSettle();
+      await openPlayerOptions(tester, '播放设置');
       final target = option == '竖屏'
           ? find.widgetWithText(CheckedPopupMenuItem<String>, option)
           : find.text(option);
@@ -665,9 +816,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('全屏'));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('字幕设置'), findsOneWidget);
-    await tester.tap(find.byTooltip('字幕设置'));
-    await tester.pumpAndSettle();
+    expect(find.byTooltip('字幕设置'), findsNothing);
+    await openPlayerOptions(tester, '字幕设置');
     await tester.tap(find.text('移除字幕'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('missav-subtitle-overlay')), findsNothing);
@@ -703,8 +853,7 @@ void main() {
       }
       await tester.pump(const Duration(seconds: 1));
       await tester.pump();
-      await tester.tap(find.byTooltip('字幕设置'));
-      await tester.pumpAndSettle();
+      await openPlayerOptions(tester, '字幕设置');
       await tester.tap(find.text('加载本地字幕'));
       await tester.pumpAndSettle();
       expect(selector.calls, 1);

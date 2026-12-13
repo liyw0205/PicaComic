@@ -449,51 +449,73 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     if (read == null || id == null) return;
     final run = _generation;
     final started = DateTime.now();
+    final gate = MissAvDocumentGate();
     var trigger = more;
+    var emptyReads = 0;
     try {
       while (_current(run)) {
         final snapshot =
             await read(id, trigger).timeout(const Duration(seconds: 4));
         trigger = false;
         if (!_current(run)) return;
-        if (snapshot?['challenge'] == true) {
+        if (snapshot == null) {
+          _lastSnapshot = 'detail connection unavailable';
+          _fail('相关推荐页面已失效，请重新打开详情');
+          return;
+        }
+        _recordSnapshot(snapshot);
+        final document = gate.inspect(snapshot);
+        if (document == MissAvDocumentState.challenge) {
           _fail(CloudflareException(_initialUrl).toString());
           return;
         }
-        if (snapshot?['error'] != null || snapshot?['foreign'] == true) {
+        if (snapshot['error'] != null ||
+            document == MissAvDocumentState.foreign) {
           _fail('相关推荐暂时不可用，请重试');
           return;
         }
-        if (snapshot?['url'] is String &&
-            MissAvParser.idOf(snapshot!['url'] as String) != id) {
+        if (document != MissAvDocumentState.pending &&
+            snapshot['url'] is String &&
+            MissAvParser.idOf(snapshot['url'] as String) != id) {
           _fail('相关推荐页面已变更，请重试');
           return;
         }
-        final values = MissAvParser.videoList(
-            snapshot?['html'] as String? ?? '',
+        final values = MissAvParser.videoList(snapshot['html'] as String? ?? '',
             pageUrl: _initialUrl);
+        if (snapshot['cards'] is int &&
+            snapshot['cards'] > 0 &&
+            values.isEmpty) {
+          _fail('无法解析相关推荐，请重试');
+          return;
+        }
         final elapsed = DateTime.now().difference(started);
-        if (snapshot?['widget'] == true || snapshot?['pending'] == true) {
+        final empty = values.isEmpty &&
+            document == MissAvDocumentState.ready &&
+            snapshot['widget'] != true &&
+            snapshot['loading'] == false &&
+            snapshot['hasListHost'] == true &&
+            snapshot['more'] == false;
+        emptyReads = empty ? emptyReads + 1 : 0;
+        final hasNewVideos =
+            values.any((v) => !_videos.any((old) => old.id == v.id));
+        final completed =
+            snapshot['more'] != true && snapshot['loading'] != true;
+        // Allow eight seconds of stable emptiness for the initial SDK batch.
+        final stableEmpty = emptyReads >= 17;
+        if (snapshot['widget'] == true ||
+            document == MissAvDocumentState.pending) {
           if (elapsed > const Duration(seconds: 12)) {
             _fail('相关推荐暂时不可用，请重试');
             return;
           }
-        } else if (values.isNotEmpty &&
-                snapshot?['loading'] != true &&
-                (!more ||
-                    snapshot?['more'] != true ||
-                    values.any((v) => !_videos.any((old) => old.id == v.id))) ||
-            snapshot != null &&
-                snapshot['loading'] != true &&
-                snapshot['hasListHost'] == true &&
-                snapshot['more'] != true &&
-                elapsed > const Duration(seconds: 8)) {
+        } else if (values.isNotEmpty && (!more || completed || hasNewVideos) ||
+            stableEmpty) {
           setState(() {
             if (!more) _videos.clear();
             _append(values);
             _loading = _loadingMore = false;
             _error = null;
-            _more = snapshot?['more'] == true;
+            _more = snapshot['more'] == true;
             _next = null;
           });
           return;
@@ -507,6 +529,13 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     } catch (_) {
       if (_current(run)) _fail('相关推荐加载失败，请重试');
     }
+  }
+
+  void _recordSnapshot(Map<String, dynamic> snapshot) {
+    _lastSnapshot = 'ready=${snapshot['ready']}; '
+        'cards=${snapshot['cards']}; loading=${snapshot['loading']}; '
+        'sdkReady=${snapshot['sdkReady']}; host=${snapshot['hasListHost']}; '
+        'more=${snapshot['more']}; challenge=${snapshot['challenge']}';
   }
 
   Future<void> _prepareBrowser() async {
@@ -676,20 +705,14 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     }
     _reading = true;
     try {
-      if (widget.asSliver) {
-        await controller
-            .evaluateJavascript(source: missAvPrepareRecommendations)
-            .timeout(const Duration(seconds: 3));
-        if (!_current(run)) return;
-      }
       final snapshot = decodeMissAvSnapshot(await controller
-          .evaluateJavascript(source: missAvBrowseSnapshot)
+          .evaluateJavascript(
+              source: widget.asSliver
+                  ? missAvReadRecommendations()
+                  : missAvBrowseSnapshot)
           .timeout(const Duration(seconds: 3)));
       if (!_current(run) || snapshot == null) return;
-      _lastSnapshot = 'ready=${snapshot['ready']}; '
-          'cards=${snapshot['cards']}; loading=${snapshot['loading']}; '
-          'sdkReady=${snapshot['sdkReady']}; host=${snapshot['hasListHost']}; '
-          'challenge=${snapshot['challenge']}';
+      _recordSnapshot(snapshot);
       final document = _documentGate.inspect(snapshot);
       if (document == MissAvDocumentState.pending) return;
       if (snapshot['error'] is String) {

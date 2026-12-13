@@ -282,9 +282,9 @@ const recommendationOwner = {scrollIntoView: options => {
 }};
 const recommendationContext = {
   ...browseContext,
-  window: {Alpine: {$data: () => ({loadMore() {}})}},
+  window: {Alpine: {$data: () => ({numberNextRecommsCalls: 2, loadMore() {}})}},
   document: {...browseContext.document,
-    querySelectorAll: () => [recommendationOwner],
+    querySelectorAll: selector => selector === '[x-data]' ? [recommendationOwner] : [],
     querySelector: selector => selector === 'video.player'
       ? {pause: () => hiddenVideoPauses++} : null,
   },
@@ -331,6 +331,22 @@ detailData.numberNextRecommsCalls = 0;
 const exhaustedDetail = JSON.parse(vm.runInNewContext(script('missAvBrowseSnapshot'), sameDetailContext));
 assert.equal(exhaustedDetail.hasListHost, true);
 assert.equal(exhaustedDetail.more, false, 'the detail owner controls exhaustion, not unrelated loaders');
+detailData.numberNextRecommsCalls = [0, 0];
+assert.equal(JSON.parse(vm.runInNewContext(script('missAvBrowseSnapshot'), sameDetailContext)).more, false);
+detailData.numberNextRecommsCalls = [0, 1];
+assert.equal(JSON.parse(vm.runInNewContext(script('missAvBrowseSnapshot'), sameDetailContext)).more, true);
+const unrelatedContext = {...sameDetailContext, window: {Alpine: sameDetailContext.window.Alpine},
+  document: {...sameDetailContext.document,
+    querySelectorAll: selector => selector === '[x-data]' ? [unrelatedOwner] : []}};
+assert.equal(vm.runInNewContext(recommendationScript, unrelatedContext), false);
+assert.equal(JSON.parse(vm.runInNewContext(script('missAvBrowseSnapshot'), unrelatedContext)).hasListHost, false);
+assert.equal(vm.runInNewContext(script('missAvBrowseMore'), unrelatedContext), false,
+  'a missing recommendation host must not fall back to unrelated loaders');
+const moreButton = {attributes: [{name: '@click', value: 'loadMore(0)'}], getClientRects: () => [{}]};
+assert.equal(JSON.parse(vm.runInNewContext(script('missAvBrowseSnapshot'), {...browseContext,
+  window: {}, document: {...browseContext.document,
+    querySelectorAll: selector => selector === 'button,a' ? [moreButton] : []}})).more, true,
+  'ordinary list pages retain button-based pagination without an Alpine owner');
 
 assert.deepEqual(evaluate('missAvPlayerBootstrap'), { ready: false });
 assert.equal(engine.loadCalls.length, 0, 'must wait for source to exist');
@@ -516,8 +532,35 @@ const makeElement = tag => ({
   tagName: tag.toUpperCase(), attributes: new Map(), children: [], listeners: new Map(),
   style: {setProperty() {}},
   setAttribute(name, value) {this.attributes.set(name, value);},
-  getAttribute(name) {return this.attributes.get(name) || null;},
-  appendChild(child) {this.children.push(child); child.parentElement = this;},
+  getAttribute(name) {return this.attributes.get(name) ?? null;},
+  appendChild(child) {this.insertBefore(child, null);},
+  insertBefore(child, reference) {
+    if (child === reference) return;
+    if (child.parentElement) {
+      const old = child.parentElement.children;
+      old.splice(old.indexOf(child), 1);
+    }
+    const index = reference === null ? this.children.length : this.children.indexOf(reference);
+    assert.notEqual(index, -1, 'the insertion target must be a direct child');
+    this.children.splice(index, 0, child); child.parentElement = this;
+  },
+  get nextSibling() {
+    const siblings = this.parentElement?.children || [];
+    return siblings[siblings.indexOf(this) + 1] || null;
+  },
+  querySelector(selector) {
+    const matches = node => selector.split(',').some(part => {
+      const attr = part.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+      if (attr) return node.attributes.has(attr[1]) && (attr[2] === undefined || node.getAttribute(attr[1]) === attr[2]);
+      return part.startsWith('.') && (node.className || '').split(' ').includes(part.slice(1));
+    });
+    for (const child of this.children) {
+      if (matches(child)) return child;
+      const nested = child.querySelector(selector);
+      if (nested) return nested;
+    }
+    return null;
+  },
   contains(child) {return child === this || this.children.some(node => node.contains(child));},
   addEventListener(name, callback) {this.listeners.set(name, callback);},
   remove() {},
@@ -525,19 +568,19 @@ const makeElement = tag => ({
 const bar = makeElement('div'), nativeRewind = makeElement('button');
 nativeRewind.setAttribute('data-plyr', 'rewind');
 const progress = makeElement('div'), mute = makeElement('button'), volume = makeElement('div');
+progress.className = 'plyr__progress__container';
+volume.className = 'plyr__volume';
+const currentTime = makeElement('div'), durationTime = makeElement('div'), play = makeElement('button');
+currentTime.className = 'plyr__time plyr__time--current';
+durationTime.className = 'plyr__time plyr__time--duration';
+play.setAttribute('data-plyr', 'play');
 mute.setAttribute('data-plyr', 'mute');
 volume.appendChild(mute);
-bar.appendChild(progress); bar.appendChild(nativeRewind); bar.appendChild(volume);
+for (const child of [play, progress, currentTime, durationTime, nativeRewind, volume]) bar.appendChild(child);
+const queryControl = bar.querySelector.bind(bar);
 bar.querySelector = selector => {
   if (selector === 'svg use') return {getAttribute: name => name === 'xlink:href' ? '/sprite.svg#plyr-play' : null};
-  if (selector === '[data-plyr="mute"]') return mute;
-  return bar.children.find(node => selector.includes(`[data-plyr="${node.getAttribute('data-plyr')}"]`) ||
-    selector.includes(`[data-pica-seek="${node.getAttribute('data-pica-seek')}"]`)) || null;
-};
-bar.insertBefore = (button, reference) => {
-  const index = reference === null ? bar.children.length : bar.children.indexOf(reference);
-  assert.notEqual(index, -1, 'the insertion target must be a direct control-bar child');
-  bar.children.splice(index, 0, button);
+  return queryControl(selector);
 };
 let layoutCss;
 context.document.head.appendChild = element => {layoutCss = element.textContent;};
@@ -550,6 +593,10 @@ const seekButtons = bar.children.filter(node => node.getAttribute('data-pica-see
 assert.equal(seekButtons.length, 1, 'the existing rewind is retained; repeated setup adds no duplicates');
 assert.equal(bar.children.includes(nativeRewind), true);
 assert.equal(bar.children.includes(volume), true, 'existing bottom controls remain intact');
+assert.deepEqual(bar.querySelector('[data-pica-progress-row]').children, [currentTime, progress, durationTime]);
+assert.equal(bar.children.filter(node => node.attributes.has('data-pica-progress-row')).length, 1);
+assert.deepEqual(bar.children.slice(1, 4), [nativeRewind, play, seekButtons[0]],
+  'transport controls are adjacent in rewind/play/forward order');
 assert.equal(bar.children.indexOf(seekButtons[0]) < bar.children.indexOf(volume), true);
 assert.equal(seekButtons[0].children[0].children[0].getAttribute('href'), '/sprite.svg#plyr-fast-forward',
   'new seek icons reuse the current Plyr sprite URL');

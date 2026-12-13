@@ -96,13 +96,13 @@ class _MissAvRenderedDetailState extends State<MissAvRenderedDetail> {
           fetch: (request) => fetchMissAvInBrowser(controller, request),
           readRecommendations: (id, more) async {
             if (id != _videoId || !_current) return null;
-            await controller.evaluateJavascript(
-                source: missAvPrepareRecommendations);
-            if (more && _current)
-              await controller.evaluateJavascript(source: missAvBrowseMore);
-            if (!_current) return null;
-            return decodeMissAvSnapshot(await controller.evaluateJavascript(
-                source: missAvBrowseSnapshot));
+            final snapshot = decodeMissAvSnapshot(await controller
+                .evaluateJavascript(
+                    source: missAvReadRecommendations(more: more))
+                .timeout(const Duration(seconds: 3)));
+            return _current && identical(_controller, controller)
+                ? snapshot
+                : null;
           },
           readMedia: (id) async {
             if (id != _videoId || !_current) return null;

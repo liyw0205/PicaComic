@@ -369,41 +369,120 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     if (_activeSubtitleText != previous) setState(() {});
   }
 
-  Widget _subtitleMenu() => PopupMenuButton<String>(
-      tooltip: '字幕设置',
-      onSelected: _selectSubtitleOption,
+  Widget _moreMenu({bool fullscreen = false}) => PopupMenuButton<String>(
+      tooltip: '更多',
+      onSelected: (value) {
+        if (value == 'playback' || value == 'subtitle') {
+          unawaited(_showPlayerOptions(subtitles: value == 'subtitle'));
+        } else if (value == 'reload') {
+          _retry();
+        } else if (value == 'fullscreen') {
+          _fullscreenChanged(true);
+        }
+      },
       itemBuilder: (_) => [
-            PopupMenuItem(
-                value: 'load',
+            const PopupMenuItem(
+                value: 'playback',
+                child:
+                    ListTile(leading: Icon(Icons.tune), title: Text('播放设置'))),
+            const PopupMenuItem(
+                value: 'subtitle',
                 child: ListTile(
-                    leading: const Icon(Icons.folder_open),
-                    title: Text(_subtitle?.name ?? '加载本地字幕',
-                        maxLines: 2, overflow: TextOverflow.ellipsis))),
-            if (_subtitle != null) ...[
-              const PopupMenuItem(enabled: false, child: Text('字幕延迟')),
-              PopupMenuItem(
-                  value: 'offset_back',
-                  child: Text(
-                      '提前 0.5 秒 (${_formatOffset((_subtitleOffsetMs - 500).clamp(-60000, 60000).toInt())})')),
-              PopupMenuItem(
-                  value: 'offset_forward',
-                  child: Text(
-                      '延后 0.5 秒 (${_formatOffset((_subtitleOffsetMs + 500).clamp(-60000, 60000).toInt())})')),
-              const PopupMenuItem(enabled: false, child: Text('字号')),
-              PopupMenuItem(
-                  value: 'font_down', child: Text('缩小字幕 ($_subtitleFontSize)')),
-              PopupMenuItem(
-                  value: 'font_up', child: Text('放大字幕 ($_subtitleFontSize)')),
+                    leading: Icon(Icons.closed_caption_outlined),
+                    title: Text('字幕设置'))),
+            if (!fullscreen) ...[
               const PopupMenuDivider(),
               const PopupMenuItem(
-                  value: 'clear',
+                  value: 'reload',
                   child: ListTile(
-                      leading: Icon(Icons.closed_caption_disabled),
-                      title: Text('移除字幕'))),
+                      leading: Icon(Icons.refresh), title: Text('重载'))),
+              const PopupMenuItem(
+                  value: 'fullscreen',
+                  child: ListTile(
+                      leading: Icon(Icons.fullscreen), title: Text('全屏'))),
             ],
           ],
-      icon:
-          Icon(Icons.closed_caption, color: _fullscreen ? Colors.white : null));
+      icon: Icon(Icons.more_vert, color: _fullscreen ? Colors.white : null));
+
+  Future<void> _showPlayerOptions({required bool subtitles}) async {
+    final size = MediaQuery.sizeOf(context);
+    final selected = await showMenu<String>(
+        context: context,
+        position: RelativeRect.fromLTRB(
+            size.width - 48, MediaQuery.paddingOf(context).top + 8, 8, 0),
+        items: subtitles ? _subtitleOptions() : _playbackOptions());
+    if (!mounted || selected == null) return;
+    if (subtitles) {
+      _selectSubtitleOption(selected);
+    } else {
+      _selectPlaybackOption(selected);
+    }
+  }
+
+  List<PopupMenuEntry<String>> _playbackOptions() => [
+        const PopupMenuItem<String>(enabled: false, child: Text('播放速度')),
+        for (final speed in MissAvPlaybackStore.speeds)
+          PopupMenuItem(
+              value: 'speed:$speed',
+              child: Text(
+                  '${speed == _preferences.speed ? '✓ ' : ''}${speed.toStringAsFixed(speed == 1 ? 1 : 2)}x')),
+        const PopupMenuDivider(),
+        const PopupMenuItem<String>(enabled: false, child: Text('画质')),
+        PopupMenuItem(
+            value: 'quality:0',
+            child: Text(_preferences.quality == 0 ? '✓ 自动' : '自动')),
+        for (final quality in _qualities)
+          PopupMenuItem(
+              value: 'quality:$quality',
+              child: Text(
+                  '${_preferences.quality == quality ? '✓ ' : ''}${quality}p')),
+        const PopupMenuDivider(),
+        const PopupMenuItem<String>(enabled: false, child: Text('全屏方向')),
+        for (final entry in const {
+          'landscape': '横屏',
+          'portrait': '竖屏',
+          'system': '跟随系统',
+        }.entries)
+          CheckedPopupMenuItem<String>(
+              value: 'orientation:${entry.key}',
+              checked: _preferences.fullscreenOrientation == entry.key,
+              child: Text(entry.value)),
+      ];
+
+  List<PopupMenuEntry<String>> _subtitleOptions() => [
+        PopupMenuItem(
+            value: 'load',
+            child: ListTile(
+                leading: const Icon(Icons.folder_open),
+                title: Text(_subtitle?.name ?? '加载本地字幕',
+                    maxLines: 2, overflow: TextOverflow.ellipsis))),
+        if (_subtitle != null) ...[
+          PopupMenuItem(
+              value: 'offset_back',
+              child: Text(
+                  '提前 0.5 秒 (${_formatOffset((_subtitleOffsetMs - 500).clamp(-60000, 60000).toInt())})')),
+          PopupMenuItem(
+              value: 'offset_forward',
+              child: Text(
+                  '延后 0.5 秒 (${_formatOffset((_subtitleOffsetMs + 500).clamp(-60000, 60000).toInt())})')),
+          PopupMenuItem(
+              value: 'font_down', child: Text('缩小字幕 ($_subtitleFontSize)')),
+          PopupMenuItem(
+              value: 'font_up', child: Text('放大字幕 ($_subtitleFontSize)')),
+          const PopupMenuItem(
+              value: 'clear',
+              child: ListTile(
+                  leading: Icon(Icons.closed_caption_disabled),
+                  title: Text('移除字幕'))),
+        ],
+      ];
+
+  TextStyle? _videoTitleStyle(BuildContext context) {
+    final theme = Theme.of(context);
+    final style =
+        theme.appBarTheme.titleTextStyle ?? theme.textTheme.titleLarge;
+    return style?.copyWith(fontSize: (style.fontSize ?? 20) * 0.4, height: 1.2);
+  }
 
   String _formatOffset(int milliseconds) {
     final sign = milliseconds < 0 ? '-' : '+';
@@ -791,72 +870,10 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
                       widget.video.brief.title.isEmpty
                           ? widget.video.brief.id.toUpperCase()
                           : widget.video.brief.title,
+                      style: _videoTitleStyle(context),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis),
-                  actions: [
-                      PopupMenuButton<String>(
-                          tooltip: '播放设置',
-                          onSelected: _selectPlaybackOption,
-                          itemBuilder: (_) => [
-                                const PopupMenuItem<String>(
-                                    enabled: false, child: Text('播放速度')),
-                                for (final speed in MissAvPlaybackStore.speeds)
-                                  PopupMenuItem(
-                                      value: 'speed:$speed',
-                                      child: Text(
-                                          '${speed.toStringAsFixed(speed == 1 ? 1 : 2)}x')),
-                                const PopupMenuDivider(),
-                                const PopupMenuItem<String>(
-                                    enabled: false, child: Text('画质')),
-                                PopupMenuItem(
-                                    value: 'quality:0',
-                                    child: Text(_preferences.quality == 0
-                                        ? '✓ 自动'
-                                        : '自动')),
-                                for (final quality in _qualities)
-                                  PopupMenuItem(
-                                      value: 'quality:$quality',
-                                      child: Text(
-                                          '${_preferences.quality == quality ? '✓ ' : ''}${quality}p')),
-                                const PopupMenuDivider(),
-                                const PopupMenuItem<String>(
-                                    enabled: false, child: Text('全屏方向')),
-                                for (final entry in const {
-                                  'landscape': '横屏',
-                                  'portrait': '竖屏',
-                                  'system': '跟随系统',
-                                }.entries)
-                                  CheckedPopupMenuItem<String>(
-                                      value: 'orientation:${entry.key}',
-                                      checked:
-                                          _preferences.fullscreenOrientation ==
-                                              entry.key,
-                                      child: Text(entry.value)),
-                              ],
-                          icon: const Icon(Icons.tune)),
-                      _subtitleMenu(),
-                      PopupMenuButton<String>(
-                          tooltip: '更多',
-                          onSelected: (value) {
-                            if (value == 'reload') _retry();
-                            if (value == 'fullscreen') {
-                              _fullscreenChanged(true);
-                            }
-                          },
-                          itemBuilder: (_) => const [
-                                PopupMenuItem(
-                                    value: 'reload',
-                                    child: ListTile(
-                                        leading: Icon(Icons.refresh),
-                                        title: Text('重载'))),
-                                PopupMenuItem(
-                                    value: 'fullscreen',
-                                    child: ListTile(
-                                        leading: Icon(Icons.fullscreen),
-                                        title: Text('全屏'))),
-                              ],
-                          icon: const Icon(Icons.more_vert)),
-                    ]),
+                  actions: [_moreMenu()]),
           body: SafeArea(
               top: !_fullscreen,
               bottom: !_fullscreen,
@@ -895,7 +912,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
                       top: 8,
                       right: 8,
                       child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        _subtitleMenu(),
+                        _moreMenu(fullscreen: true),
                         IconButton.filledTonal(
                             tooltip: '退出全屏',
                             onPressed: _exitFullscreen,
