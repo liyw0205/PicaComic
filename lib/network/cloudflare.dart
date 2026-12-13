@@ -86,6 +86,15 @@ Future<String?> savedCloudflareUserAgent(Uri uri) async {
   }
 }
 
+Future<void> saveCloudflareUserAgent(Uri uri, String userAgent) async {
+  final value = userAgent.trim();
+  if (uri.scheme != 'https' || uri.host.isEmpty || value.isEmpty) {
+    throw ArgumentError('A verified HTTPS origin and browser UA are required');
+  }
+  final preferences = await SharedPreferences.getInstance();
+  await preferences.setString(_userAgentKey(uri), value);
+}
+
 class CloudflareInterceptor extends Interceptor {
   CloudflareInterceptor({this.challengeHosts = const {}, this.userAgent});
 

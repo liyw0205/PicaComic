@@ -11,6 +11,7 @@ import 'package:pica_comic/pages/rule34video/browse_page.dart'
     show VideoPagedGrid;
 
 import 'video_page.dart';
+import 'browser_host.dart';
 
 class HanimeBrowsePage extends StatefulWidget {
   const HanimeBrowsePage(
@@ -186,9 +187,10 @@ class _HanimeResultsState extends State<HanimeResults> {
                 cancelToken: token),
             tile: (_, video) => HanimeTile(video: video, network: network));
     final changes = network.availabilityChanges;
-    return changes == null
+    final content = changes == null
         ? body()
         : ListenableBuilder(listenable: changes, builder: (_, __) => body());
+    return HanimeBrowserHost(network: network, child: content);
   }
 }
 

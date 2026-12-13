@@ -20,6 +20,7 @@ import 'package:pica_comic/pages/rule34video/viewing_session.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'browse_page.dart';
+import 'browser_host.dart';
 
 class HanimeVideoPage extends StatefulWidget {
   const HanimeVideoPage(
@@ -44,7 +45,9 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
   void initState() {
     super.initState();
     _network.availabilityChanges?.addListener(_sourceChanged);
-    unawaited(_load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_load());
+    });
   }
 
   void _sourceChanged() {
@@ -152,7 +155,10 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      HanimeBrowserHost(network: _network, child: _body(context));
+
+  Widget _body(BuildContext context) {
     if (_loading || _error != null || _video == null) {
       return Scaffold(
           appBar: AppBar(title: const Text('Hanime')),

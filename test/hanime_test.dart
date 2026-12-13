@@ -17,6 +17,7 @@ import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/rule34video_state.dart';
 import 'package:pica_comic/foundation/settings_schema.dart';
 import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/network/hanime/browser_session.dart';
 import 'package:pica_comic/network/hanime/hanime_network.dart';
 import 'package:pica_comic/network/hanime/models.dart';
 import 'package:pica_comic/network/hanime/parser.dart';
@@ -240,6 +241,62 @@ void main() {
         loader: (_, __) async => const Res.error('HTTP 502')).getList(1);
     expect(badGateway.errorMessage, 'HTTP 502');
     expect(CloudflareException.fromString(badGateway.errorMessage!), isNull);
+  });
+
+  test('active verified browser session handles Hanime page requests',
+      () async {
+    final sessions = HanimeBrowserSessions();
+    final owner = Object();
+    var browserCalls = 0;
+    var nativeCalls = 0;
+    sessions.attach(
+        owner,
+        HanimeBrowserConnection(
+            source: hanime,
+            isCurrent: () => true,
+            load: (uri, _) async {
+              browserCalls++;
+              expect(uri.origin, hanimeBaseUrl);
+              return Res(_list());
+            }));
+    final network = HanimeNetwork(
+        source: hanime,
+        browserSessions: sessions,
+        loader: (_, __) async {
+          nativeCalls++;
+          return const Res.error('HTTP 403');
+        });
+
+    final result = await network.getList(1);
+
+    expect(result.error, isFalse);
+    expect(browserCalls, 1);
+    expect(nativeCalls, 0);
+    sessions.detach(owner);
+  });
+
+  test('browser queue serializes page navigations', () async {
+    final queue = HanimeBrowserQueue();
+    final firstNavigation = Completer<Res<String>>();
+    final paths = <String>[];
+    final first =
+        queue.load(Uri.parse('$hanimeBaseUrl/first'), CancelToken(), (uri, _) {
+      paths.add(uri.path);
+      return firstNavigation.future;
+    });
+    final second = queue.load(Uri.parse('$hanimeBaseUrl/second'), CancelToken(),
+        (uri, _) async {
+      paths.add(uri.path);
+      return Res(uri.path);
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(paths, ['/first']);
+
+    firstNavigation.complete(const Res('/first'));
+    expect((await first).data, '/first');
+    expect((await second).data, '/second');
+    expect(paths, ['/first', '/second']);
+    queue.close();
   });
 
   test('disabled or replaced source cancels and cannot revive a late response',

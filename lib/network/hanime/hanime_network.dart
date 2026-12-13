@@ -10,18 +10,32 @@ import 'package:pica_comic/network/video/playback_source.dart';
 
 import 'models.dart';
 import 'parser.dart';
+import 'browser_session.dart';
 
 typedef HanimePageLoader = Future<Res<String>> Function(Uri, CancelToken);
 
 class HanimeNetwork implements VideoPlaybackSource {
-  HanimeNetwork({ComicSource? source, HanimePageLoader? loader})
+  HanimeNetwork(
+      {ComicSource? source,
+      HanimePageLoader? loader,
+      HanimeBrowserSessions? browserSessions})
       : _source = source ?? ComicSource.find(hanimeKey),
         _epoch = (source ?? ComicSource.find(hanimeKey))?.requestEpoch.value,
-        _loader = loader ?? _loadPage;
+        _loader = loader ?? _loadPage,
+        browserSessions = loader == null
+            ? browserSessions ??
+                (!kIsWeb &&
+                        {TargetPlatform.android, TargetPlatform.iOS}
+                            .contains(defaultTargetPlatform)
+                    ? HanimeBrowserSessions.shared
+                    : null)
+            : browserSessions;
 
   final ComicSource? _source;
   final int? _epoch;
   final HanimePageLoader _loader;
+  final HanimeBrowserSessions? browserSessions;
+  ComicSource? get source => _source;
 
   @override
   bool get isAvailable =>
@@ -92,7 +106,9 @@ class HanimeNetwork implements VideoPlaybackSource {
     availabilityChanges?.addListener(changed);
     try {
       if (token.isCancelled) return const Res.error('Cancelled');
-      final response = await _loader(uri, token);
+      final browser =
+          _source == null ? null : browserSessions?.forSource(_source);
+      final response = await (browser?.load ?? _loader)(uri, token);
       if (!isAvailable || token.isCancelled) {
         return const Res.error('Cancelled');
       }
@@ -123,14 +139,15 @@ class HanimeNetwork implements VideoPlaybackSource {
     }
     final home =
         keyword.isEmpty && genre.isEmpty && sort.isEmpty && tag == null;
-    final uri = Uri.parse('$hanimeBaseUrl/${home ? '' : 'search'}')
-        .replace(queryParameters: {
+    final parameters = <String, String>{
       if (page > 1) 'page': '$page',
       if (keyword.isNotEmpty) 'query': keyword.trim(),
       if (genre.isNotEmpty) 'genre': genre,
       if (sort.isNotEmpty) 'sort': sort,
       if (tag != null) 'tags[]': tag
-    });
+    };
+    final uri = Uri.parse('$hanimeBaseUrl/${home ? '' : 'search'}')
+        .replace(queryParameters: parameters.isEmpty ? null : parameters);
     final response =
         await _read(uri, (body) => HanimeParser.list(body, uri), cancelToken);
     return response.error

@@ -4,20 +4,23 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
-import 'package:pica_comic/foundation/def.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/rule34video_state.dart';
+import 'package:pica_comic/foundation/state_controller.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/rule34video/rule34video_network.dart';
 import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/pages/show_image_page.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'browse_page.dart';
@@ -30,6 +33,147 @@ Future<R34DownloadedVideo?> findR34DownloadedVideo(String id) async {
   final item = await DownloadManager()
       .getComicOrNull(r34DownloadId(id.split('/').first));
   return item is R34DownloadedVideo ? item : null;
+}
+
+class _R34DetailContent extends BaseComicPage<R34Video> {
+  const _R34DetailContent(
+      {required this.tag,
+      required this.video,
+      required this.online,
+      required this.status,
+      required this.actions,
+      required this.onRefresh,
+      required this.onLink,
+      this.fallbackCover,
+      this.localCover});
+
+  @override
+  final String tag;
+  final R34Video video;
+  final bool online;
+  final List<Widget> status;
+  final Widget Function(BuildContext, bool) actions;
+  final Future<void> Function() onRefresh;
+  final ValueChanged<R34Link> onLink;
+  final String? fallbackCover;
+  final File? localCover;
+
+  @override
+  String get title => video.title;
+  @override
+  String get id => video.id;
+  @override
+  String get source => 'Rule34Video';
+  @override
+  String get sourceKey => rule34videoKey;
+  @override
+  String get downloadedId => r34DownloadId(video.number);
+  @override
+  String get url => video.publicUrl;
+  @override
+  String? get cover => video.poster.isNotEmpty ? video.poster : fallbackCover;
+  @override
+  Map<String, String> get headers => video.imageHeaders;
+  @override
+  String get subTitle => [video.duration, video.views, video.added]
+      .where((value) => value.isNotEmpty)
+      .join(' | ');
+  Map<String, List<R34Link>> get _links => {
+        if (video.uploader != null) '上传者': [video.uploader!],
+        if (video.artists.isNotEmpty) '作者': video.artists,
+        if (video.categories.isNotEmpty) '分类': video.categories,
+        if (video.tags.isNotEmpty) '标签': video.tags,
+      };
+  @override
+  Map<String, List<String>> get tags => _links.map(
+      (key, links) => MapEntry(key, links.map((link) => link.name).toList()));
+  @override
+  int? get pages => null;
+  @override
+  String? get introduction => null;
+  @override
+  Card? get uploaderInfo => null;
+  @override
+  EpsData? get eps => null;
+  @override
+  ThumbnailsData? get thumbnailsCreator => null;
+  @override
+  Future<Res<R34Video>> loadData() async => Res(video);
+  @override
+  Future<bool> loadFavorite(R34Video data) async => false;
+  @override
+  FavoriteItem toLocalFavoriteItem() =>
+      FavoriteItem.fromBaseComic(video.toBrief());
+  @override
+  Widget? recommendationBuilder(R34Video data) => null;
+  @override
+  void read(History? history) {}
+  @override
+  void download() {}
+  @override
+  void openFavoritePanel() {}
+  @override
+  void tapOnTag(String value, String key) {
+    if (!online) return;
+    final link = _links[key]?.where((link) => link.name == value).firstOrNull;
+    if (link != null) onLink(link);
+  }
+
+  @override
+  Widget buildActions(
+          ComicPageLogic logic, BuildContext context, bool center) =>
+      actions(context, center);
+
+  @override
+  Widget buildCover(
+      BuildContext context, ComicPageLogic logic, double height, double width) {
+    ImageProvider? image;
+    if (localCover != null) {
+      image = FileImage(localCover!);
+    } else if (online && cover?.isNotEmpty == true) {
+      image = CachedImageProvider(cover!, headers: headers);
+    }
+    if (image == null) return SizedBox(width: width, height: height);
+    return GestureDetector(
+        key: const Key('r34-detail-cover'),
+        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => localCover != null
+                ? Scaffold(
+                    appBar: AppBar(title: Text('图片'.tl)),
+                    body: Center(
+                        child:
+                            InteractiveViewer(child: Image.file(localCover!))))
+                : ShowImagePageWithHero(cover!, 'image$tag',
+                    headers: headers))),
+        child: SizedBox(
+            width: width,
+            height: height,
+            child: Hero(
+                tag: 'image$tag',
+                child: AnimatedImage(image: image, fit: BoxFit.contain))));
+  }
+
+  @override
+  Widget build(BuildContext context) => StateBuilder<ComicPageLogic<R34Video>>(
+      tag: tag,
+      init: ComicPageLogic<R34Video>()..loading = false,
+      builder: (logic) {
+        logic.data = video;
+        return RefreshIndicator(
+            onRefresh: onRefresh,
+            child: CustomScrollView(
+                controller: logic.controller,
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  for (final widget in status)
+                    SliverToBoxAdapter(child: widget),
+                  buildComicInfo(logic, context),
+                  buildTags(logic, context),
+                  SliverPadding(
+                      padding: EdgeInsets.only(
+                          bottom: MediaQuery.paddingOf(context).bottom + 24)),
+                ]));
+      });
 }
 
 Future<void> openR34VideoPlayer(BuildContext context, R34Video video,
@@ -126,6 +270,7 @@ class R34VideoPage extends StatefulWidget {
 }
 
 class _R34VideoPageState extends State<R34VideoPage> {
+  final _tag = 'Rule34Video detail ${Object().hashCode}';
   late final Rule34VideoNetwork _network =
       widget.network ?? Rule34VideoNetwork();
   bool get _online => widget.allowNetwork && _network.isAvailable;
@@ -197,6 +342,9 @@ class _R34VideoPageState extends State<R34VideoPage> {
         if (!result.error) {
           video = result.data;
         } else if (video == null) {
+          final challenge =
+              CloudflareException.fromString(result.errorMessage ?? '');
+          if (challenge != null) throw challenge;
           throw StateError('Video unavailable');
         }
       }
@@ -225,7 +373,7 @@ class _R34VideoPageState extends State<R34VideoPage> {
       Log.warning('Video', 'Detail load failed: ${error.runtimeType}');
       setState(() {
         _loading = false;
-        _error = '视频加载失败';
+        _error = error is CloudflareException ? error.toString() : '视频加载失败';
       });
     }
   }
@@ -326,28 +474,21 @@ class _R34VideoPageState extends State<R34VideoPage> {
                 openR34VideoDetail(context, video, network: _network))));
   }
 
-  Widget _links(String label, List<R34Link> links) => Padding(
-      padding: const EdgeInsets.only(top: 16),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(label.tl, style: Theme.of(context).textTheme.titleSmall),
-        const SizedBox(height: 4),
-        Wrap(spacing: 8, runSpacing: 4, children: [
-          for (final link in links)
-            ActionChip(
-                label: Text(link.name),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8)),
-                onPressed: _online ? () => _category(link) : null),
-        ]),
-      ]));
-
   Widget _body() {
     final video = _video;
     if (video == null) {
       if (_loading) return const Center(child: CircularProgressIndicator());
       return Center(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Text((_error ?? '视频加载失败').tl),
+        if (_error?.contains('CloudflareException:') == true)
+          SizedBox(
+              height: 200,
+              child: NetworkError(
+                  message: _error!,
+                  withAppbar: false,
+                  retry: () => unawaited(_load())))
+        else
+          Text((_error ?? '视频加载失败').tl),
         TextButton.icon(
             key: const Key('r34-detail-retry'),
             onPressed: () => unawaited(_load()),
@@ -355,112 +496,106 @@ class _R34VideoPageState extends State<R34VideoPage> {
             label: Text('重试'.tl)),
       ]));
     }
-    final cover = video.poster.isEmpty ? widget.cover : video.poster;
-    final ImageProvider? image;
-    if (_localCover != null) {
-      image = FileImage(_localCover!);
-    } else if (_online && cover != null && cover.isNotEmpty) {
-      image = CachedImageProvider(cover, headers: const {
-        'User-Agent': webUA,
-        'Referer': '${Rule34VideoNetwork.baseUrl}/',
-      });
-    } else {
-      image = null;
-    }
-    return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-      if (_loading) const LinearProgressIndicator(),
-      if (_error != null)
-        Padding(padding: const EdgeInsets.all(16), child: Text(_error!.tl)),
-      if (image != null)
-        Center(
-            child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 640),
-                child: AspectRatio(
-                    aspectRatio: 16 / 9,
-                    child: AnimatedImage(
-                        image: image,
-                        fit: BoxFit.contain,
-                        width: double.infinity,
-                        height: double.infinity)))),
-      Center(
-          child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 960),
-              child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(video.title, style: const TextStyle(fontSize: 22)),
-                        const SizedBox(height: 8),
-                        Text([
-                          video.duration,
-                          video.views,
-                          video.added,
-                          if (_downloaded != null) '已下载'.tl,
-                        ].where((value) => value.isNotEmpty).join(' | ')),
-                        const SizedBox(height: 16),
-                        Wrap(spacing: 8, runSpacing: 8, children: [
-                          FilledButton.icon(
-                              key: const Key('r34-detail-play'),
-                              onPressed: _openingPlayer ||
-                                      (!_online && _downloaded == null)
-                                  ? null
-                                  : () => unawaited(_play()),
-                              icon: const Icon(Icons.play_arrow),
-                              label: Text(_saved == null ||
-                                      _saved!.position == Duration.zero ||
-                                      _saved!.position >= _saved!.duration
-                                  ? '播放'.tl
-                                  : '${'继续播放'.tl} ${_time(_saved!.position)}')),
-                          IconButton(
-                              key: const Key('r34-detail-favorite'),
-                              tooltip: (_favorite ? '已收藏' : '收藏').tl,
-                              icon: Icon(_favorite
-                                  ? Icons.bookmark
-                                  : Icons.bookmark_border),
-                              onPressed: _openingFavorites
-                                  ? null
-                                  : () => unawaited(_favorites())),
-                          IconButton(
-                              key: const Key('r34-detail-download'),
-                              tooltip: '下载'.tl,
-                              icon: const Icon(Icons.download_outlined),
-                              onPressed: _online && video.sources.isNotEmpty
-                                  ? _download
-                                  : null),
-                          if (_online)
-                            IconButton(
-                                tooltip: '刷新'.tl,
-                                icon: const Icon(Icons.refresh),
-                                onPressed:
-                                    _loading ? null : () => unawaited(_load())),
-                        ]),
-                        if (video.sources.isNotEmpty)
-                          DropdownButton<String>(
-                              key: const Key('r34-download-quality'),
-                              value: _quality,
-                              isExpanded: true,
-                              items: [
-                                for (final source in video.sources)
-                                  DropdownMenuItem(
-                                      value: source.label,
-                                      child:
-                                          Text('${'下载'.tl} ${source.label}')),
-                              ],
-                              onChanged: (quality) {
-                                if (quality != null) {
-                                  setState(() => _quality = quality);
-                                }
-                              }),
-                        if (video.uploader != null)
-                          _links('上传者', [video.uploader!]),
-                        if (video.artists.isNotEmpty)
-                          _links('作者', video.artists),
-                        if (video.categories.isNotEmpty)
-                          _links('分类', video.categories),
-                        if (video.tags.isNotEmpty) _links('标签', video.tags),
-                      ])))),
-    ]);
+    return _R34DetailContent(
+        tag: _tag,
+        video: video,
+        fallbackCover: widget.cover,
+        localCover: _localCover,
+        online: _online,
+        status: [
+          if (_loading) const LinearProgressIndicator(),
+          if (_error != null)
+            Padding(padding: const EdgeInsets.all(16), child: Text(_error!.tl)),
+        ],
+        onRefresh: _load,
+        onLink: _category,
+        actions: (context, center) => Column(
+                crossAxisAlignment: center
+                    ? CrossAxisAlignment.center
+                    : CrossAxisAlignment.start,
+                children: [
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    SizedBox(
+                        width: 64,
+                        height: 72,
+                        child: InkWell(
+                            key: const Key('r34-detail-favorite'),
+                            onTap: _openingFavorites
+                                ? null
+                                : () => unawaited(_favorites()),
+                            borderRadius: BorderRadius.circular(8),
+                            child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                      _favorite
+                                          ? Icons.collections_bookmark
+                                          : Icons.collections_bookmark_outlined,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primary),
+                                  const SizedBox(height: 8),
+                                  Text((_favorite ? '已收藏' : '收藏').tl),
+                                ]))),
+                    SizedBox(
+                        width: 64,
+                        height: 72,
+                        child: InkWell(
+                            key: const Key('r34-detail-share'),
+                            onTap: () => unawaited(Share.share(
+                                '${video.title}\n${video.publicUrl}')),
+                            borderRadius: BorderRadius.circular(8),
+                            child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(Icons.share,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primary),
+                                  const SizedBox(height: 8),
+                                  Text('分享'.tl),
+                                ]))),
+                  ]),
+                  Wrap(spacing: 12, runSpacing: 8, children: [
+                    FilledButton.icon(
+                        key: const Key('r34-detail-play'),
+                        onPressed:
+                            _openingPlayer || (!_online && _downloaded == null)
+                                ? null
+                                : () => unawaited(_play()),
+                        icon: const Icon(Icons.play_arrow),
+                        label: Text(_saved == null ||
+                                _saved!.position == Duration.zero ||
+                                _saved!.position >= _saved!.duration
+                            ? '播放'.tl
+                            : '${'继续播放'.tl} ${_time(_saved!.position)}')),
+                    OutlinedButton.icon(
+                        key: const Key('r34-detail-download'),
+                        label: Text((_downloaded != null ? '已下载' : '下载').tl),
+                        icon: const Icon(Icons.download_outlined),
+                        onPressed: _online && video.sources.isNotEmpty
+                            ? _download
+                            : null),
+                  ]),
+                  if (video.sources.isNotEmpty)
+                    SizedBox(
+                        width: 200,
+                        child: DropdownButton<String>(
+                            key: const Key('r34-download-quality'),
+                            value: _quality,
+                            isExpanded: true,
+                            items: [
+                              for (final source in video.sources)
+                                DropdownMenuItem(
+                                    value: source.label,
+                                    child: Text('${'下载'.tl} ${source.label}')),
+                            ],
+                            onChanged: (quality) {
+                              if (quality != null) {
+                                setState(() => _quality = quality);
+                              }
+                            })),
+                ]));
   }
 
   @override
@@ -470,6 +605,10 @@ class _R34VideoPageState extends State<R34VideoPage> {
             tooltip: '使用浏览器打开'.tl,
             icon: const Icon(Icons.open_in_new),
             onPressed: _openingLink ? null : () => unawaited(_external())),
+        IconButton(
+            tooltip: '刷新'.tl,
+            icon: const Icon(Icons.refresh),
+            onPressed: _loading || !_online ? null : () => unawaited(_load())),
       ]),
       body: SafeArea(top: false, child: _body()));
 

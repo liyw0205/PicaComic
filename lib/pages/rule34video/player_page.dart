@@ -62,6 +62,11 @@ class R34PlayerPageState extends State<R34PlayerPage>
   bool _openingExternal = false;
   bool _departed = false;
   Duration? _preview;
+  final _transform = TransformationController();
+  bool _controlsVisible = true;
+  bool _holdingSpeed = false;
+  double? _heldSpeed;
+  Timer? _hideControls;
   int _seekGeneration = 0;
   Future<void> _systemUi = Future<void>.value();
 
@@ -132,9 +137,116 @@ class R34PlayerPageState extends State<R34PlayerPage>
   }
 
   void _toggleFullscreen() {
-    setState(() => _fullscreen = !_fullscreen);
+    setState(() {
+      _fullscreen = !_fullscreen;
+      _transform.value = Matrix4.identity();
+      _controlsVisible = true;
+    });
+    _showControls();
     unawaited(_setSystemUi(_fullscreen));
   }
+
+  bool get _enabled =>
+      _playback.value.isInitialized &&
+      !_playback.value.hasError &&
+      !_playback.loading;
+
+  void _showControls() {
+    _hideControls?.cancel();
+    if (mounted) setState(() => _controlsVisible = true);
+    _hideControls = Timer(const Duration(seconds: 4), () {
+      if (mounted &&
+          !_departed &&
+          _playback.value.isPlaying &&
+          _preview == null &&
+          !_holdingSpeed) {
+        setState(() => _controlsVisible = false);
+      }
+    });
+  }
+
+  void _togglePlaying() {
+    if (!_enabled) return;
+    _showControls();
+    unawaited(_playback.setPlaying(!_playback.value.isPlaying));
+  }
+
+  void _seekBy(int seconds) {
+    if (!_enabled) return;
+    _showControls();
+    final target =
+        (_preview ?? _playback.value.position) + Duration(seconds: seconds);
+    final clamped = target < Duration.zero
+        ? Duration.zero
+        : target > _playback.value.duration
+            ? _playback.value.duration
+            : target;
+    setState(() => _preview = clamped);
+    unawaited(_commitSeek(clamped));
+  }
+
+  void _holdSpeed(bool holding) {
+    if (holding && !_holdingSpeed && _enabled) {
+      _heldSpeed = _playback.speed;
+      setState(() => _holdingSpeed = true);
+      unawaited(_playback.setSpeed(2));
+    } else if (!holding && _holdingSpeed) {
+      final speed = _heldSpeed ?? 1;
+      _heldSpeed = null;
+      setState(() => _holdingSpeed = false);
+      unawaited(_playback.setSpeed(speed));
+      _showControls();
+    }
+  }
+
+  Widget _gestures(Widget child) => LayoutBuilder(
+      builder: (context, constraints) => GestureDetector(
+          key: const Key('r34-video-gestures'),
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            if (_controlsVisible) {
+              _hideControls?.cancel();
+              setState(() => _controlsVisible = false);
+            } else {
+              _showControls();
+            }
+          },
+          onDoubleTapDown: (details) {
+            final point = details.localPosition;
+            final zone = point.dx / constraints.maxWidth;
+            if (zone < 1 / 3) {
+              _seekBy(-10);
+            } else if (zone > 2 / 3) {
+              _seekBy(10);
+            } else if (_fullscreen &&
+                (point.dy - constraints.maxHeight / 2).abs() > 32) {
+              setState(() {
+                _transform.value = _transform.value.getMaxScaleOnAxis() > 1
+                    ? Matrix4.identity()
+                    : Matrix4.identity()
+                  ..translateByDouble(-constraints.maxWidth * 0.25,
+                      -constraints.maxHeight * 0.25, 0, 1)
+                  ..scaleByDouble(1.5, 1.5, 1, 1);
+              });
+            } else {
+              _togglePlaying();
+            }
+          },
+          onDoubleTap: () {},
+          onLongPressStart: (details) {
+            final zone = details.localPosition.dx / constraints.maxWidth;
+            if (zone < 1 / 3 || zone > 2 / 3) _holdSpeed(true);
+          },
+          onLongPressEnd: (_) => _holdSpeed(false),
+          onLongPressCancel: () => _holdSpeed(false),
+          child: InteractiveViewer(
+              transformationController: _transform,
+              minScale: 1,
+              maxScale: 1.5,
+              scaleEnabled: false,
+              panEnabled:
+                  _fullscreen && _transform.value.getMaxScaleOnAxis() > 1,
+              child: child)));
 
   Future<void> _commitSeek(Duration position) async {
     final run = ++_seekGeneration;
@@ -191,6 +303,8 @@ class R34PlayerPageState extends State<R34PlayerPage>
   @override
   void dispose() {
     _departed = true;
+    _hideControls?.cancel();
+    _transform.dispose();
     if (identical(active, this)) active = null;
     WidgetsBinding.instance.removeObserver(this);
     _playback.removeListener(_changed);
@@ -211,10 +325,10 @@ class R34PlayerPageState extends State<R34PlayerPage>
       final preview = _preview == null ? null : timeline?.at(_preview!);
       return Stack(fit: StackFit.expand, children: [
         if (value.isInitialized && !value.hasError)
-          Center(
+          _gestures(Center(
               child: AspectRatio(
                   aspectRatio: value.aspectRatio,
-                  child: _playback.buildVideo()))
+                  child: _playback.buildVideo())))
         else if (_playback.canLoadRemoteImages &&
             widget.video.poster.isNotEmpty)
           _image(widget.video.poster),
@@ -252,7 +366,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
             preview != null &&
             constraints.maxHeight >= 100)
           Positioned(
-              bottom: 8,
+              bottom: 112,
               left: (constraints.maxWidth - 160) / 2,
               child: SizedBox(
                   width: 160,
@@ -276,96 +390,142 @@ class R34PlayerPageState extends State<R34PlayerPage>
         .toDouble()
         .clamp(0.0, duration)
         .toDouble();
-    final sources = (_playback.video ?? widget.video).sources;
-    return SafeArea(
-        top: false,
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Slider(
-              key: const Key('r34-seek'),
-              min: 0,
-              max: duration,
-              value: current,
-              onChangeStart: enabled
-                  ? (position) => setState(() {
-                        ++_seekGeneration;
-                        _preview = Duration(milliseconds: position.round());
-                      })
-                  : null,
-              onChanged: enabled
-                  ? (position) => setState(
-                      () => _preview = Duration(milliseconds: position.round()))
-                  : null,
-              onChangeEnd: enabled
-                  ? (position) => unawaited(
-                      _commitSeek(Duration(milliseconds: position.round())))
-                  : null),
-          Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(children: [
-                Text(_time(_preview ?? value.position)),
-                const Spacer(),
-                Text(_time(value.duration)),
-              ])),
-          Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-            IconButton(
-                tooltip: '后退10秒'.tl,
-                icon: const Icon(Icons.replay_10),
-                onPressed: enabled
-                    ? () => unawaited(_playback
-                        .seekTo(value.position - const Duration(seconds: 10)))
-                    : null),
-            IconButton(
-                key: const Key('r34-play-pause'),
-                tooltip: (value.isPlaying ? '暂停' : '播放').tl,
-                icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
-                onPressed: enabled
-                    ? () => unawaited(_playback.setPlaying(!value.isPlaying))
-                    : null),
-            IconButton(
-                tooltip: '快进10秒'.tl,
-                icon: const Icon(Icons.forward_10),
-                onPressed: enabled
-                    ? () => unawaited(_playback
-                        .seekTo(value.position + const Duration(seconds: 10)))
-                    : null),
-            PopupMenuButton<double>(
-                key: const Key('r34-player-speed'),
-                tooltip: '${'倍速'.tl}: ${_playback.speed}x',
-                icon: const Icon(Icons.speed),
-                onSelected: (speed) => unawaited(_playback.setSpeed(speed)),
-                itemBuilder: (_) => [
-                      for (final speed in R34Playback.speeds)
-                        CheckedPopupMenuItem(
-                            value: speed,
-                            checked: speed == _playback.speed,
-                            child: Text('${speed}x'))
-                    ]),
-            if (!_playback.isLocal && sources.isNotEmpty)
-              PopupMenuButton<String>(
-                  key: const Key('r34-player-quality'),
-                  tooltip: '${'视频清晰度'.tl}: ${_playback.quality}',
-                  icon: const Icon(Icons.high_quality_outlined),
-                  onSelected: (quality) {
-                    if (quality != _playback.quality) {
-                      unawaited(_playback.load(quality: quality));
-                    }
-                  },
-                  itemBuilder: (_) => [
-                        for (final source in sources)
-                          CheckedPopupMenuItem(
-                              value: source.label,
-                              checked: source.label == _playback.quality,
-                              child: Text(source.label))
-                      ]),
-            IconButton(
-                key: const Key('r34-fullscreen'),
-                tooltip: (_fullscreen ? '退出全屏' : '全屏').tl,
-                icon: Icon(
-                    _fullscreen ? Icons.fullscreen_exit : Icons.fullscreen),
-                onPressed: _toggleFullscreen),
-          ]),
-        ]));
+    return Material(
+        color: Colors.black.withValues(alpha: 0.72),
+        child: SafeArea(
+            top: false,
+            bottom: _fullscreen,
+            child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Row(children: [
+                    Text(_time(_preview ?? value.position),
+                        style: const TextStyle(fontSize: 12)),
+                    Expanded(
+                        child: Slider(
+                            key: const Key('r34-seek'),
+                            min: 0,
+                            max: duration,
+                            value: current,
+                            onChangeStart: enabled
+                                ? (position) => setState(() {
+                                      _hideControls?.cancel();
+                                      ++_seekGeneration;
+                                      _preview = Duration(
+                                          milliseconds: position.round());
+                                    })
+                                : null,
+                            onChanged: enabled
+                                ? (position) => setState(() => _preview =
+                                    Duration(milliseconds: position.round()))
+                                : null,
+                            onChangeEnd: enabled
+                                ? (position) {
+                                    _showControls();
+                                    unawaited(_commitSeek(Duration(
+                                        milliseconds: position.round())));
+                                  }
+                                : null)),
+                    Text(_time(value.duration),
+                        style: const TextStyle(fontSize: 12)),
+                  ]),
+                  Row(children: [
+                    IconButton(
+                        tooltip: '后退10秒'.tl,
+                        icon: const Icon(Icons.replay_10),
+                        onPressed: enabled ? () => _seekBy(-10) : null),
+                    IconButton(
+                        key: const Key('r34-play-pause'),
+                        tooltip: (value.isPlaying ? '暂停' : '播放').tl,
+                        icon: Icon(
+                            value.isPlaying ? Icons.pause : Icons.play_arrow),
+                        onPressed: enabled ? _togglePlaying : null),
+                    IconButton(
+                        tooltip: '快进10秒'.tl,
+                        icon: const Icon(Icons.forward_10),
+                        onPressed: enabled ? () => _seekBy(10) : null),
+                    IconButton(
+                        key: const Key('r34-volume'),
+                        tooltip: (_playback.volume == 0 ? '取消静音' : '静音').tl,
+                        icon: Icon(_playback.volume == 0
+                            ? Icons.volume_off
+                            : Icons.volume_up),
+                        onPressed: enabled
+                            ? () => unawaited(_playback
+                                .setVolume(_playback.volume == 0 ? 1 : 0))
+                            : null),
+                    Expanded(
+                        child: Slider(
+                            key: const Key('r34-volume-slider'),
+                            value: _playback.volume,
+                            onChanged: enabled
+                                ? (volume) {
+                                    _showControls();
+                                    unawaited(_playback.setVolume(volume));
+                                  }
+                                : null)),
+                    IconButton(
+                        key: const Key('r34-fullscreen'),
+                        tooltip: (_fullscreen ? '退出全屏' : '全屏').tl,
+                        icon: Icon(_fullscreen
+                            ? Icons.fullscreen_exit
+                            : Icons.fullscreen),
+                        onPressed: _toggleFullscreen),
+                  ]),
+                ]))));
   }
+
+  Widget _moreMenu() => PopupMenuButton<String>(
+      key: const Key('r34-more'),
+      tooltip: '更多'.tl,
+      icon: const Icon(Icons.more_vert),
+      onSelected: (option) {
+        if (option == 'external') {
+          unawaited(_openExternal());
+        } else if (option == 'reload') {
+          unawaited(_playback.load());
+        } else if (option.startsWith('speed:')) {
+          final speed = double.tryParse(option.substring('speed:'.length));
+          if (speed != null) unawaited(_playback.setSpeed(speed));
+        } else if (option.startsWith('quality:')) {
+          final quality = option.substring('quality:'.length);
+          if (quality != _playback.quality) {
+            unawaited(_playback.load(quality: quality));
+          }
+        }
+      },
+      itemBuilder: (_) {
+        final sources = (_playback.video ?? widget.video).sources;
+        return [
+          PopupMenuItem<String>(enabled: false, child: Text('倍速'.tl)),
+          for (final speed in R34Playback.speeds)
+            CheckedPopupMenuItem<String>(
+                key: Key('r34-speed-$speed'),
+                value: 'speed:$speed',
+                checked: speed == _playback.speed,
+                child: Text('${speed}x')),
+          if (!_playback.isLocal && sources.isNotEmpty)
+            PopupMenuItem<String>(enabled: false, child: Text('视频清晰度'.tl)),
+          if (!_playback.isLocal)
+            for (final source in sources)
+              CheckedPopupMenuItem<String>(
+                  key: Key('r34-quality-${source.label}'),
+                  value: 'quality:${source.label}',
+                  checked: source.label == _playback.quality,
+                  child: Text(source.label)),
+          PopupMenuItem(
+              value: 'reload',
+              child: ListTile(
+                  leading: const Icon(Icons.refresh), title: Text('重载'.tl))),
+          PopupMenuItem(
+              key: const Key('r34-external-open'),
+              value: 'external',
+              enabled: !_openingExternal,
+              child: ListTile(
+                  leading: const Icon(Icons.open_in_new),
+                  title: Text('外部打开'.tl))),
+        ];
+      });
 
   @override
   Widget build(BuildContext context) => Theme(
@@ -389,25 +549,68 @@ class R34PlayerPageState extends State<R34PlayerPage>
             }
           },
           child: Scaffold(
-            appBar: AppBar(
-                title: Text(widget.video.title,
-                    maxLines: 1, overflow: TextOverflow.ellipsis),
-                leading: _fullscreen
-                    ? IconButton(
-                        tooltip: '退出全屏'.tl,
-                        icon: const Icon(Icons.fullscreen_exit),
-                        onPressed: _toggleFullscreen)
-                    : null,
-                actions: [
-                  IconButton(
-                      key: const Key('r34-external-open'),
-                      tooltip: '外部打开'.tl,
-                      icon: const Icon(Icons.open_in_new),
-                      onPressed: _openingExternal
-                          ? null
-                          : () => unawaited(_openExternal()))
-                ]),
-            body: Column(children: [Expanded(child: _scene()), _controls()]),
+            appBar: _fullscreen
+                ? null
+                : AppBar(
+                    title: Text(widget.video.title,
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleLarge
+                            ?.copyWith(fontSize: 8, height: 1.2),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis),
+                    actions: [_moreMenu()]),
+            body: _fullscreen
+                ? Stack(fit: StackFit.expand, children: [
+                    _scene(),
+                    if (_holdingSpeed)
+                      const Positioned(
+                          top: 64,
+                          left: 0,
+                          right: 0,
+                          child: Center(
+                              child: Text('2.0x',
+                                  style: TextStyle(color: Colors.white)))),
+                    if (_controlsVisible || !_playback.value.isPlaying)
+                      Positioned(
+                          left: 0, right: 0, bottom: 0, child: _controls()),
+                    if (_controlsVisible)
+                      Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          child: SafeArea(
+                              bottom: false,
+                              child: Row(children: [
+                                IconButton(
+                                    tooltip: '退出全屏'.tl,
+                                    onPressed: _toggleFullscreen,
+                                    icon: const Icon(Icons.arrow_back)),
+                                Expanded(
+                                    child: Text(widget.video.title,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                            fontSize: 8, height: 1.2))),
+                                _moreMenu(),
+                              ]))),
+                  ])
+                : Column(children: [
+                    Expanded(
+                        child: Stack(fit: StackFit.expand, children: [
+                      _scene(),
+                      if (_holdingSpeed)
+                        const Positioned(
+                            top: 64,
+                            left: 0,
+                            right: 0,
+                            child: Center(
+                                child: Text('2.0x',
+                                    style: TextStyle(color: Colors.white)))),
+                    ])),
+                    if (_controlsVisible || !_playback.value.isPlaying)
+                      _controls(),
+                  ]),
           )));
 
   static String _time(Duration value) {

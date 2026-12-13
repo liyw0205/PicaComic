@@ -62,6 +62,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
   bool hasPlayed = false;
   String _quality;
   double _speed;
+  double _volume = 1;
   bool _wantsPlaying = true;
   bool _closed = false;
   bool _notifierDisposed = false;
@@ -72,6 +73,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
 
   String get quality => _quality;
   double get speed => _speed;
+  double get volume => _volume;
   bool get wantsPlaying => _wantsPlaying;
   bool get canLoadRemoteImages =>
       !isLocal && allowNetwork && _network.isAvailable;
@@ -188,6 +190,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
       final resume = position >= value.duration ? Duration.zero : position;
       await seekTo(resume);
       await setSpeed(_speed);
+      await setVolume(_volume);
       await setPlaying(_wantsPlaying);
       if (!_current(run)) return;
       handle.startPolling(() => value.isPlaying, (position) {
@@ -321,6 +324,26 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
       await _platform.setPlaybackSpeed(id, speed);
       if (_current(run) && !handle.closed && !value.hasError) {
         value = value.copyWith(playbackSpeed: speed);
+      }
+    });
+  }
+
+  Future<void> setVolume(double volume) async {
+    if (!volume.isFinite) throw ArgumentError.value(volume, 'volume');
+    _volume = volume.clamp(0, 1).toDouble();
+    final run = _generation;
+    final handle = _handle;
+    if (_closed ||
+        loading ||
+        !value.isInitialized ||
+        value.hasError ||
+        handle == null) {
+      return;
+    }
+    await handle.command((id) async {
+      await _platform.setVolume(id, _volume);
+      if (_current(run) && !handle.closed && !value.hasError) {
+        value = value.copyWith(volume: _volume);
       }
     });
   }

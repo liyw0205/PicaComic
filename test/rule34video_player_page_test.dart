@@ -178,11 +178,9 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     await tester.pump();
     expect(playback.value.position.inSeconds, 10);
-    await tester.tap(find.byKey(const Key('r34-player-speed')));
+    await tester.tap(find.byKey(const Key('r34-more')));
     await tester.pumpAndSettle();
-    await tester.tap(find.ancestor(
-        of: find.text('1.5x'),
-        matching: find.byType(CheckedPopupMenuItem<double>)));
+    await tester.tap(find.byKey(const Key('r34-speed-1.5')));
     await Future<void>.delayed(Duration.zero);
     await tester.pumpAndSettle();
     expect(platform.speeds.last.$2, 1.5);
@@ -263,14 +261,21 @@ void main() {
       calls++;
       return opened.future;
     });
-    final action = tester
-        .widget<IconButton>(find.byKey(const Key('r34-external-open')))
-        .onPressed!;
-    action();
-    action();
+    await tester.tap(find.byKey(const Key('r34-more')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('r34-external-open')));
     await Future<void>.delayed(Duration.zero);
     expect(calls, 1);
     expect(playback.value.isPlaying, isFalse);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('r34-more')));
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widget<PopupMenuItem<String>>(
+                find.byKey(const Key('r34-external-open')))
+            .enabled,
+        isFalse);
     opened.complete(false);
     await Future<void>.delayed(Duration.zero);
     await tester.pump();
@@ -307,11 +312,9 @@ void main() {
             client: ProxyHttpOverrides(null).createHttpClient(null)));
     await open(tester);
     await playback.seekTo(const Duration(seconds: 30));
-    await tester.tap(find.byKey(const Key('r34-player-quality')));
+    await tester.tap(find.byKey(const Key('r34-more')));
     await tester.pumpAndSettle();
-    await tester.tap(find.ancestor(
-        of: find.text('720p'),
-        matching: find.byType(CheckedPopupMenuItem<String>)));
+    await tester.tap(find.byKey(const Key('r34-quality-720p')));
     await waitFor(() => network.requests == 2 && !playback.loading);
     await tester.pumpAndSettle();
     expect(playback.quality, '720p');

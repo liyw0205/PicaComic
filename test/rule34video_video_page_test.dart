@@ -199,8 +199,24 @@ void main() {
 
   detailTest('successful detail is browsing only and selects default 1080p',
       (tester) async {
+    network.loader = () async => Res(R34Video(
+        id: '42/fixture',
+        title: 'Fixture video',
+        poster: '',
+        sources: fixtureVideo().sources,
+        duration: '12:34',
+        views: '100',
+        added: 'today',
+        uploader: const R34Link('Uploader', '/uploader/test'),
+        artists: const [R34Link('Artist', '/artist/test')],
+        categories: const [R34Link('Category', '/category/test')],
+        tags: const [R34Link('Tag', '/tag/test')]));
     await mount(tester);
     expect(find.text('Fixture video'), findsOneWidget);
+    expect(find.byType(CustomScrollView), findsOneWidget);
+    for (final label in ['Uploader', 'Artist', 'Category', 'Tag']) {
+      expect(find.text(label), findsOneWidget);
+    }
     expect(history.count(), 0);
     expect(history.getPage(browsing: true).single.target,
         'rule34video:42/fixture');
@@ -269,7 +285,8 @@ void main() {
     expect(find.byType(AnimatedImage), findsNothing);
     expect(
         tester
-            .widget<IconButton>(find.byKey(const Key('r34-detail-download')))
+            .widget<OutlinedButton>(
+                find.byKey(const Key('r34-detail-download')))
             .onPressed,
         isNull);
     expect(history.count(), 0);
@@ -386,7 +403,7 @@ video_url_text: '720p', preview_url: '' };</script>'''));
 
   detailTest('resume opens only one player and persists progress when popped',
       (tester) async {
-    final saved = const R34WatchState(
+    const saved = R34WatchState(
         id: '42/fixture',
         position: Duration(seconds: 20),
         duration: Duration(seconds: 120),
@@ -423,7 +440,9 @@ video_url_text: '720p', preview_url: '' };</script>'''));
       if (tester
               .widget<FilledButton>(find.byKey(const Key('r34-detail-play')))
               .onPressed !=
-          null) break;
+          null) {
+        break;
+      }
     }
     expect(
         tester
