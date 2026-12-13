@@ -12,6 +12,8 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/missav/browser_session.dart';
 import 'package:pica_comic/network/missav/favorite_cache.dart';
@@ -91,12 +93,12 @@ void main() {
     FileSelectorPlatform.instance = previousSelector;
   });
 
-  Future<void> open(WidgetTester tester) async {
+  Future<void> open(WidgetTester tester, {String path = '/cn'}) async {
     await tester.pumpWidget(MaterialApp(
         theme: ThemeData(splashFactory: NoSplash.splashFactory),
         home: Scaffold(
             body: MissAvBrowseBody(
-                path: '/cn', rendered: true, network: network))));
+                path: path, rendered: true, network: network))));
     for (var i = 0; i < 5; i++) {
       await tester.pump();
     }
@@ -401,26 +403,44 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('real detail challenge stays interactive without false success',
+  testWidgets(
+      'detail challenge releases its browser for independent verification',
       (tester) async {
-    var completed = false;
     platform.controller.snapshot = {'challenge': true};
-    await tester.pumpWidget(MaterialApp(
-        home: MissAvRenderedDetail(
-            id: 'ssis-001',
-            network: network,
-            onDetail: (_) => completed = true,
-            onError: (error) => fail(error))));
+    await tester.pumpWidget(
+        MaterialApp(home: MissAvVideoPage(id: 'ssis-001', network: network)));
     for (var i = 0; i < 5; i++) {
       await tester.pump();
     }
+    final native = tester.widget<InAppWebView>(find.byType(InAppWebView));
+    expect(
+        RegExp(native
+                .platform.params.initialSettings!.regexToAllowSyncUrlLoading!)
+            .hasMatch(
+                'https://missav.ai/cdn-cgi/challenge-platform/h/g/flow/x'),
+        isTrue);
     await poll(tester, 6);
-    final shield = find.ancestor(
-        of: find.byKey(const Key('fixture-browser')),
-        matching: find.byType(IgnorePointer));
-    expect(tester.widget<IgnorePointer>(shield.first).ignoring, isFalse);
-    expect(completed, isFalse);
+    expect(find.byType(MissAvRenderedDetail), findsNothing);
+    expect(find.byKey(const Key('fixture-browser')), findsNothing);
+    expect(find.text('需要进行Cloudflare验证'), findsOneWidget);
+    expect(platform.controller.stops, greaterThan(0));
+    final error = tester.widget<NetworkError>(find.byType(NetworkError));
+    expect(CloudflareException.fromString(error.message)?.url,
+        'https://missav.ai/cn/ssis-001');
     expect(network.browserSessions!.forSource(network.source!), isNull);
+    platform.controller.snapshot = {'pending': true};
+    final reads = platform.controller.evaluations.length;
+    await poll(tester, 40);
+    expect(platform.controller.evaluations, hasLength(reads));
+    expect(platform.creations, 1);
+    expect(platform.controller.navigations, isEmpty);
+    error.retry!();
+    for (var i = 0; i < 6; i++) {
+      await tester.pump();
+    }
+    expect(platform.creations, 2);
+    expect(find.byType(MissAvRenderedDetail), findsOneWidget);
+    expect(find.text('需要进行Cloudflare验证'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     expect(tester.takeException(), isNull);
   });
@@ -899,40 +919,39 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('verification stays in the same interactive browser and recovers',
-      (tester) async {
-    platform.controller.snapshot = {
-      'challenge': true,
-      'url': 'https://missav.ai/cn'
-    };
-    await open(tester);
-    await poll(tester, 5);
-    final shield = find.ancestor(
-        of: find.byKey(const Key('fixture-browser')),
-        matching: find.byType(IgnorePointer));
-    expect(tester.widget<IgnorePointer>(shield.first).ignoring, isFalse);
-    expect(find.text('需要进行Cloudflare验证'), findsNothing);
-    expect(platform.creations, 1);
-    await poll(tester, 40);
-    expect(find.text('页面数据加载超时'), findsNothing);
-    platform.controller.snapshot = {
-      'url': 'https://missav.ai/cn',
-      'ready': 'interactive',
-      'cards': 0,
-      'sdkReady': true,
-      'html': '',
-      'more': false
-    };
-    await poll(tester, 1);
-    await tester
-        .runAsync(() => Future<void>.delayed(const Duration(seconds: 4)));
-    await poll(tester, 8);
-    expect(find.text('没有结果'), findsOneWidget);
-    expect(platform.creations, 1);
-    expect(tester.widget<IgnorePointer>(shield.first).ignoring, isTrue);
-    await tester.pumpWidget(const SizedBox());
-    expect(tester.takeException(), isNull);
-  });
+  for (final path in ['/cn', '/cn/saved']) {
+    testWidgets('$path challenge stops inline verification and waits for retry',
+        (tester) async {
+      platform.controller.snapshot = {
+        'challenge': true,
+        'url': 'https://missav.ai$path'
+      };
+      await open(tester, path: path);
+      await poll(tester, 5);
+      expect(find.byKey(const Key('fixture-browser')), findsNothing);
+      expect(find.text('需要进行Cloudflare验证'), findsOneWidget);
+      expect(platform.controller.stops, greaterThan(0));
+      final error = tester.widget<NetworkError>(find.byType(NetworkError));
+      expect(CloudflareException.fromString(error.message)?.url,
+          'https://missav.ai$path');
+      expect(platform.creations, 1);
+      final reads = platform.controller.evaluations.length;
+      await poll(tester, 40);
+      expect(platform.controller.evaluations, hasLength(reads));
+      expect(platform.creations, 1);
+      expect(find.text('页面数据加载超时'), findsNothing);
+      platform.controller.snapshot = {'pending': true};
+      error.retry!();
+      for (var i = 0; i < 6; i++) {
+        await tester.pump();
+      }
+      expect(platform.creations, 2);
+      expect(find.byKey(const Key('fixture-browser')), findsOneWidget);
+      expect(find.text('需要进行Cloudflare验证'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
       'gateway failure is reported directly without a verification loop',
@@ -984,18 +1003,33 @@ void main() {
     }
   }
 
-  testWidgets('player verification keeps its browser and exposes it to input',
+  testWidgets(
+      'player challenge releases its browser and waits for verification',
       (tester) async {
     platform.controller.snapshot = {'challenge': true};
     await openPlayer(tester);
     await poll(tester, 4);
     expect(find.byType(CircularProgressIndicator), findsNothing);
-    expect(find.text('需要进行Cloudflare验证'), findsNothing);
+    expect(find.text('需要进行Cloudflare验证'), findsOneWidget);
+    expect(find.byKey(const Key('fixture-browser')), findsNothing);
+    expect(platform.controller.stops, greaterThan(0));
+    final error = tester.widget<NetworkError>(find.byType(NetworkError));
+    expect(CloudflareException.fromString(error.message)?.url,
+        'https://missav.ai/cn/ssis-001');
+    expect(platform.creations, 1);
+    final reads = platform.controller.evaluations.length;
+    await poll(tester, 40);
+    expect(platform.controller.evaluations, hasLength(reads));
     expect(platform.creations, 1);
     platform.controller.snapshot = {'initialized': true, 'ready': false};
+    error.retry!();
+    for (var i = 0; i < 6; i++) {
+      await tester.pump();
+    }
     await poll(tester, 4);
     expect(find.byType(CircularProgressIndicator), findsNothing);
-    expect(platform.creations, 1);
+    expect(find.text('需要进行Cloudflare验证'), findsNothing);
+    expect(platform.creations, 2);
     await tester.pumpWidget(const SizedBox());
     expect(tester.takeException(), isNull);
   });

@@ -10,6 +10,8 @@ class MissAvTestWebViewController extends PlatformInAppWebViewController {
   Map<String, Object?> snapshot = {'pending': true};
   final evaluations = <String>[];
   final requests = <Map<String, dynamic>>[];
+  final navigations = <String>[];
+  int stops = 0;
   @override
   Future<dynamic> evaluateJavascript(
       {required String source, ContentWorld? contentWorld}) async {
@@ -31,12 +33,18 @@ class MissAvTestWebViewController extends PlatformInAppWebViewController {
   }
 
   @override
-  Future<void> stopLoading() async {}
+  Future<void> stopLoading() async {
+    stops++;
+  }
+
   @override
   Future<void> loadUrl(
       {required URLRequest urlRequest,
       Uri? iosAllowingReadAccessTo,
-      WebUri? allowingReadAccessTo}) async {}
+      WebUri? allowingReadAccessTo}) async {
+    navigations.add(urlRequest.url.toString());
+  }
+
   @override
   void dispose({bool isKeepAlive = false}) {}
 }

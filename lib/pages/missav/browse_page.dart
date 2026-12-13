@@ -289,9 +289,6 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   MissAvPlaybackFilter _playbackFilter = MissAvPlaybackFilter.all;
   String? _browserUserAgent;
   bool _browserPrepared = false;
-  bool _verifying = false;
-  bool _verificationWidget = false;
-  bool get _browserInteractive => _verifying || _verificationWidget;
   String _lastSnapshot = 'not received';
   MissAvDocumentGate _documentGate = MissAvDocumentGate();
   bool _current(int run) => mounted && run == _generation && _network.available;
@@ -299,8 +296,10 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     final safe = MissAvParser.siteUrl(_network.sitePath(widget.path));
     if (safe == null) return '';
     final uri = Uri.parse(safe);
-    return uri.replace(
-        queryParameters: {...uri.queryParameters, ...widget.query}).toString();
+    final parameters = {...uri.queryParameters, ...widget.query};
+    return parameters.isEmpty
+        ? uri.toString()
+        : uri.replace(queryParameters: parameters).toString();
   }
 
   bool get _favorites => Uri.parse(_initialUrl).path.endsWith('/saved');
@@ -557,8 +556,6 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     if (mounted)
       setState(() {
         if (_favorites) _videos.clear();
-        _verifying = false;
-        _verificationWidget = false;
         _error = _network.sessionResetting ? '站点会话正在重置' : '漫画源已关闭或已变更';
         _loading = false;
       });
@@ -569,6 +566,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     final controller = _controller;
     _controller = null;
     if (controller == null) return;
+    Log.info('MissAV', 'Browser stop: ${Uri.parse(_expectedUrl).path}');
     try {
       await controller.stopLoading().timeout(const Duration(seconds: 2));
       await controller
@@ -591,7 +589,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     if (_favorites && _network.source?.isLogin != true) {
       setState(() {
         _videos.clear();
-        _loading = _more = _verifying = _browserPrepared = false;
+        _loading = _more = _browserPrepared = false;
         _error = 'Login expired';
       });
     } else {
@@ -662,8 +660,6 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     _lastCount = -1;
     _stable = 0;
     _captured = false;
-    _verifying = false;
-    _verificationWidget = false;
     _lastSnapshot = 'not received';
     Log.info('MissAV', 'Browser attached: ${Uri.parse(_expectedUrl).path}');
     _documentGate = MissAvDocumentGate();
@@ -674,12 +670,15 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
 
   void _fail(String message) {
     _network.browserSessions?.detach(this);
+    ++_generation;
+    ++_browserKey;
     _poll?.cancel();
+    unawaited(_stopBrowser());
     Log.warning('MissAV',
         'Browser failed: ${Uri.parse(_expectedUrl).path}; $message; $_lastSnapshot');
     if (mounted)
       setState(() {
-        _verifying = false;
+        _browserPrepared = false;
         _loading = false;
         _loadingMore = false;
         _error = message;
@@ -691,7 +690,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       return;
     final run = _generation, controller = _controller!;
     final elapsed = DateTime.now().difference(_started);
-    if (!_browserInteractive && elapsed > const Duration(seconds: 25)) {
+    if (elapsed > const Duration(seconds: 25)) {
       if (_loadingMore && _videos.isNotEmpty) {
         setState(() {
           _loading = false;
@@ -726,32 +725,10 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
         _fail('页面跳转到其他站点');
         return;
       }
-      if (document == MissAvDocumentState.challenge) {
-        if (!_verifying) {
-          Log.info('MissAV',
-              'Verification in current browser: ${Uri.parse(_expectedUrl).path}');
-          setState(() {
-            _verifying = true;
-            _error = null;
-          });
-        }
+      if (document == MissAvDocumentState.challenge ||
+          snapshot['widget'] == true) {
+        _fail(CloudflareException(_expectedUrl).toString());
         return;
-      }
-      if (snapshot['widget'] == true) {
-        if (!_verificationWidget) setState(() => _verificationWidget = true);
-        return;
-      }
-      if (_browserInteractive) {
-        Log.info('MissAV',
-            'Verification document cleared: ${Uri.parse(_expectedUrl).path}');
-        _started = DateTime.now();
-        _stable = 0;
-        _lastCount = -1;
-        _network.browserSessions?.clearChallenge(_network.source!);
-        setState(() {
-          _verifying = false;
-          _verificationWidget = false;
-        });
       }
       final url = snapshot['url'];
       if (url is! String || snapshot['ready'] == 'loading') return;
@@ -872,7 +849,6 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       Log.info('MissAV', 'Browser list ready: ${uri.path}; cards=$count');
     } catch (_) {
       if (_current(run) &&
-          !_browserInteractive &&
           DateTime.now().difference(_started) > const Duration(seconds: 25))
         _fail('网页数据读取失败');
     } finally {
@@ -918,6 +894,8 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     try {
       if (_next != null) {
         _expectedUrl = _next!;
+        Log.info('MissAV',
+            'Browser next-page navigation: ${Uri.parse(_next!).path}');
         await controller.loadUrl(urlRequest: URLRequest(url: WebUri(_next!)));
       } else if (await controller.evaluateJavascript(
                   source: missAvBrowseMore) !=
@@ -965,6 +943,8 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     }
     ++_generation;
     _poll?.cancel();
+    Log.info(
+        'MissAV', 'Browser refresh requested: ${Uri.parse(_initialUrl).path}');
     setState(() {
       _controller = null;
       _reading = false;
@@ -974,8 +954,6 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       _error = null;
       _expectedUrl = _initialUrl;
       _browserPrepared = false;
-      _verifying = false;
-      _verificationWidget = false;
     });
     await _prepareBrowser();
   }
@@ -1085,17 +1063,19 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
         _network.available &&
         _initialUrl.isNotEmpty) {
       return IgnorePointer(
-          ignoring: !_browserInteractive,
           child: ExcludeSemantics(
-              excluding: !_browserInteractive,
               child: AppWebview(
                   key: ValueKey(key),
                   embedded: true,
                   mainFrameNavigationOnly: true,
+                  synchronousNavigationPattern:
+                      MissAvParser.browserNavigationPattern(),
                   initialUrl: _expectedUrl,
                   userAgent: _browserUserAgent,
                   onStarted: (c) => _attach(c, key),
-                  onLoadStop: (_) => unawaited(_read()),
+                  onLoadStop: (_) {
+                    if (key == _browserKey) unawaited(_read());
+                  },
                   onNavigation: (url) =>
                       url != 'about:blank' &&
                       MissAvParser.siteUrl(url) == null)));
@@ -1109,17 +1089,16 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
           SliverToBoxAdapter(
               child: ClipRect(
                   child: SizedBox(
-                      height: _browserInteractive ? 420 : 1,
+                      height: 1,
                       child: OverflowBox(
                           alignment: Alignment.topLeft,
                           minHeight: 420,
                           maxHeight: 420,
                           child: Stack(fit: StackFit.expand, children: [
                             browser,
-                            if (!_browserInteractive)
-                              ColoredBox(
-                                  color: Theme.of(context)
-                                      .scaffoldBackgroundColor),
+                            ColoredBox(
+                                color:
+                                    Theme.of(context).scaffoldBackgroundColor),
                           ]))))),
         SliverPadding(
             padding: const EdgeInsets.all(16),
@@ -1156,143 +1135,138 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     return Stack(children: [
       // Keep a real viewport and active rendering; Offstage breaks lazy cards.
       if (browser != null) Positioned.fill(child: browser),
-      if (!_browserInteractive)
-        Positioned.fill(
-            child: Material(
-                color: Theme.of(context).scaffoldBackgroundColor,
-                child: RefreshIndicator(
-                    onRefresh: _refresh,
-                    child: CustomScrollView(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        slivers: [
-                          if (widget.header != null) widget.header!,
-                          if (!_favorites)
-                            SliverToBoxAdapter(
-                                child: _localFilterBar(visibleVideos.length)),
-                          if (_favorites)
-                            SliverToBoxAdapter(
-                                child: Column(children: [
-                              Padding(
-                                  padding:
-                                      const EdgeInsets.fromLTRB(16, 4, 8, 4),
-                                  child: Row(children: [
-                                    Expanded(
-                                        child: TextField(
-                                            key: const Key(
-                                                'missav-favorite-search'),
-                                            controller: _favoriteSearch,
-                                            onChanged: (_) => setState(() {}),
-                                            decoration: const InputDecoration(
-                                                isDense: true,
-                                                prefixIcon: Icon(Icons.search),
-                                                hintText: '搜索已加载收藏',
-                                                border: OutlineInputBorder()))),
-                                    PopupMenuButton<String>(
-                                        tooltip: '收藏排序',
-                                        initialValue: _favoriteSort,
-                                        onSelected: (value) => setState(
-                                            () => _favoriteSort = value),
-                                        itemBuilder: (_) => const [
-                                              PopupMenuItem(
-                                                  value: 'site',
-                                                  child: Text('站点顺序')),
-                                              PopupMenuItem(
-                                                  value: 'title_asc',
-                                                  child: Text('标题升序')),
-                                              PopupMenuItem(
-                                                  value: 'title_desc',
-                                                  child: Text('标题降序')),
-                                              PopupMenuItem(
-                                                  value: 'id_asc',
-                                                  child: Text('番号升序')),
-                                            ],
-                                        icon: const Icon(Icons.sort)),
-                                    PopupMenuButton<String>(
-                                        tooltip: '收藏操作',
-                                        onSelected: (action) {
-                                          if (action == 'login') {
-                                            unawaited(_login());
-                                          } else if (action == 'reset') {
-                                            unawaited(_resetSession());
-                                          } else {
-                                            unawaited(_exportFavorites(action));
-                                          }
-                                        },
-                                        itemBuilder: (_) => const [
-                                              PopupMenuItem(
-                                                  value: 'links',
-                                                  child: Text('导出链接')),
-                                              PopupMenuItem(
-                                                  value: 'json',
-                                                  child: Text('导出 JSON')),
-                                              PopupMenuDivider(),
-                                              PopupMenuItem(
-                                                  value: 'login',
-                                                  child: Text('网页登录')),
-                                              PopupMenuItem(
-                                                  value: 'reset',
-                                                  child: Text('重置站点会话')),
-                                            ],
-                                        icon: const Icon(Icons.more_vert)),
-                                  ])),
-                            ])),
-                          SliverPadding(
-                              padding: const EdgeInsets.all(16),
-                              sliver: MissAvGrid(
-                                  videos: visibleVideos,
-                                  onReturn: () {
-                                    if (mounted) setState(() {});
-                                  },
-                                  onRemove: _favorites
-                                      ? (video) =>
-                                          unawaited(_removeFavorite(video))
-                                      : null,
-                                  removingId: _removingId)),
+      Positioned.fill(
+          child: Material(
+              color: Theme.of(context).scaffoldBackgroundColor,
+              child: RefreshIndicator(
+                  onRefresh: _refresh,
+                  child: CustomScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      slivers: [
+                        if (widget.header != null) widget.header!,
+                        if (!_favorites)
                           SliverToBoxAdapter(
-                              child: Padding(
-                                  padding: const EdgeInsets.all(16),
-                                  child: _error != null
-                                      ? Column(children: [
-                                          SizedBox(
-                                              height: 200,
-                                              child: NetworkError(
-                                                  message: _error!,
-                                                  retry: _network.available
-                                                      ? _retry
-                                                      : null,
-                                                  withAppbar: false)),
-                                          if (_error!
-                                              .toLowerCase()
-                                              .contains('login'))
-                                            TextButton.icon(
-                                                onPressed: _login,
-                                                icon: const Icon(Icons.login),
-                                                label: const Text('登录')),
-                                        ])
-                                      : _loading
-                                          ? const Center(
-                                              child:
-                                                  CircularProgressIndicator())
-                                          : _videos.isEmpty
-                                              ? const Center(
-                                                  child: Text('没有结果'))
-                                              : Column(children: [
-                                                  if (visibleVideos.isEmpty)
-                                                    const Text('没有符合筛选的影片'),
-                                                  if (_more)
-                                                    Center(
-                                                        child: IconButton(
-                                                            key: const Key(
-                                                                'missav-load-more'),
-                                                            tooltip: '下一页',
-                                                            onPressed:
-                                                                _nextPage,
-                                                            icon: const Icon(Icons
-                                                                .expand_more))),
-                                                  if (!_more)
-                                                    const SizedBox(height: 24),
-                                                ]))),
-                        ])))),
+                              child: _localFilterBar(visibleVideos.length)),
+                        if (_favorites)
+                          SliverToBoxAdapter(
+                              child: Column(children: [
+                            Padding(
+                                padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+                                child: Row(children: [
+                                  Expanded(
+                                      child: TextField(
+                                          key: const Key(
+                                              'missav-favorite-search'),
+                                          controller: _favoriteSearch,
+                                          onChanged: (_) => setState(() {}),
+                                          decoration: const InputDecoration(
+                                              isDense: true,
+                                              prefixIcon: Icon(Icons.search),
+                                              hintText: '搜索已加载收藏',
+                                              border: OutlineInputBorder()))),
+                                  PopupMenuButton<String>(
+                                      tooltip: '收藏排序',
+                                      initialValue: _favoriteSort,
+                                      onSelected: (value) =>
+                                          setState(() => _favoriteSort = value),
+                                      itemBuilder: (_) => const [
+                                            PopupMenuItem(
+                                                value: 'site',
+                                                child: Text('站点顺序')),
+                                            PopupMenuItem(
+                                                value: 'title_asc',
+                                                child: Text('标题升序')),
+                                            PopupMenuItem(
+                                                value: 'title_desc',
+                                                child: Text('标题降序')),
+                                            PopupMenuItem(
+                                                value: 'id_asc',
+                                                child: Text('番号升序')),
+                                          ],
+                                      icon: const Icon(Icons.sort)),
+                                  PopupMenuButton<String>(
+                                      tooltip: '收藏操作',
+                                      onSelected: (action) {
+                                        if (action == 'login') {
+                                          unawaited(_login());
+                                        } else if (action == 'reset') {
+                                          unawaited(_resetSession());
+                                        } else {
+                                          unawaited(_exportFavorites(action));
+                                        }
+                                      },
+                                      itemBuilder: (_) => const [
+                                            PopupMenuItem(
+                                                value: 'links',
+                                                child: Text('导出链接')),
+                                            PopupMenuItem(
+                                                value: 'json',
+                                                child: Text('导出 JSON')),
+                                            PopupMenuDivider(),
+                                            PopupMenuItem(
+                                                value: 'login',
+                                                child: Text('网页登录')),
+                                            PopupMenuItem(
+                                                value: 'reset',
+                                                child: Text('重置站点会话')),
+                                          ],
+                                      icon: const Icon(Icons.more_vert)),
+                                ])),
+                          ])),
+                        SliverPadding(
+                            padding: const EdgeInsets.all(16),
+                            sliver: MissAvGrid(
+                                videos: visibleVideos,
+                                onReturn: () {
+                                  if (mounted) setState(() {});
+                                },
+                                onRemove: _favorites
+                                    ? (video) =>
+                                        unawaited(_removeFavorite(video))
+                                    : null,
+                                removingId: _removingId)),
+                        SliverToBoxAdapter(
+                            child: Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: _error != null
+                                    ? Column(children: [
+                                        SizedBox(
+                                            height: 200,
+                                            child: NetworkError(
+                                                message: _error!,
+                                                retry: _network.available
+                                                    ? _retry
+                                                    : null,
+                                                withAppbar: false)),
+                                        if (_error!
+                                            .toLowerCase()
+                                            .contains('login'))
+                                          TextButton.icon(
+                                              onPressed: _login,
+                                              icon: const Icon(Icons.login),
+                                              label: const Text('登录')),
+                                      ])
+                                    : _loading
+                                        ? const Center(
+                                            child: CircularProgressIndicator())
+                                        : _videos.isEmpty
+                                            ? const Center(child: Text('没有结果'))
+                                            : Column(children: [
+                                                if (visibleVideos.isEmpty)
+                                                  const Text('没有符合筛选的影片'),
+                                                if (_more)
+                                                  Center(
+                                                      child: IconButton(
+                                                          key: const Key(
+                                                              'missav-load-more'),
+                                                          tooltip: '下一页',
+                                                          onPressed: _nextPage,
+                                                          icon: const Icon(Icons
+                                                              .expand_more))),
+                                                if (!_more)
+                                                  const SizedBox(height: 24),
+                                              ]))),
+                      ])))),
     ]);
   }
 }

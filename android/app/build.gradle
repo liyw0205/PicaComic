@@ -45,6 +45,7 @@ def hasKeystoreProperties = keystorePropertiesFile.exists()
 if (hasKeystoreProperties) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
+def cxxRuntimeDirectory = layout.buildDirectory.dir("generated/jniLibs/cxxRuntime")
 
 android {
     compileSdk flutter.compileSdkVersion
@@ -63,6 +64,7 @@ android {
         jniLibs {
             // Android extracts compressed libraries at install time.
             useLegacyPackaging = true
+            pickFirsts += ['**/libc++_shared.so']
             excludes += ['**/libonnxruntime4j_jni.so',
                          'lib/armeabi-v7a/libonnxruntime.so',
                          'lib/x86/libonnxruntime.so',
@@ -81,7 +83,10 @@ android {
     }
 
     sourceSets {
-        main.java.srcDirs += 'src/main/kotlin'
+        main {
+            java.srcDirs += 'src/main/kotlin'
+            jniLibs.srcDir(cxxRuntimeDirectory)
+        }
     }
 
     defaultConfig {
@@ -118,6 +123,52 @@ android {
         }
     }
     namespace 'com.github.pacalini.pica_comic'
+}
+
+def cxxRuntimeAbis = [
+    'armeabi-v7a': 'arm-linux-androideabi',
+    'arm64-v8a': 'aarch64-linux-android',
+    'x86_64': 'x86_64-linux-android',
+]
+def copyNdkCxxRuntime = tasks.register('copyNdkCxxSharedRuntime') {
+    inputs.property('ndkVersion', android.ndkVersion)
+    outputs.dir(cxxRuntimeDirectory)
+    doLast {
+        def ndkRoot = androidComponents.sdkComponents.ndkDirectory.get().asFile
+        def prebuiltRoot = new File(ndkRoot, 'toolchains/llvm/prebuilt')
+        def prebuiltDirectories = prebuiltRoot.listFiles()?.findAll { it.isDirectory() } ?: []
+        def osName = System.getProperty('os.name').toLowerCase()
+        def osArch = System.getProperty('os.arch').toLowerCase()
+        def hostCandidates = osName.contains('win') ? ['windows-x86_64'] :
+            osName.contains('mac') ? (osArch.contains('aarch64') || osArch.contains('arm64')
+                ? ['darwin-arm64', 'darwin-x86_64'] : ['darwin-x86_64', 'darwin-arm64']) :
+            ['linux-x86_64']
+        def host = hostCandidates.collect { new File(prebuiltRoot, it) }
+            .find { it.isDirectory() } ?: prebuiltDirectories.firstOrNull()
+        if (host == null) {
+            throw new GradleException("No NDK LLVM prebuilt toolchain found under ${prebuiltRoot}")
+        }
+
+        def sysrootLib = new File(host, 'sysroot/usr/lib')
+        def outputRoot = cxxRuntimeDirectory.get().asFile
+        cxxRuntimeAbis.each { abi, triple ->
+            def source = new File(sysrootLib, "${triple}/libc++_shared.so")
+            if (!source.isFile()) {
+                throw new GradleException("Missing NDK C++ runtime for ${abi}: ${source}")
+            }
+            copy {
+                from source
+                into new File(outputRoot, abi)
+            }
+        }
+    }
+}
+
+tasks.configureEach { task ->
+    if (task.name.startsWith('merge') &&
+        (task.name.endsWith('JniLibFolders') || task.name.endsWith('NativeLibs'))) {
+        task.dependsOn(copyNdkCxxRuntime)
+    }
 }
 
 flutter {

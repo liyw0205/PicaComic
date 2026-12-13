@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/hanime/browser_session.dart';
@@ -25,13 +26,13 @@ class HanimeBrowserHost extends StatefulWidget {
 class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
   final _queue = HanimeBrowserQueue();
   InAppWebViewController? _controller;
-  final _created = Completer<InAppWebViewController>();
+  var _created = Completer<InAppWebViewController>();
   Completer<Res<String>>? _response;
   Timer? _poll;
   Uri? _target;
   String? _ua;
-  bool _prepared = false, _verifying = false, _reading = false;
-  int _generation = 0, _challengePolls = 0;
+  bool _prepared = false, _reading = false;
+  int _generation = 0, _challengePolls = 0, _browserKey = 0;
   DateTime _started = DateTime.now();
 
   bool get _current => mounted && widget.network.isAvailable;
@@ -55,11 +56,12 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
       return const Res.error('Cancelled');
     }
     final run = ++_generation;
+    Log.info('Hanime',
+        'Browser request navigation: run=$run path=${uri.path} prepared=$_prepared');
     final response = _response = Completer<Res<String>>();
     _target = uri;
     _started = DateTime.now();
     _challengePolls = 0;
-    _verifying = false;
     try {
       if (!_prepared) {
         final ua = await savedCloudflareUserAgent(uri);
@@ -72,7 +74,11 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
         });
         await _created.future.timeout(const Duration(seconds: 10));
       } else {
-        final controller = _controller!;
+        final controller = _controller ??
+            await _created.future.timeout(const Duration(seconds: 10));
+        if (!_current || token.isCancelled || run != _generation) {
+          return const Res.error('Cancelled');
+        }
         // Ignore the previous DOM, including refreshes of exactly the same URL.
         await controller.evaluateJavascript(
             source: 'window.__picaHanimeLeaving = true;');
@@ -100,7 +106,7 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
         ++_generation;
         _poll?.cancel();
         _response = null;
-        if (mounted) setState(() => _verifying = false);
+        _reading = false;
       }
     }
   }
@@ -137,9 +143,17 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
         return;
       }
       if (value['challenge'] == true) {
-        _started = DateTime.now();
-        if (++_challengePolls >= 3 && !_verifying) {
-          setState(() => _verifying = true);
+        if (++_challengePolls >= 3) {
+          response.complete(
+              Res.error(CloudflareException(target.toString()).toString()));
+          // The independent verification route must own the only challenge view.
+          unawaited(controller.stopLoading().catchError((_) {}));
+          setState(() {
+            _prepared = false;
+            _controller = null;
+            _created = Completer<InAppWebViewController>();
+            ++_browserKey;
+          });
         }
         return;
       }
@@ -147,7 +161,6 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
       if (value['html'] is String) {
         await _saveVerifiedSession(controller, target);
         if (!_current || run != _generation) return;
-        if (_verifying) setState(() => _verifying = false);
       }
       if (value['error'] is String) {
         response.complete(Res.error(value['error'] as String));
@@ -159,11 +172,10 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
     } catch (_) {
       // Navigation can invalidate an in-flight JavaScript evaluation.
     } finally {
-      _reading = false;
+      if (run == _generation) _reading = false;
       if (_current &&
           run == _generation &&
           !response.isCompleted &&
-          !_verifying &&
           DateTime.now().difference(_started) > const Duration(seconds: 30)) {
         response.complete(const Res.error('Hanime 页面加载超时，请重试'));
       }
@@ -215,33 +227,41 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
   }
 
   @override
-  Widget build(BuildContext context) => Stack(children: [
-        Positioned.fill(child: widget.child),
-        if (_prepared)
-          Positioned.fill(
-              child: IgnorePointer(
-                  ignoring: !_verifying,
-                  child: ExcludeSemantics(
-                      excluding: !_verifying,
-                      child: Opacity(
-                          opacity: _verifying ? 1 : 0,
-                          child: AppWebview(
-                              embedded: true,
-                              mainFrameNavigationOnly: true,
-                              initialUrl: _target!.toString(),
-                              userAgent: _ua,
-                              onNavigation: (url) =>
-                                  url != 'about:blank' &&
-                                  Uri.tryParse(url)?.origin != hanimeBaseUrl,
-                              onStarted: (controller) {
-                                _controller = controller;
-                                if (!_created.isCompleted) {
-                                  _created.complete(controller);
-                                }
-                              },
-                              onLoadStop: (_) =>
-                                  unawaited(_read(_generation))))))),
-      ]);
+  Widget build(BuildContext context) {
+    final key = _browserKey;
+    return Stack(children: [
+      Positioned.fill(child: widget.child),
+      if (_prepared)
+        Positioned.fill(
+            child: IgnorePointer(
+                child: ExcludeSemantics(
+                    child: Opacity(
+                        opacity: 0,
+                        child: AppWebview(
+                            key: ValueKey(key),
+                            embedded: true,
+                            mainFrameNavigationOnly: true,
+                            synchronousNavigationPattern:
+                                '^${RegExp.escape(hanimeBaseUrl)}(?::443)?(?:[/?#].*)?\$',
+                            initialUrl: _target!.toString(),
+                            userAgent: _ua,
+                            onNavigation: (url) =>
+                                url != 'about:blank' &&
+                                Uri.tryParse(url)?.origin != hanimeBaseUrl,
+                            onStarted: (controller) {
+                              if (!_current || key != _browserKey) return;
+                              _controller = controller;
+                              if (!_created.isCompleted) {
+                                _created.complete(controller);
+                              }
+                            },
+                            onLoadStop: (_) {
+                              if (_current && key == _browserKey) {
+                                unawaited(_read(_generation));
+                              }
+                            }))))),
+    ]);
+  }
 }
 
 const _snapshot = r'''(() => {

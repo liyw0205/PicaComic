@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/hanime.dart';
@@ -24,14 +25,17 @@ import 'package:pica_comic/network/hanime/parser.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/rule34video/stream_relay.dart';
 import 'package:pica_comic/pages/hanime/browse_page.dart';
+import 'package:pica_comic/pages/hanime/browser_host.dart';
 import 'package:pica_comic/pages/hanime/video_page.dart';
 import 'package:pica_comic/pages/favorites/local_favorites.dart';
 import 'package:pica_comic/pages/rule34video/playback.dart';
 import 'package:pica_comic/pages/rule34video/viewing_session.dart';
+import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/rule34video_player_fakes.dart';
+import 'support/missav_webview_fixture.dart';
 
 String _card(String id, String title) => '''
 <div class="search-doujin-videos" title="$title">
@@ -273,6 +277,65 @@ void main() {
     expect(browserCalls, 1);
     expect(nativeCalls, 0);
     sessions.detach(owner);
+  });
+
+  testWidgets(
+      'browser challenge releases the view and retry creates a new transport',
+      (tester) async {
+    final previousPlatform = InAppWebViewPlatform.instance;
+    final platform = MissAvTestWebViewPlatform();
+    InAppWebViewPlatform.instance = platform;
+    addTearDown(() {
+      if (previousPlatform != null) {
+        InAppWebViewPlatform.instance = previousPlatform;
+      }
+    });
+    final network = HanimeNetwork(browserSessions: HanimeBrowserSessions());
+    await tester.pumpWidget(MaterialApp(
+        home: HanimeBrowserHost(
+            network: network, child: const Scaffold(body: Text('Results')))));
+    platform.controller.snapshot = {
+      'url': '$hanimeBaseUrl/',
+      'challenge': true
+    };
+    final challenged = network.getList(1);
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+    }
+    final error = await challenged;
+    expect(CloudflareException.fromString(error.errorMessage!)?.url,
+        '$hanimeBaseUrl/');
+    expect(find.byKey(const Key('fixture-browser')), findsNothing);
+    expect(platform.controller.stops, greaterThan(0));
+    final reads = platform.controller.evaluations.length;
+    await tester.pump(const Duration(seconds: 35));
+    expect(platform.controller.evaluations, hasLength(reads));
+    expect(platform.creations, 1);
+
+    platform.controller.snapshot = {'pending': true};
+    final retried = network.getVideo('42');
+    for (var i = 0; i < 6; i++) {
+      await tester.pump();
+    }
+    expect(platform.creations, 2);
+    expect(tester.widget<AppWebview>(find.byType(AppWebview)).initialUrl,
+        hanimeVideoUrl('42'));
+    expect(platform.controller.navigations, isEmpty);
+    platform.controller.snapshot = {
+      'url': hanimeVideoUrl('42'),
+      'html': _detail()
+    };
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+    }
+    final video = await retried;
+    expect(video.error, isFalse);
+    expect(video.data.brief.id, '42');
+    expect(find.text('Results'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
   });
 
   test('browser queue serializes page navigations', () async {

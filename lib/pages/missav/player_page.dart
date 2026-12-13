@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
@@ -39,7 +40,6 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   bool _reading = false,
       _ready = false,
       _hasMedia = false,
-      _verifying = false,
       _playingLogged = false,
       _fullscreen = false,
       _active = true,
@@ -337,7 +337,6 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     if (_subtitleReading ||
         _subtitle == null ||
         !_ready ||
-        _verifying ||
         _error != null ||
         !_current(_generation)) return;
     final controller = _controller;
@@ -520,7 +519,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
                                   ]))))))));
 
   Widget? get _visibleSubtitleOverlay {
-    if (!_ready || !_hasMedia || _verifying || _error != null) return null;
+    if (!_ready || !_hasMedia || _error != null) return null;
     final text = _activeSubtitleText;
     return text == null ? null : _buildSubtitleOverlay(text);
   }
@@ -625,14 +624,19 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     await Future.wait([_saveCurrentProgress(controller), _pause(controller)]);
   }
 
-  void _attach(InAppWebViewController controller) {
+  void _attach(InAppWebViewController controller, int key) {
+    if (!mounted ||
+        key != _webviewKey ||
+        _error != null ||
+        !_network.available) {
+      return;
+    }
     _controller = controller;
     ++_generation;
     _reading = false;
     _started = DateTime.now();
     _ready = false;
     _hasMedia = false;
-    _verifying = false;
     _playingLogged = false;
     _playbackObserver.reset();
     _playbackInitialized = false;
@@ -660,28 +664,13 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
           .timeout(const Duration(seconds: 3)));
       if (!_current(run)) return;
       if (result?['challenge'] == true || result?['widget'] == true) {
-        _releaseScreenLease();
-        if (!_verifying) {
-          Log.info('MissAV', 'Verification in player browser');
-          setState(() {
-            _verifying = true;
-            _ready = false;
-            _hasMedia = false;
-            _playingLogged = false;
-          });
-        }
+        _fail(CloudflareException(widget.video.url).toString());
         return;
       }
       final document = _documentGate.inspect(result ?? {'pending': true});
       if (document == MissAvDocumentState.foreign) {
         _fail('播放器跳转到其他站点');
         return;
-      }
-      if (_verifying && document == MissAvDocumentState.ready) {
-        _network.browserSessions?.clearChallenge(_network.source!);
-        _started = DateTime.now();
-        setState(() => _verifying = false);
-        Log.info('MissAV', 'Player verification document cleared');
       }
       if (document == MissAvDocumentState.ready && result?['error'] is String) {
         _fail(result!['error'] as String);
@@ -751,15 +740,13 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       }
       _setSubtitleTime(result?['currentTime']);
       if (result?['ready'] != true) _playbackObserver.reset();
-      if (!_verifying &&
-          !_hasMedia &&
+      if (!_hasMedia &&
           DateTime.now().difference(_started) > const Duration(seconds: 30)) {
         _fail('播放源加载超时');
       }
     } catch (_) {
       if (mounted &&
           run == _generation &&
-          !_verifying &&
           !_hasMedia &&
           DateTime.now().difference(_started) > const Duration(seconds: 30)) {
         _fail('播放器初始化失败');
@@ -770,10 +757,16 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   }
 
   void _fail(String message) {
+    ++_generation;
     _poll?.cancel();
     _releaseScreenLease();
     Log.warning('MissAV', 'Player failed: $message');
-    unawaited(_saveAndPause());
+    if (CloudflareException.fromString(message) != null) {
+      unawaited(_controller?.stopLoading().catchError((_) {}));
+      _controller = null;
+    } else {
+      unawaited(_saveAndPause());
+    }
     setState(() => _error = message);
   }
 
@@ -812,6 +805,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
 
   void _retry() {
     if (!_network.available) return;
+    Log.info('MissAV', 'Player reload requested');
     _releaseScreenLease();
     unawaited(_saveAndPause());
     ++_generation;
@@ -820,7 +814,6 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       _error = null;
       _ready = false;
       _hasMedia = false;
-      _verifying = false;
       _playingLogged = false;
       _controller = null;
       _browserPrepared = false;
@@ -852,73 +845,79 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-        canPop: !_fullscreen,
-        onPopInvokedWithResult: (didPop, _) {
-          if (didPop) {
-            unawaited(_saveAndPause());
-          } else if (_fullscreen) {
-            _exitFullscreen();
-          }
-        },
-        child: Scaffold(
-          backgroundColor: Colors.black,
-          appBar: _fullscreen
-              ? null
-              : AppBar(
-                  title: Text(
-                      widget.video.brief.title.isEmpty
-                          ? widget.video.brief.id.toUpperCase()
-                          : widget.video.brief.title,
-                      style: _videoTitleStyle(context),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis),
-                  actions: [_moreMenu()]),
-          body: SafeArea(
-              top: !_fullscreen,
-              bottom: !_fullscreen,
-              child: Stack(children: [
-                if (_network.available && _browserPrepared && _error == null)
-                  Positioned.fill(
-                      child: AppWebview(
-                    key: ValueKey(_webviewKey),
-                    embedded: true,
-                    mainFrameNavigationOnly: true,
-                    enableMediaPlayback: true,
-                    initialUrl: widget.video.url,
-                    userAgent: _browserUserAgent,
-                    onStarted: _attach,
-                    onLoadStop: (_) => unawaited(_probe()),
-                    onNavigation: (url) =>
-                        url != 'about:blank' &&
-                        (MissAvParser.siteUrl(url) == null ||
-                            MissAvParser.idOf(url) != widget.video.brief.id),
-                    onFullscreenChanged: _fullscreenChanged,
-                  )),
-                if (_error != null)
-                  Positioned.fill(
-                      child: NetworkError(
-                          message: _error!,
-                          retry: _network.available ? _retry : null,
-                          withAppbar: false))
-                else if (!_ready && !_verifying)
-                  const Positioned.fill(
-                      child: ColoredBox(
-                          color: Colors.black,
-                          child: Center(child: CircularProgressIndicator()))),
-                if (_visibleSubtitleOverlay case final overlay?) overlay,
-                if (_fullscreen)
-                  Positioned(
-                      top: 8,
-                      right: 8,
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        _moreMenu(fullscreen: true),
-                        IconButton.filledTonal(
-                            tooltip: '退出全屏',
-                            onPressed: _exitFullscreen,
-                            icon: const Icon(Icons.fullscreen_exit))
-                      ])),
-              ])),
-        ),
-      );
+  Widget build(BuildContext context) {
+    final key = _webviewKey;
+    return PopScope(
+      canPop: !_fullscreen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          unawaited(_saveAndPause());
+        } else if (_fullscreen) {
+          _exitFullscreen();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        appBar: _fullscreen
+            ? null
+            : AppBar(
+                title: Text(
+                    widget.video.brief.title.isEmpty
+                        ? widget.video.brief.id.toUpperCase()
+                        : widget.video.brief.title,
+                    style: _videoTitleStyle(context),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis),
+                actions: [_moreMenu()]),
+        body: SafeArea(
+            top: !_fullscreen,
+            bottom: !_fullscreen,
+            child: Stack(children: [
+              if (_network.available && _browserPrepared && _error == null)
+                Positioned.fill(
+                    child: AppWebview(
+                  key: ValueKey(key),
+                  embedded: true,
+                  mainFrameNavigationOnly: true,
+                  synchronousNavigationPattern:
+                      MissAvParser.browserNavigationPattern(
+                          videoId: widget.video.brief.id),
+                  enableMediaPlayback: true,
+                  initialUrl: widget.video.url,
+                  userAgent: _browserUserAgent,
+                  onStarted: (c) => _attach(c, key),
+                  onLoadStop: (_) {
+                    if (key == _webviewKey) unawaited(_probe());
+                  },
+                  onNavigation: (url) => MissAvParser.blocksVideoNavigation(
+                      url, widget.video.brief.id),
+                  onFullscreenChanged: _fullscreenChanged,
+                )),
+              if (_error != null)
+                Positioned.fill(
+                    child: NetworkError(
+                        message: _error!,
+                        retry: _network.available ? _retry : null,
+                        withAppbar: false))
+              else if (!_ready)
+                const Positioned.fill(
+                    child: ColoredBox(
+                        color: Colors.black,
+                        child: Center(child: CircularProgressIndicator()))),
+              if (_visibleSubtitleOverlay case final overlay?) overlay,
+              if (_fullscreen)
+                Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      _moreMenu(fullscreen: true),
+                      IconButton.filledTonal(
+                          tooltip: '退出全屏',
+                          onPressed: _exitFullscreen,
+                          icon: const Icon(Icons.fullscreen_exit))
+                    ])),
+            ])),
+      ),
+    );
+  }
 }

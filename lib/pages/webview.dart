@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/network_logging.dart';
@@ -135,6 +136,7 @@ class AppWebview extends StatefulWidget {
       this.userAgent,
       this.onFullscreenChanged,
       this.mainFrameNavigationOnly = false,
+      this.synchronousNavigationPattern,
       super.key});
 
   final String initialUrl;
@@ -147,6 +149,10 @@ class AppWebview extends StatefulWidget {
   final String? userAgent;
   final ValueChanged<bool>? onFullscreenChanged;
   final bool mainFrameNavigationOnly;
+
+  /// Android's asynchronous ALLOW cancels navigation and starts a new loadUrl.
+  /// Trusted URLs matching this pattern continue in the native WebView instead.
+  final String? synchronousNavigationPattern;
 
   final void Function(String title, InAppWebViewController controller)?
       onTitleChange;
@@ -185,6 +191,8 @@ enum _AppWebviewMenuAction {
 }
 
 class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
+  static int _nextInstance = 0;
+  final int _instance = ++_nextInstance;
   InAppWebViewController? controller;
 
   String title = "Webview";
@@ -199,10 +207,38 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
 
   Timer? _proxyRefreshTimer;
 
+  int _loadCount = 0;
+
+  // Challenge URLs can contain credentials in both the query and the path.
+  String _diagnosticUrl(String? value) {
+    if (value == 'about:blank') return value!;
+    final uri = Uri.tryParse(value ?? '');
+    if (uri == null || !uri.hasAuthority) {
+      return '<${uri?.scheme ?? "invalid"}>';
+    }
+    return Uri(
+      scheme: uri.scheme,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: uri.path.startsWith('/cdn-cgi/') ? '/cdn-cgi/<redacted>' : uri.path,
+    ).toString();
+  }
+
+  void _trace(String event, {String? url, bool warning = false}) {
+    final message = 'view=$_instance generation=$_webviewKey $event'
+        '${url == null ? "" : " url=${_diagnosticUrl(url)}"}';
+    if (warning) {
+      Log.warning('WebView', message);
+    } else {
+      Log.info('WebView', message);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _trace('mount embedded=${widget.embedded}', url: widget.initialUrl);
     _proxyFuture = _applyProxyOverride();
     _proxyRefreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (vpnAutoSwitchEnabled) {
@@ -216,6 +252,7 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
     super.didUpdateWidget(oldWidget);
     final signature = _currentProxySignature();
     if (signature != _proxySignature) {
+      _trace('rebuild reason=proxy-widget-update');
       _proxyFuture = _applyProxyOverride();
       controller = null;
       _progress = 0;
@@ -226,6 +263,7 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _trace('app-resumed');
       unawaited(_refreshProxyOverride(rebuildOnChange: true));
     }
   }
@@ -234,6 +272,7 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
   void dispose() {
     _proxyRefreshTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    _trace('dispose loads=$_loadCount');
     widget.onClose?.call();
     super.dispose();
   }
@@ -251,6 +290,7 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
   Future<void> _applyProxyOverride() async {
     if (!App.isAndroid) return;
     await setNetworkProxy();
+    final previousSignature = _proxySignature;
     _proxySignature = _currentProxySignature();
     try {
       final supported = await WebViewFeature.isFeatureSupported(
@@ -258,6 +298,8 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
       if (!supported) return;
       final proxyController = ProxyController.instance();
       final config = proxyHttpOverrides?.proxyConfig;
+      _trace('proxy-apply mode=${config == null ? "direct" : config.scheme} '
+          'changed=${previousSignature != _proxySignature}');
       if (config == null) {
         await proxyController.clearProxyOverride();
         return;
@@ -268,6 +310,7 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
         ),
       );
     } catch (e) {
+      _trace('proxy-apply-failed cause=${safeNetworkError(e)}', warning: true);
       debugPrint(
           "[AppWebview] set proxy override failed: ${safeNetworkError(e)}");
     }
@@ -279,6 +322,7 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
     if (!mounted || !rebuildOnChange || oldSignature == _proxySignature) {
       return;
     }
+    _trace('rebuild reason=proxy-refresh');
     setState(() {
       controller = null;
       _progress = 0;
@@ -313,6 +357,7 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
         mediaPlaybackRequiresUserGesture: !widget.enableMediaPlayback,
         allowsInlineMediaPlayback: widget.enableMediaPlayback,
         useShouldOverrideUrlLoading: widget.onNavigation != null,
+        regexToAllowSyncUrlLoading: widget.synchronousNavigationPattern,
       ),
       onTitleChanged: (c, t) {
         if (mounted) {
@@ -328,6 +373,10 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
       shouldOverrideUrlLoading: (c, r) async {
         var res = widget.blocksNavigation(r.request.url?.toString() ?? "",
             isMainFrame: r.isForMainFrame);
+        if (r.isForMainFrame != false) {
+          _trace('main-frame ${res ? "cancel" : "allow"}',
+              url: r.request.url?.toString(), warning: res);
+        }
         if (res) {
           return NavigationActionPolicy.CANCEL;
         } else {
@@ -336,10 +385,32 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
       },
       onWebViewCreated: (c) {
         controller = c;
+        _trace('created', url: widget.initialUrl);
         widget.onStarted?.call(c);
       },
-      onLoadStop: (c, _) {
+      onLoadStart: (c, url) {
+        _loadCount++;
+        _trace('load-start count=$_loadCount current=${controller == c}',
+            url: url?.toString());
+      },
+      onLoadStop: (c, url) {
+        _trace('load-stop current=${controller == c}', url: url?.toString());
         if (mounted && controller == c) widget.onLoadStop?.call(c);
+      },
+      onUpdateVisitedHistory: (c, url, isReload) {
+        _trace('history reload=$isReload', url: url?.toString());
+      },
+      onReceivedHttpError: (c, request, response) {
+        if (request.isForMainFrame == true) {
+          _trace('http-error status=${response.statusCode}',
+              url: request.url.toString(), warning: true);
+        }
+      },
+      onReceivedError: (c, request, error) {
+        if (request.isForMainFrame == true) {
+          _trace('load-error type=${error.type}',
+              url: request.url.toString(), warning: true);
+        }
       },
       onEnterFullscreen: (_) => widget.onFullscreenChanged?.call(true),
       onExitFullscreen: (_) => widget.onFullscreenChanged?.call(false),
@@ -347,6 +418,8 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
           _handleHttpAuthRequest(challenge),
       onRenderProcessGone: (c, detail) {
         if (!mounted) return;
+        _trace('rebuild reason=renderer-gone crashed=${detail.didCrash}',
+            warning: true);
         controller = null;
         showToast(message: "WebView 渲染进程已重启".tl);
         setState(() {
@@ -444,6 +517,7 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
                 }
                 break;
               case _AppWebviewMenuAction.reload:
+                _trace('reload reason=user-menu');
                 webviewController.reload();
                 break;
               case _AppWebviewMenuAction.cookieLogin:

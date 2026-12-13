@@ -81,6 +81,23 @@ class MissAvParser {
         : null;
   }
 
+  static String browserNavigationPattern({String? videoId}) {
+    final origin = '${RegExp.escape(baseUrl)}(?::443)?';
+    if (videoId == null) return '^$origin(?:[/?#].*)?\$';
+    final id = idOf(videoId);
+    if (id == null) throw ArgumentError('Invalid MissAV video ID');
+    return '^$origin/(?:cdn-cgi/.*|(?:dm\\d+/)?(?:[a-z]{2}/)?'
+        '${RegExp.escape(id)}/?(?:[?#].*)?)\$';
+  }
+
+  static bool blocksVideoNavigation(String url, String videoId) {
+    if (url == 'about:blank') return false;
+    final safe = siteUrl(url);
+    if (safe == null) return true;
+    if (Uri.parse(safe).path.startsWith('/cdn-cgi/')) return false;
+    return idOf(safe) != videoId;
+  }
+
   static String image(Element? e) {
     final raw = e?.attributes['data-src'] ??
         e?.attributes['data-original'] ??

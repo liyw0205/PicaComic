@@ -1,0 +1,6 @@
+#!/system/bin/sh
+set -eu
+
+prefix="${PREFIX:-/data/data/com.termux/files/usr}"
+export LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$prefix/bin/aapt2" "$@"

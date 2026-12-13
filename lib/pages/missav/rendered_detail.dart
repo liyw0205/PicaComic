@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/missav/browser_bridge.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
 import 'package:pica_comic/network/missav/browser_session.dart';
@@ -31,7 +32,7 @@ class _MissAvRenderedDetailState extends State<MissAvRenderedDetail> {
   InAppWebViewController? _controller;
   Timer? _poll;
   String? _ua;
-  bool _prepared = false, _reading = false, _verifying = false, _done = false;
+  bool _prepared = false, _reading = false, _done = false;
   DateTime _started = DateTime.now();
   final _gate = MissAvDocumentGate();
   bool get _current => mounted && widget.network.available;
@@ -68,8 +69,11 @@ class _MissAvRenderedDetailState extends State<MissAvRenderedDetail> {
       final state = _gate.inspect(snapshot);
       if (state == MissAvDocumentState.challenge ||
           snapshot['widget'] == true) {
-        if (!_verifying) setState(() => _verifying = true);
-        _started = DateTime.now();
+        _done = true;
+        _poll?.cancel();
+        unawaited(controller.stopLoading().catchError((_) {}));
+        setState(() => _prepared = false);
+        widget.onError(CloudflareException(_url).toString());
         return;
       }
       if (state == MissAvDocumentState.pending) return;
@@ -78,10 +82,6 @@ class _MissAvRenderedDetailState extends State<MissAvRenderedDetail> {
       }
       if (snapshot['error'] is String) {
         throw FormatException('站点返回 ${snapshot['error']}，请稍后重试');
-      }
-      if (_verifying) {
-        widget.network.browserSessions?.clearChallenge(widget.network.source!);
-        setState(() => _verifying = false);
       }
       final html = snapshot['html'], url = snapshot['url'];
       if (html is! String ||
@@ -128,7 +128,6 @@ class _MissAvRenderedDetailState extends State<MissAvRenderedDetail> {
       _reading = false;
       if (_current &&
           !_done &&
-          !_verifying &&
           DateTime.now().difference(_started) > const Duration(seconds: 30)) {
         _done = true;
         _poll?.cancel();
@@ -148,21 +147,21 @@ class _MissAvRenderedDetailState extends State<MissAvRenderedDetail> {
   Widget build(BuildContext context) => !_prepared
       ? const SizedBox()
       : IgnorePointer(
-          ignoring: !_verifying,
           child: ExcludeSemantics(
-              excluding: !_verifying,
               child: Opacity(
-                  opacity: _verifying ? 1 : 0,
+                  opacity: 0,
                   child: AppWebview(
                       embedded: true,
                       mainFrameNavigationOnly: true,
+                      synchronousNavigationPattern:
+                          MissAvParser.browserNavigationPattern(
+                              videoId: _videoId),
                       initialUrl: _url,
                       userAgent: _ua,
                       onNavigation: (url) =>
-                          url != 'about:blank' &&
-                          (MissAvParser.siteUrl(url) == null ||
-                              MissAvParser.idOf(url) != _videoId),
+                          MissAvParser.blocksVideoNavigation(url, _videoId!),
                       onStarted: (controller) {
+                        if (!_current || _done) return;
                         _controller = controller;
                         _started = DateTime.now();
                         _poll = Timer.periodic(const Duration(seconds: 1),

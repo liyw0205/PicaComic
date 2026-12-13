@@ -174,6 +174,47 @@ void main() {
     final legacy =
         AppWebview(initialUrl: 'https://missav.ai/cn', onNavigation: offSite);
     expect(legacy.blocksNavigation(challengeFrame, isMainFrame: false), true);
+    final sync = RegExp(MissAvParser.browserNavigationPattern());
+    expect(sync.hasMatch('https://missav.ai/cn/new?page=2'), isTrue);
+    expect(sync.hasMatch('https://missav.ai:443/cdn-cgi/challenge-platform/x'),
+        isTrue);
+    for (final url in [
+      'https://missav.ai.other.test/cn',
+      'https://missav.ai@other.test/cn',
+      'https://user@missav.ai/cn',
+      'https://missav.ai:444/cn',
+      'http://missav.ai/cn',
+    ]) {
+      expect(sync.hasMatch(url), isFalse, reason: url);
+    }
+  });
+
+  test('detail navigation allows native CF redirects without leaving the video',
+      () {
+    final sync =
+        RegExp(MissAvParser.browserNavigationPattern(videoId: 'ssis-001'));
+    for (final url in [
+      'https://missav.ai/cn/ssis-001?__cf_chl_tk=challenge',
+      'https://missav.ai/dm26/en/ssis-001/#player',
+      'https://missav.ai/ssis-001',
+      'https://missav.ai/cdn-cgi/challenge-platform/h/g/flow/x',
+    ]) {
+      expect(sync.hasMatch(url), isTrue, reason: url);
+      expect(MissAvParser.blocksVideoNavigation(url, 'ssis-001'), isFalse,
+          reason: url);
+    }
+    for (final url in [
+      'https://missav.ai/cn/ssis-002',
+      'https://missav.ai/cn/ssis-001/other',
+      'https://missav.ai/cn/saved',
+      'https://other.test/cdn-cgi/challenge-platform/x',
+      'https://user@missav.ai/cn/ssis-001',
+      'https://missav.ai:444/cn/ssis-001',
+    ]) {
+      expect(sync.hasMatch(url), isFalse, reason: url);
+      expect(MissAvParser.blocksVideoNavigation(url, 'ssis-001'), isTrue,
+          reason: url);
+    }
   });
 
   test('navigation labels are Chinese and preserve first-party hrefs', () {

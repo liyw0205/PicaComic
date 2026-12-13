@@ -102,8 +102,9 @@ mkdir -p "$(dirname "$output")"
 
     has_pica=0
     has_curl=0
-    if unzip -Z1 "$apk" | grep -qE '^lib/[^/]+/libpica_curl\.so$'; then has_pica=1; fi
-    if unzip -Z1 "$apk" | grep -qE '^lib/[^/]+/libcurl\.so$'; then has_curl=1; fi
+    # Read the full listing so pipefail does not mistake unzip's SIGPIPE for absence.
+    if unzip -Z1 "$apk" | grep -E '^lib/[^/]+/libpica_curl\.so$' >/dev/null; then has_pica=1; fi
+    if unzip -Z1 "$apk" | grep -E '^lib/[^/]+/libcurl\.so$' >/dev/null; then has_curl=1; fi
     native_curl=missing
     if ((has_pica && has_curl)); then
       native_curl=native

@@ -187,10 +187,15 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
   final completionGate = CloudflareCompletionGate();
   var sessionSyncInProgress = false;
   var verified = false;
+  bool? lastClearancePresent;
+  bool? lastPageVerified;
   Timer? sessionPoll;
 
+  void trace(String event) =>
+      Log.info('Cloudflare', '${uri.origin}${uri.path} $event');
+
   void cancelSession() {
-    completionGate.tryComplete();
+    if (completionGate.tryComplete()) trace('session-cancelled');
     sessionPoll?.cancel();
   }
 
@@ -220,8 +225,24 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
     try {
       final cookies = await verifiedCloudflareCookies(
         uri: uri,
-        readCookies: readCookies,
-        isVerifiedPage: isVerifiedPage,
+        readCookies: () async {
+          final cookies = await readCookies();
+          final present = cookies.any((cookie) =>
+              cookie.name == 'cf_clearance' && cookie.value.trim().isNotEmpty);
+          if (isCurrent() && present != lastClearancePresent) {
+            lastClearancePresent = present;
+            trace('clearance-present=$present');
+          }
+          return cookies;
+        },
+        isVerifiedPage: () async {
+          final result = await isVerifiedPage();
+          if (isCurrent() && result != lastPageVerified) {
+            lastPageVerified = result;
+            trace('document-verified=$result');
+          }
+          return result;
+        },
       );
       if (cookies == null || completionGate.completed || !isCurrent()) return;
       final ua = await readUserAgent().timeout(const Duration(seconds: 3));
@@ -269,6 +290,7 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
     if (completionGate.tryComplete()) {
       verified = true;
       sessionPoll?.cancel();
+      trace('session-saved close-verification');
       close();
     }
   }
@@ -325,6 +347,8 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
               showBrowserActions: false,
               onStarted: (controller) {
                 activeController = controller;
+                lastClearancePresent = lastPageVerified = null;
+                trace('controller-ready');
                 sessionPoll?.cancel();
                 sessionPoll = Timer.periodic(
                     const Duration(seconds: 1), (_) => probe(controller));
