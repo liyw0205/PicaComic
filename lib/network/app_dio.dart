@@ -46,11 +46,17 @@ String describeNetworkError(Object? error) {
 class MyLogInterceptor implements Interceptor {
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
+    final response = err.response;
+    final responseDetails = response == null
+        ? ''
+        : '\nresponse headers:\n${safeNetworkHeaders(response.headers.map)}'
+            '\nresponse body:${networkPayloadSummary(response.data)}';
     LogManager.addLog(
         LogLevel.error,
         "Network",
         "${err.requestOptions.method} ${safeNetworkUrl(err.requestOptions.uri.toString())}\n"
-            "${err.type.name}, status:${err.response?.statusCode}, cause:${err.error.runtimeType}");
+            "${err.type.name}, status:${response?.statusCode}, cause:${err.error.runtimeType}"
+            '$responseDetails');
     switch (err.type) {
       case DioExceptionType.badResponse:
         var statusCode = err.response?.statusCode;

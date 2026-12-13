@@ -106,7 +106,7 @@ String networkPayloadSummary(Object? value) {
 }
 
 final _logUrlPattern = RegExp(
-  r'''[A-Za-z][A-Za-z0-9+.-]*://[^\s<>"']+''',
+  r'''[A-Za-z][A-Za-z0-9+.-]*://[^\s<>"'{}\[\](),]+''',
   caseSensitive: false,
 );
 

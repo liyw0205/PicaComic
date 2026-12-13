@@ -13,10 +13,11 @@ import 'package:pica_comic/network/network_logging.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _JsonAdapter implements HttpClientAdapter {
-  _JsonAdapter(this.statusCode, this.body);
+  _JsonAdapter(this.statusCode, this.body, {this.extraHeaders = const {}});
 
   final int statusCode;
   final String body;
+  final Map<String, List<String>> extraHeaders;
 
   @override
   Future<ResponseBody> fetch(RequestOptions options,
@@ -27,6 +28,7 @@ class _JsonAdapter implements HttpClientAdapter {
       headers: {
         'content-type': ['application/json'],
         'set-cookie': ['session=private'],
+        ...extraHeaders,
       },
     );
   }
@@ -131,7 +133,10 @@ void main() {
       () async {
     LogManager.clear();
     final dio = Dio()
-      ..httpClientAdapter = _JsonAdapter(403, '{"error":"private"}')
+      ..httpClientAdapter =
+          _JsonAdapter(403, '{"error":"private"}', extraHeaders: {
+        'cf-mitigated': ['challenge'],
+      })
       ..interceptors.add(MyLogInterceptor());
     addTearDown(() => dio.close(force: true));
 
@@ -146,6 +151,9 @@ void main() {
     final content = LogManager.logs.last.content;
     expect(content, contains('https://example.org/image'));
     expect(content, contains('403'));
+    expect(content, contains('cf-mitigated: [challenge]'));
+    expect(content, contains('set-cookie: <redacted>'));
+    expect(content, contains('response body:<Map entries:1>'));
     expect(content, isNot(contains('private')));
     LogManager.clear();
   });
@@ -190,6 +198,13 @@ void main() {
     expect(text, contains('X-Api-Key: <redacted>'));
     expect(text, contains('Bearer <redacted>'));
     expect(text, contains('"token":<redacted>'));
+  });
+
+  test('free-form URL redaction leaves surrounding map punctuation intact', () {
+    expect(
+      redactLogText('Referer: https://missav.ai/}'),
+      'Referer: https://missav.ai/}',
+    );
   });
 
   test('Cloudflare challenge errors expose the challenge URL', () async {

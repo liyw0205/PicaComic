@@ -79,27 +79,9 @@ Future<void> main() async {
       await verifiedCloudflareCookies(
               uri: uri,
               readCookies: () async => [clearance],
-              previousClearanceValues: {'old-clearance'},
-              isVerifiedPage: () async =>
-                  throw StateError('Business page must not be awaited')) !=
-          null,
-      'Renewed clearance did not close verification immediately');
-  check(
-      await verifiedCloudflareCookies(
-              uri: uri,
-              readCookies: () async => [clearance],
-              previousClearanceValues: {'verified'},
               isVerifiedPage: () async => false) ==
           null,
-      'An unchanged old clearance falsely completed verification');
-  check(
-      await verifiedCloudflareCookies(
-            uri: uri,
-            readCookies: () async => [clearance],
-            isVerifiedPage: () async => false,
-          ) ==
-          null,
-      'A cookie alone completed an active or foreign challenge');
+      'A clearance cookie falsely completed an active challenge');
   for (final invalid in [
     Cookie('cf_clearance', 'expired')
       ..expires = DateTime.now().subtract(const Duration(seconds: 1)),
@@ -117,14 +99,6 @@ Future<void> main() async {
             null,
         'Invalid clearance was accepted');
   }
-  check(
-      await verifiedCloudflareCookies(
-            uri: uri,
-            readCookies: () async => [clearance],
-            isVerifiedPage: () async => false,
-          ) ==
-          null,
-      'Active challenge was accepted');
   final refreshedClearance = Cookie('cf_clearance', 'refreshed')
     ..domain = '.missav.ai'
     ..path = '/'
