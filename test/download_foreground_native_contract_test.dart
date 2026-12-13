@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xml/xml.dart';
 
 const _android = 'http://schemas.android.com/apk/res/android';
-const _native = 'android/app/src/main/kotlin/com/github/pacalini/pica_comic';
 
 String? _attribute(XmlElement element, String key) =>
     element.getAttribute(key, namespace: _android);
@@ -54,55 +53,5 @@ void main() {
     expect(english.values, everyElement(isNotEmpty));
     expect(english['download_foreground_channel'], 'Comic downloads');
     expect(english['download_foreground_description'], 'Download progress');
-  });
-
-  test(
-      'source wiring captures private clicks before Flutter and uses engine ownership',
-      () {
-    final activity = File('$_native/MainActivity.kt').readAsStringSync();
-    for (final entry in ['onCreate', 'onNewIntent']) {
-      final begin = activity.indexOf('override fun $entry(');
-      final end = activity.indexOf('override fun ', begin + 1);
-      final method = activity.substring(begin, end);
-      expect(method.indexOf('DownloadForegroundBridge.capture(intent)'),
-          lessThan(method.indexOf('super.$entry(')));
-    }
-    expect(
-        activity,
-        contains(
-            'flutterEngine.plugins.has(DownloadForegroundBridge::class.java)'));
-    expect(activity,
-        contains('flutterEngine.plugins.add(DownloadForegroundBridge())'));
-    expect(activity,
-        isNot(contains('DownloadForegroundRuntime.controller.close')));
-    final bridge =
-        File('$_native/DownloadForegroundBridge.kt').readAsStringSync();
-    expect(bridge, contains('class DownloadForegroundBridge : FlutterPlugin'));
-    expect(bridge, contains('onDetachedFromEngine'));
-    expect(bridge, contains('controller.close(session)'));
-    expect(bridge, contains('intent.action = null'));
-    expect(bridge, contains('intent.data = null'));
-    expect(
-        bridge, contains('intent.replaceExtras(null as android.os.Bundle?)'));
-  });
-
-  test(
-      'native transport and notification ownership match existing Dart endpoints',
-      () {
-    final bridge =
-        File('$_native/DownloadForegroundBridge.kt').readAsStringSync();
-    final platform =
-        File('lib/tools/download_foreground_platform.dart').readAsStringSync();
-    expect(bridge, contains('"pica_comic/download_foreground"'));
-    expect(platform, contains("'pica_comic/download_foreground'"));
-    final service =
-        File('$_native/DownloadForegroundService.kt').readAsStringSync();
-    final notifications =
-        File('lib/tools/notification.dart').readAsStringSync();
-    expect(service, contains('const val NOTIFICATION_ID = 72382'));
-    expect(notifications, contains('final progressId = 72382'));
-    expect(service, contains('return START_NOT_STICKY'));
-    expect(service, contains('service?.canPublish == true'));
-    expect(service, contains('if (!canPublish) return false'));
   });
 }

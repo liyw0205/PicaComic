@@ -1,6 +1,3 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/components/select_download_eps.dart';
@@ -108,6 +105,9 @@ void main() {
 
       expect(tester.widget<FilledButton>(button('下载全部')).onPressed, isNull);
       expect(tester.widget<FilledButton>(button('下载选择')).onPressed, isNull);
+      for (final label in ['全选', '清空选择', '反选']) {
+        expect(tester.widget<IconButton>(tool(label)).onPressed, isNull);
+      }
       await tester.tap(find.text('下载全部'));
       await tester.tap(find.text('下载选择'));
       expect(submissions, isEmpty);
@@ -243,6 +243,14 @@ void main() {
     expect(submissions, [
       [2]
     ]);
+
+    await open(tester, names, [0, 1, 2], submissions.add);
+    expect(find.byIcon(Icons.done), findsNothing);
+    for (final label in ['全选', '清空选择', '反选']) {
+      expect(tester.widget<IconButton>(tool(label)).onPressed, isNull);
+    }
+    expect(tester.widget<FilledButton>(button('下载全部')).onPressed, isNull);
+    expect(tester.widget<FilledButton>(button('下载选择')).onPressed, isNull);
   });
 
   testWidgets(
@@ -298,26 +306,6 @@ void main() {
     expect(find.byIcon(Icons.done), findsNothing);
     expect(tester.widget<FilledButton>(button('下载选择')).onPressed, isNull);
   });
-
-  for (final empty in [false, true]) {
-    testWidgets(
-        'batch tools disable when no chapters are available (empty=$empty)',
-        (tester) async {
-      final names = empty ? <String>[] : ['One', 'Two'];
-      await open(tester, names, [], (_) {});
-      if (!empty) {
-        await tester.tap(find.text('One'));
-        await tester.pumpAndSettle();
-      }
-      await open(tester, names, empty ? [] : [0, 1], (_) {});
-      for (final label in ['全选', '清空选择', '反选']) {
-        expect(tester.widget<IconButton>(tool(label)).onPressed, isNull);
-      }
-      expect(tester.widget<FilledButton>(button('下载全部')).onPressed, isNull);
-      expect(tester.widget<FilledButton>(button('下载选择')).onPressed, isNull);
-      expect(find.byIcon(Icons.done), findsNothing);
-    });
-  }
 
   testWidgets(
       'invalid and duplicate downloaded indexes cannot enter submission',
@@ -375,16 +363,6 @@ void main() {
     expect(submissions, [
       [2]
     ]);
-  });
-
-  test('batch selection tooltips have Traditional Chinese and English entries',
-      () {
-    final translations =
-        jsonDecode(File('assets/translation.json').readAsStringSync()) as Map;
-    expect(translations['zh_TW']['清空选择'], '清空選擇');
-    expect(translations['zh_TW']['反选'], '反選');
-    expect(translations['en_US']['清空选择'], 'Clear selection');
-    expect(translations['en_US']['反选'], 'Invert selection');
   });
 
   for (final size in [

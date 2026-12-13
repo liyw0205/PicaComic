@@ -31,10 +31,17 @@ concurrency:
 jobs:
   verify:
     if: startsWith(github.ref, 'refs/tags/v') || !inputs.rule34video_live || inputs.release_preview || inputs.tests_only
+    name: verify (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
     env:
       FLUTTER_TEST_CONCURRENCY: '4'
+      FLUTTER_TEST_SHARDS: '2'
+      FLUTTER_TEST_SHARD_INDEX: ${{ matrix.shard }}
       FLUTTER_TEST_PERFORMANCE: ${{ inputs.performance_tests && '1' || '0' }}
       FLUTTER_TEST_REPORT: build/flutter-tests.jsonl
     steps:
@@ -42,10 +49,13 @@ jobs:
       - uses: ./.github/actions/setup-flutter
       - run: flutter pub get --enforce-lockfile
       - name: Analyze Dart sources
+        if: matrix.shard == 0
         run: bash tool/check-analyzer-baseline.sh
       - name: Check async and file I/O boundaries
+        if: matrix.shard == 0
         run: bash tool/check-async-boundary.sh
       - name: Check test runner and browser scripts
+        if: matrix.shard == 0
         run: |
           node --test test/tool/run_flutter_tests_test.mjs
           node test/missav_browser_scripts_regression.mjs
@@ -61,18 +71,21 @@ jobs:
           test -f "$qjs_lib"
           echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/build/linux/x64/debug/bundle/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
       - name: Verify Linux ONNX Runtime packaging
+        if: matrix.shard == 0
         run: sh test/linux_onnxruntime/run.sh build/linux/x64/debug/bundle
       - name: Run Flutter regression tests
         run: bash tool/run_flutter_tests.sh
       - name: Verify local text removal on multilingual sample
+        if: matrix.shard == 0
         run: dart tool/verify_page_inpaint.dart
       - name: Run native curl regression tests
+        if: matrix.shard == 0
         run: sh test/native_curl/run.sh
       - name: Save test timing and failure report
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Flutter-tests-${{ github.run_id }}-${{ github.run_attempt }}
+          name: Flutter-tests-${{ github.run_id }}-${{ github.run_attempt }}-shard-${{ matrix.shard }}
           path: build/flutter-tests.jsonl
           if-no-files-found: warn
           retention-days: 7

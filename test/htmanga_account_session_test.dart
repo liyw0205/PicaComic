@@ -3,25 +3,6 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/network/res.dart';
 
 void main() {
-  test('a web session never invokes password relogin', () async {
-    var calls = 0;
-    final source = ComicSource.named(
-      name: 'HT fixture',
-      key: 'htmanga',
-      filePath: 'built-in',
-      account: AccountConfig.named(
-        login: (_, __) async {
-          calls++;
-          return const Res(true);
-        },
-        logout: () {},
-      ),
-    )..data['account'] = 'web';
-
-    expect(await source.reLogin(), isFalse);
-    expect(calls, 0);
-  });
-
   test('a saved password session preserves relogin', () async {
     var calls = 0;
     final source = ComicSource.named(
@@ -41,15 +22,14 @@ void main() {
     expect(calls, 1);
   });
 
-  for (final account in [
-    null,
-    'web',
-    <String>[],
-    ['name'],
-    [1, 'password']
-  ]) {
-    test('malformed or non-password account does not relogin: $account',
-        () async {
+  test('non-password accounts never invoke password relogin', () async {
+    for (final account in [
+      null,
+      'web',
+      <String>[],
+      ['name'],
+      [1, 'password']
+    ]) {
       final source = ComicSource.named(
         name: 'HT fixture',
         key: 'htmanga',
@@ -59,7 +39,7 @@ void main() {
           logout: () {},
         ),
       )..data['account'] = account;
-      expect(await source.reLogin(), isFalse);
-    });
-  }
+      expect(await source.reLogin(), isFalse, reason: '$account');
+    }
+  });
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -16,7 +16,8 @@ function run(args, overrides, check) {
     chmodSync(flutter, 0o755);
     const env = {...process.env};
     for (const key of ['FLUTTER_TEST_CONCURRENCY', 'FLUTTER_TEST_PERFORMANCE',
-      'FLUTTER_TEST_FILES', 'FLUTTER_TEST_NAME', 'FLUTTER_TEST_REPORT', 'PICA_RUN_PERF_TESTS']) {
+      'FLUTTER_TEST_FILES', 'FLUTTER_TEST_NAME', 'FLUTTER_TEST_REPORT', 'PICA_RUN_PERF_TESTS',
+      'FLUTTER_TEST_SHARDS', 'FLUTTER_TEST_SHARD_INDEX']) {
       delete env[key];
     }
     Object.assign(env, {
@@ -59,6 +60,46 @@ test('deduplicates selected suites while preserving options and name filters', (
       'test/select_test.dart', '--reporter', 'expanded', 'test/update_test.dart',
       '--name', 'parent selection changes']);
   });
+});
+
+test('file shards cover every suite exactly once without native sharding', () => {
+  const files = readdirSync(join(root, 'test'), {recursive: true})
+    .filter(path => path.endsWith('_test.dart')).map(path => `test/${path}`).sort();
+  const selected = [];
+  for (let index = 0; index < 2; index++) {
+    run(['--reporter=expanded'], () => ({
+      FLUTTER_TEST_SHARDS: '2', FLUTTER_TEST_SHARD_INDEX: String(index),
+    }), result => {
+      assert.equal(result.status, 0);
+      assert.ok(result.args.includes('--reporter=expanded'));
+      assert.ok(!result.args.some(arg => /^--(?:total-shards|shard-index)/.test(arg)));
+      const shard = result.args.filter(arg => arg.endsWith('_test.dart'));
+      assert.ok(shard.length > 0);
+      assert.ok(Math.abs(shard.length - files.length / 2) <= 0.5);
+      selected.push(...shard);
+    });
+  }
+  assert.equal(new Set(selected).size, selected.length);
+  assert.deepEqual(selected.sort(), files);
+});
+
+test('rejects invalid or conflicting file shards before launching Flutter', () => {
+  for (const [args, env] of [
+    [[], {FLUTTER_TEST_SHARDS: '0'}],
+    [[], {FLUTTER_TEST_SHARD_INDEX: '1'}],
+    [[], {FLUTTER_TEST_SHARDS: '2', FLUTTER_TEST_SHARD_INDEX: '-1'}],
+    [[], {FLUTTER_TEST_SHARDS: '2', FLUTTER_TEST_SHARD_INDEX: '2'}],
+    [[], {FLUTTER_TEST_SHARDS: 'two'}],
+    [['test/select_test.dart'], {FLUTTER_TEST_SHARDS: '2'}],
+    [[], {FLUTTER_TEST_SHARDS: '2', FLUTTER_TEST_FILES: 'test/select_test.dart'}],
+    [['--total-shards=2', '--shard-index=0'], {FLUTTER_TEST_SHARDS: '2'}],
+    [[], {FLUTTER_TEST_SHARDS: '9999', FLUTTER_TEST_SHARD_INDEX: '9998'}],
+  ]) {
+    run(args, () => env, result => {
+      assert.equal(result.status, 2);
+      assert.equal(result.invoked, false);
+    });
+  }
 });
 
 test('rejects invalid concurrency and performance settings before launching Flutter', () => {

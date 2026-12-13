@@ -47,6 +47,35 @@ if [[ -n "${FLUTTER_TEST_FILES:-}" ]]; then
   done
 fi
 
+# Flutter's native sharding loads every suite in every job. Partition files
+# instead so compilation, isolate startup and setUpAll happen only once.
+shards="${FLUTTER_TEST_SHARDS:-1}"
+shard="${FLUTTER_TEST_SHARD_INDEX:-0}"
+if ! [[ "$shards" =~ ^[1-9][0-9]{0,3}$ && "$shard" =~ ^(0|[1-9][0-9]{0,3})$ ]] ||
+    (( shard >= shards )); then
+  echo "Invalid FLUTTER_TEST_SHARDS / FLUTTER_TEST_SHARD_INDEX" >&2
+  exit 2
+fi
+if (( shards > 1 )); then
+  for arg in "${flutter_args[@]}"; do
+    if [[ "$arg" == test || "$arg" == test/* || "$arg" == --total-shards* || "$arg" == --shard-index* ]]; then
+      echo "File sharding requires the default test directory without native sharding" >&2
+      exit 2
+    fi
+  done
+  mapfile -d '' -t all_files < <(find test -type f -name '*_test.dart' -print0 | LC_ALL=C sort -z)
+  selected=0
+  for (( index=shard; index<${#all_files[@]}; index+=shards )); do
+    flutter_args+=("${all_files[$index]}")
+    selected=$((selected + 1))
+  done
+  if (( selected == 0 )); then
+    echo "Flutter test shard is empty" >&2
+    exit 2
+  fi
+  echo "Flutter test shard $shard/$shards: $selected/${#all_files[@]} files"
+fi
+
 if [[ -n "${FLUTTER_TEST_NAME:-}" ]]; then
   flutter_args+=(--name "$FLUTTER_TEST_NAME")
 fi

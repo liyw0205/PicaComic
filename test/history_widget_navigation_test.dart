@@ -243,13 +243,14 @@ void main() {
   }
 
   Future<void> drive(WidgetTester tester, bool Function() done) async {
-    for (var i = 0; i < 60; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 5));
+    final deadline = Stopwatch()..start();
+    while (deadline.elapsed < const Duration(seconds: 5)) {
       await tester.pump(const Duration(milliseconds: 20));
       if (done()) {
         await tester.pump();
         return;
       }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
     }
     expect(done(), isTrue, reason: 'widget navigation did not finish');
   }

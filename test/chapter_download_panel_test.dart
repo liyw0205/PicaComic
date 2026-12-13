@@ -30,7 +30,8 @@ void main() {
       current = true,
       loads = 0,
       fail = false,
-      accepted = true;
+      accepted = true,
+      virtualTime = false;
   Completer<List<int>>? gate;
 
   setUpAll(() async {
@@ -58,6 +59,7 @@ void main() {
     loads = 0;
     fail = false;
     accepted = true;
+    virtualTime = false;
     gate = null;
   });
   tearDown(() async {
@@ -72,17 +74,40 @@ void main() {
   });
 
   Future<void> flush(WidgetTester tester) async {
-    await tester.runAsync(() async {
-      for (var i = 0; i < 6; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+    if (virtualTime) {
+      for (var i = 0; i < 3; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 1)));
         await tester.pump();
       }
-    });
+    } else {
+      await tester.runAsync(() async {
+        for (var i = 0; i < 6; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await tester.pump();
+        }
+      });
+    }
     await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+  }
+
+  Future<void> releaseMaintenance(WidgetTester tester) async {
+    // Leave the shared queue in the real zone for asynchronous suite teardown.
+    late Future<void> idle;
+    await tester.runAsync(() async {
+      idle = DataMaintenance.run<void>(() {});
+    });
+    await tester.pump();
+    await tester.runAsync(() => idle);
   }
 
   Future<void> tap(WidgetTester tester, Finder finder) async {
-    await tester.runAsync(() => tester.tap(finder));
+    if (virtualTime) {
+      await tester.tap(finder);
+    } else {
+      await tester.runAsync(() => tester.tap(finder));
+    }
     await flush(tester);
   }
 
@@ -431,6 +456,7 @@ void main() {
     testWidgets(
         '${initial ? 'initial' : 'submit'} timeout ignores late results and permits retry',
         (tester) async {
+      virtualTime = true;
       if (initial) gate = Completer<List<int>>();
       await open(tester);
       if (!initial) {
@@ -439,8 +465,9 @@ void main() {
         await tap(tester, find.text('下载选择'));
       }
       final lateResult = gate!;
-      await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10500)));
+      await tester.pump(const Duration(seconds: 9));
+      expect(find.text('无法读取下载状态，请重试'), findsNothing);
+      await tester.pump(const Duration(seconds: 1));
       await flush(tester);
       expect(find.text('无法读取下载状态，请重试'), findsOneWidget);
       expect(submitted, isEmpty);
@@ -463,6 +490,8 @@ void main() {
       }
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 2));
+      await releaseMaintenance(tester);
     });
   }
 
