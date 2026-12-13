@@ -47,6 +47,7 @@ String safeNetworkUrl(String value) {
           '${Uri.encodeQueryComponent(value)}');
     }).join('&');
     final pathSegments = uri.pathSegments.toList();
+    if (uri.path.endsWith('/')) pathSegments.add('');
     for (var index = 0; index + 1 < pathSegments.length; index++) {
       if (pathSegments[index] == 's') {
         pathSegments[index + 1] = '<redacted>';
