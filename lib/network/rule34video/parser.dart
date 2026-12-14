@@ -46,6 +46,51 @@ class R34Parser {
   static String _text(Element? element) =>
       element?.text.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
 
+  static String _imageUrl(String? raw) {
+    if (raw == null || raw.trim().isEmpty || raw.startsWith('data:')) return '';
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null) return '';
+    final resolved = Uri.parse(baseUrl).resolveUri(uri);
+    return {'https', 'http'}.contains(resolved.scheme) &&
+            resolved.host.isNotEmpty &&
+            resolved.userInfo.isEmpty &&
+            !resolved.hasFragment
+        ? resolved.toString()
+        : '';
+  }
+
+  static String _image(Element? image) {
+    if (image == null) return '';
+    for (final key in const [
+      'data-rd-src',
+      'data-rd-jpg',
+      'data-rd-webp',
+      'data-webp',
+      'data-original',
+      'data-src',
+      'data-lazy-src',
+      'data-poster',
+      'poster',
+      'src',
+    ]) {
+      final url = _imageUrl(image.attributes[key]);
+      if (url.isNotEmpty) return url;
+    }
+    for (final key in const ['data-srcset', 'srcset']) {
+      final candidates = image.attributes[key]?.split(',') ?? const [];
+      for (final candidate in candidates.reversed) {
+        final url = _imageUrl(candidate.trim().split(RegExp(r'\s+')).first);
+        if (url.isNotEmpty) return url;
+      }
+    }
+    return '';
+  }
+
+  static String _imageFromStyle(String? style) {
+    final raw = RegExp(r'''url\(["']?([^"')]+)''').firstMatch(style ?? '')?[1];
+    return _imageUrl(raw);
+  }
+
   static (List<R34VideoBrief>, int) videoList(String page) {
     final document = html.parse(page);
     final container = document.querySelector(r'[id$="_items"]');
@@ -62,13 +107,8 @@ class R34Parser {
       if (uri?.hasAuthority == true && pathOf(href) == null) continue;
       final image =
           card.querySelector('img.thumb') ?? card.querySelector('img');
-      var cover =
-          image?.attributes['data-original'] ?? image?.attributes['src'] ?? '';
-      if (cover.startsWith('data:')) {
-        cover = image?.attributes['data-rd-jpg'] ?? '';
-      }
-      if (cover.startsWith('//')) cover = 'https:$cover';
-      if (cover.startsWith('/')) cover = '$baseUrl$cover';
+      var cover = _image(image);
+      if (cover.isEmpty) cover = _imageFromStyle(card.attributes['style']);
       final title = _text(card.querySelector('.thumb_title')).isNotEmpty
           ? _text(card.querySelector('.thumb_title'))
           : link?.attributes['title']?.trim() ?? '';
@@ -228,9 +268,20 @@ class R34Parser {
       }
     }
 
-    var poster = _flashvar(player, 'preview_url') ?? '';
-    if (poster.startsWith('//')) poster = 'https:$poster';
-    if (poster.startsWith('/')) poster = '$baseUrl$poster';
+    final poster = [
+      _imageUrl(_flashvar(player, 'preview_url')),
+      _imageUrl(document
+          .querySelector('meta[property="og:image"]')
+          ?.attributes['content']),
+      _imageUrl(document
+          .querySelector('meta[name="twitter:image"]')
+          ?.attributes['content']),
+      _image(document.querySelector('video')),
+      _image(document.querySelector('#player img, .video_preview img')),
+      _imageFromStyle(document
+          .querySelector('#player, .video_preview')
+          ?.attributes['style']),
+    ].firstWhere((url) => url.isNotEmpty, orElse: () => '');
     final title = _text(document.querySelector('h1.title_video')).isNotEmpty
         ? _text(document.querySelector('h1.title_video'))
         : _flashvar(player, 'video_title') ?? '';

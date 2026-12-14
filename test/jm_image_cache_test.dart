@@ -22,6 +22,7 @@ void main() {
   late StreamSubscription<HttpRequest> serving;
   late ImageManager manager;
   late Uint8List responseBytes;
+  final requestHeaders = <String, Map<String, String>>{};
   Completer<void>? parallelRelease;
   Completer<void>? parallelStarted;
   var parallelRequestCount = 0;
@@ -63,6 +64,13 @@ void main() {
     manager = ImageManager();
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     serving = server.listen((request) async {
+      requestHeaders[request.uri.path] = {
+        for (final name in [
+          HttpHeaders.userAgentHeader,
+          HttpHeaders.refererHeader
+        ])
+          name: request.headers.value(name) ?? '',
+      };
       if (request.uri.path.contains('parallel-')) {
         parallelRequestCount++;
         if (parallelRequestCount == 2 &&
@@ -87,6 +95,7 @@ void main() {
 
   setUp(() {
     responseBytes = sourceBytes;
+    requestHeaders.clear();
     RuntimeMetrics.reset();
     parallelRequestCount = 0;
     parallelRelease = null;
@@ -111,6 +120,30 @@ void main() {
     await serving.cancel();
     await server.close(force: true);
     await root.delete(recursive: true);
+  });
+
+  test('cover loading preserves immutable and caller-owned request headers',
+      () async {
+    final headers = <Map<String, String>>[
+      const {'User-Agent': 'cover-agent', 'Referer': 'https://source.test/'},
+      Map.unmodifiable({'Referer': 'https://source.test/'}),
+      {'User-Agent': 'mutable-agent', 'Referer': 'https://source.test/'},
+    ];
+    for (var i = 0; i < headers.length; i++) {
+      final original = Map<String, String>.of(headers[i]);
+      final coverUrl = url('cover-$i');
+      final completed = await manager.getImage(coverUrl, headers[i]).last;
+      expect(completed.data, sourceBytes);
+      final decoded = image.decodePng(completed.data!)!;
+      expect((decoded.width, decoded.height), (4, 20));
+      expect(await completed.getFile().readAsBytes(), sourceBytes);
+      expect(requestHeaders['/cover-$i.jpg'], {
+        HttpHeaders.userAgentHeader: original['User-Agent'] ?? webUA,
+        HttpHeaders.refererHeader: original['Referer'],
+      });
+      expect(headers[i], original);
+      expect(ImageManager.haveTask, isFalse);
+    }
   });
 
   test('recombined JM cache contains exactly one copy of the returned image',

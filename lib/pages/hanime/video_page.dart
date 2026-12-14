@@ -14,6 +14,7 @@ import 'package:pica_comic/network/hanime/hanime_network.dart';
 import 'package:pica_comic/network/hanime/models.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/pages/show_image_page.dart';
 import 'package:pica_comic/pages/rule34video/playback.dart';
 import 'package:pica_comic/pages/rule34video/player_page.dart';
 import 'package:pica_comic/pages/rule34video/viewing_session.dart';
@@ -173,6 +174,7 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
     return _HanimeDetail(
         context: context,
         video: _video!,
+        fallbackCover: widget.cover,
         detailTag: _tag,
         onPlay: _play,
         onRefresh: _load,
@@ -185,6 +187,7 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
   const _HanimeDetail(
       {required this.context,
       required this.video,
+      required this.fallbackCover,
       required this.detailTag,
       required this.onPlay,
       required this.onRefresh,
@@ -193,6 +196,7 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
   @override
   final BuildContext context;
   final HanimeVideo video;
+  final String? fallbackCover;
   final String detailTag;
   final Future<void> Function() onPlay, onRefresh;
   final bool opening;
@@ -213,7 +217,11 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
   @override
   String get url => video.publicUrl;
   @override
-  String? get cover => video.cover.isEmpty ? null : video.cover;
+  String? get cover => video.cover.isNotEmpty
+      ? video.cover
+      : fallbackCover?.isNotEmpty == true
+          ? fallbackCover
+          : null;
   @override
   String? get subTitle => video.subTitle.isEmpty ? null : video.subTitle;
   @override
@@ -309,21 +317,26 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
           ]);
 
   @override
-  Widget buildCover(BuildContext context, ComicPageLogic logic, double height,
-          double width) =>
-      InkWell(
-          onTap: opening || video.sources.isEmpty
-              ? null
-              : () => unawaited(onPlay()),
-          child: SizedBox(
-              width: width,
-              height: height,
-              child: cover == null
-                  ? const Icon(Icons.video_library_outlined)
-                  : AnimatedImage(
-                      image: CachedImageProvider(cover!,
-                          headers: hanimeImageHeaders),
-                      fit: BoxFit.contain)));
+  Widget buildCover(
+      BuildContext context, ComicPageLogic logic, double height, double width) {
+    if (cover == null) return super.buildCover(context, logic, height, width);
+    return GestureDetector(
+        key: const Key('hanime-cover'),
+        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => ShowImagePageWithHero(cover!, 'image$tag',
+                headers: hanimeImageHeaders))),
+        child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: SizedBox(
+                width: width,
+                height: height,
+                child: Hero(
+                    tag: 'image$tag',
+                    child: AnimatedImage(
+                        image: CachedImageProvider(cover!,
+                            headers: hanimeImageHeaders),
+                        fit: BoxFit.contain)))));
+  }
 
   Widget _section(String title, List<HanimeVideoBrief> videos) =>
       SliverMainAxisGroup(slivers: [

@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
@@ -104,6 +105,7 @@ class HanimeNetwork implements VideoPlaybackSource {
     }
 
     availabilityChanges?.addListener(changed);
+    String? document;
     try {
       if (token.isCancelled) return const Res.error('Cancelled');
       final browser =
@@ -113,13 +115,26 @@ class HanimeNetwork implements VideoPlaybackSource {
         return const Res.error('Cancelled');
       }
       if (response.error) return Res.fromErrorRes(response);
+      document = response.data;
       if (isCloudflareChallengePage(response.data, 200)) {
         return Res.error(CloudflareException(uri.toString()).toString());
       }
       return Res(parse(response.data));
-    } on FormatException {
+    } on FormatException catch (error) {
+      final reason = const {
+        'Unexpected Hanime document',
+        'Missing Hanime list',
+        'Missing Hanime video',
+        'Invalid Hanime ID',
+      }.contains(error.message)
+          ? error.message
+          : 'Malformed Hanime data';
+      Log.warning('Hanime',
+          'Page parsing failed: path=${uri.path}; reason=$reason; htmlLength=${document?.length ?? 0}');
       return const Res.error('Hanime 页面数据异常，请刷新重试');
-    } catch (_) {
+    } catch (error) {
+      Log.warning('Hanime',
+          'Page request failed: path=${uri.path}; type=${error.runtimeType}');
       return const Res.error('Hanime 网络请求失败');
     } finally {
       availabilityChanges?.removeListener(changed);

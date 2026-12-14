@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/hanime.dart';
@@ -15,6 +16,7 @@ import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/hanime_state.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/rule34video_state.dart';
 import 'package:pica_comic/foundation/settings_schema.dart';
 import 'package:pica_comic/network/cloudflare.dart';
@@ -172,10 +174,34 @@ void main() {
             .$1
             .map((v) => v.title),
         ['One', 'Two']);
+    final lazy = HanimeParser.list('''
+      <div class="home-rows-videos-wrapper">
+        <a href="/watch?v=53">
+          <img src="data:image/gif;base64,placeholder"
+            data-srcset="/53-small.jpg 320w, /53-cover.jpg 720w">
+          <div class="home-rows-videos-title">Lazy cover</div>
+        </a>
+      </div>''', Uri.parse('$hanimeBaseUrl/')).$1;
+    expect(lazy.single.cover, '$hanimeBaseUrl/53-cover.jpg');
   });
 
   test('canonical may omit pagination while wrong document identities fail',
       () {
+    for (final canonical in [hanimeBaseUrl, '$hanimeBaseUrl/']) {
+      for (final path in ['', '/']) {
+        expect(
+            HanimeParser.list(
+                    '<link rel="canonical" href="$canonical">${_list()}',
+                    Uri.parse('$hanimeBaseUrl$path'))
+                .$1,
+            hasLength(2));
+      }
+    }
+    expect(
+        HanimeParser.list('<div id="home-rows-wrapper"></div>',
+                Uri.parse('$hanimeBaseUrl/search'))
+            .$1,
+        isEmpty);
     final target = Uri.parse('$hanimeBaseUrl/search?query=test&page=2');
     expect(
         HanimeParser.list(
@@ -206,8 +232,21 @@ void main() {
   test(
       'detail extracts fresh MP4 qualities and separate series and recommendations',
       () {
-    final video = HanimeParser.video(_detail(), '42');
+    final video = HanimeParser.video(
+        _detail().replaceFirst('<video id="player">',
+            '<video id="player" poster="https://media.test/poster.jpg">'),
+        '42');
     expect(video.title, 'Test video');
+    expect(video.cover, 'https://media.test/poster.jpg');
+    final withoutPoster = _detail().replaceFirst('<video id="player">',
+        '<video id="player" src="https://media.test/video.mp4">');
+    expect(HanimeParser.video(withoutPoster, '42').cover, isEmpty);
+    expect(
+        HanimeParser.video(
+                '$withoutPoster<div id="video-details"><img data-src="/cover.jpg"></div>',
+                '42')
+            .cover,
+        '$hanimeBaseUrl/cover.jpg');
     expect(video.sources.map((v) => v.height), [720, 1080]);
     expect(video.sources.last.url, contains('token=private'));
     expect(video.description, 'Description');
@@ -245,6 +284,60 @@ void main() {
         loader: (_, __) async => const Res.error('HTTP 502')).getList(1);
     expect(badGateway.errorMessage, 'HTTP 502');
     expect(CloudflareException.fromString(badGateway.errorMessage!), isNull);
+    body = '<link rel="canonical" href="$hanimeBaseUrl/">${_list()}';
+    final wrongPage = await network.getList(1, keyword: 'test');
+    expect(wrongPage.errorMessage, 'Hanime 页面数据异常，请刷新重试');
+    expect(LogManager.logs.last.title, 'Hanime');
+    expect(LogManager.logs.last.content,
+        contains('reason=Unexpected Hanime document'));
+    expect(LogManager.logs.last.content, isNot(contains(body)));
+  });
+
+  test(
+      'browser waits for list content instead of accepting an advertisement video',
+      () {
+    final engine = FlutterQjs();
+    try {
+      Object? read(
+          {String path = '/',
+          String? host,
+          bool cards = false,
+          bool video = false,
+          bool complete = true,
+          int status = 200}) {
+        return engine.evaluate('''(() => {
+          const location = {href: '$hanimeBaseUrl$path', pathname: '$path'};
+          const window = {};
+          const performance = {getEntriesByType: () => [{responseStatus: $status}]};
+          const document = {
+            readyState: '${complete ? 'complete' : 'interactive'}',
+            title: 'Hanime', body: {}, documentElement: {outerHTML: 'page-html'},
+            querySelector: selector => {
+              if (${host != null} && selector.split(',').includes('${host ?? ''}')) return {};
+              if ($video && selector.split(',').includes('video')) return {};
+              if ($cards && selector.startsWith('a[href')) return {};
+              return null;
+            },
+            querySelectorAll: () => []
+          };
+          return ($hanimeBrowserSnapshot);
+        })()''');
+      }
+
+      expect(read(video: true), contains('"pending":true'));
+      expect(read(video: true, status: 502), contains('HTTP 502'));
+      expect(read(host: '#home-rows-wrapper', complete: false),
+          contains('"pending":true'));
+      expect(
+          read(host: '.home-rows-videos-wrapper', cards: true, complete: false),
+          contains('"html":"page-html"'));
+      expect(read(path: '/search', host: '#search-results'),
+          contains('"html":"page-html"'));
+      expect(read(path: '/watch', video: true), contains('"html":"page-html"'));
+    } finally {
+      engine.close();
+      engine.port.close();
+    }
   });
 
   test('active verified browser session handles Hanime page requests',

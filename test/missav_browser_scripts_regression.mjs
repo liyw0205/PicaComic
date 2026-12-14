@@ -142,19 +142,23 @@ assert.equal(emptySnapshot.cards, 0);
 assert.equal(emptySnapshot.more, false);
 
 const cardAttrs = {};
+const thumbnailAttrs = {};
+const clonedThumbnail = {setAttribute: (name, value) => { thumbnailAttrs[name] = value; }};
+let templatePreview = false;
 const previewVideo = {
   getAttribute: (name) => ({'data-src': 'https://cdn.example/preview.gif'}[name] || null),
   querySelector: () => null,
 };
 const clonedCard = {
   setAttribute: (name, value) => { cardAttrs[name] = value; },
-  querySelectorAll: () => [],
+  querySelectorAll: (selector) => selector === '.thumbnail.group' ? [clonedThumbnail] : [],
   get outerHTML() { return `<article data-pica-preview="${cardAttrs['data-pica-preview']}"></article>`; },
 };
 const cardLink = {pathname: '/en/ssis-001'};
 const cardParent = {
-  querySelectorAll: () => [cardLink],
-  querySelector: () => previewVideo,
+  querySelectorAll: (selector) => selector === 'a[href]' ? [cardLink] :
+    selector === 'template' && templatePreview ? [{content: {querySelector: () => previewVideo}}] : [],
+  querySelector: () => templatePreview ? null : previewVideo,
   cloneNode: () => clonedCard,
 };
 const previewSnapshot = JSON.parse(vm.runInNewContext(script('missAvBrowseSnapshot'), {
@@ -171,6 +175,20 @@ const previewSnapshot = JSON.parse(vm.runInNewContext(script('missAvBrowseSnapsh
 assert.equal(cardAttrs['data-pica-preview'], 'https://cdn.example/preview.gif');
 assert.match(previewSnapshot.html, /data-pica-preview=/,
   'snapshot preserves only the dynamic preview URL before removing video nodes');
+assert.equal(thumbnailAttrs['data-pica-preview'], 'https://cdn.example/preview.gif',
+  'the thumbnail must retain its preview when Dart selects its immediate parent');
+templatePreview = true;
+delete cardAttrs['data-pica-preview'];
+delete thumbnailAttrs['data-pica-preview'];
+vm.runInNewContext(script('missAvBrowseSnapshot'), {
+  ...browseContext,
+  document: {
+    ...browseContext.document,
+    querySelectorAll: (selector) => selector === '.thumbnail.group' ? [{parentElement: cardParent}] : [],
+  },
+});
+assert.equal(thumbnailAttrs['data-pica-preview'], 'https://cdn.example/preview.gif',
+  'hover-only videos inside Alpine templates must retain a preview before template removal');
 
 for (const name of ['missAvBrowseSnapshot', 'missAvPlayerBootstrap']) {
   const gateway = JSON.parse(vm.runInNewContext(script(name), {
@@ -470,10 +488,55 @@ for (const fullscreen of [null, host]) {
 resetGestures();
 context.document.fullscreenElement = null;
 assert.equal(control('fullscreen', true), true, 'Flutter fullscreen also enables zoom');
-press(460, {clientY: 200}); release(460, {clientY: 200}); advance(100);
-press(460, {clientY: 200}); release(460, {clientY: 200});
+video.currentTime = 100;
+tap(90); tap(90);
+assert.equal(video.currentTime, 90, 'the left fullscreen fifth seeks back ten seconds');
+tap(810); tap(810);
+assert.equal(video.currentTime, 100, 'the right fullscreen fifth seeks forward ten seconds');
+video.paused = false;
+tap(460); tap(460);
+assert.equal(video.paused, true, 'the center fullscreen zone still toggles playback');
+press(250, {clientY: 200}); release(250, {clientY: 200}); advance(100);
+press(250, {clientY: 200}); release(250, {clientY: 200});
 assert.equal(context.window.__picaMissAvPlayer.zoom, 1.5);
 assert.match(video.style.transform, /scale\(1.5\)/);
+press(250); release(250); advance(100);
+press(250); release(250);
+assert.equal(context.window.__picaMissAvPlayer.zoom, 1, 'double tapping a zoom band restores normal scale');
+context.window.__picaMissAvPlayer.zoom = 1;
+context.window.__picaMissAvPlayer.panX = context.window.__picaMissAvPlayer.panY = 0;
+context.window.__picaMissAvPlayer.applyZoom();
+const pinchDown = (x, pointerId) => press(x, {pointerId, isPrimary: pointerId === 1});
+const pinchMove = (x, pointerId) => gestureHandlers.get('pointermove')(event(x, {pointerId}));
+const pinchUp = (x, pointerId) => release(x, {pointerId});
+pinchDown(400, 1); pinchDown(500, 2);
+pinchMove(480, 1); pinchMove(520, 2);
+assert.equal(context.window.__picaMissAvPlayer.zoom, 1.5,
+  'pinch zoom cannot shrink below 150 percent');
+pinchMove(300, 1); pinchMove(600, 2);
+assert.equal(context.window.__picaMissAvPlayer.zoom, 2.5,
+  'pinch zoom clamps at 250 percent');
+pinchMove(360, 1); pinchMove(510, 2);
+assert.ok(context.window.__picaMissAvPlayer.zoom < 2.5,
+  'pinch can reverse after reaching the upper limit');
+pinchMove(385, 1); pinchMove(515, 2);
+assert.ok(context.window.__picaMissAvPlayer.zoom >= 1.5 && context.window.__picaMissAvPlayer.zoom < 2,
+  'pinch continuously follows both fingers while shrinking');
+pinchUp(385, 1);
+pinchMove(555, 2);
+pinchUp(555, 2);
+assert.ok(context.window.__picaMissAvPlayer.zoom >= 1.5);
+assert.equal(context.window.__picaMissAvPlayer.panX, 40,
+  'one finger can continue dragging after a pinch ends');
+const oldPanX = context.window.__picaMissAvPlayer.panX;
+press(460, {clientY: 200});
+gestureHandlers.get('pointermove')(event(500, {clientY: 230}));
+release(500, {clientY: 230});
+assert.equal(context.window.__picaMissAvPlayer.panX, oldPanX + 40,
+  'one finger drags a zoomed fullscreen video');
+context.window.__picaMissAvPlayer.zoom = 1.5;
+context.window.__picaMissAvPlayer.panX = context.window.__picaMissAvPlayer.panY = 0;
+context.window.__picaMissAvPlayer.applyZoom();
 press(460, {clientY: 200});
 gestureHandlers.get('pointermove')(event(810, {clientY: 600}));
 release(810, {clientY: 600});
@@ -530,9 +593,18 @@ assert.equal(video.currentTime, 40, 'gestures survive a late player wrapper');
 
 const makeElement = tag => ({
   tagName: tag.toUpperCase(), attributes: new Map(), children: [], listeners: new Map(),
-  style: {setProperty() {}},
+  style: (() => {
+    const properties = new Map();
+    return {
+      setProperty(name, value, priority = '') {properties.set(name, {value, priority});},
+      getPropertyValue(name) {return properties.get(name)?.value || '';},
+      getPropertyPriority(name) {return properties.get(name)?.priority || '';},
+      removeProperty(name) {properties.delete(name);},
+    };
+  })(),
   setAttribute(name, value) {this.attributes.set(name, value);},
   getAttribute(name) {return this.attributes.get(name) ?? null;},
+  removeAttribute(name) {this.attributes.delete(name);},
   appendChild(child) {this.insertBefore(child, null);},
   insertBefore(child, reference) {
     if (child === reference) return;
@@ -552,6 +624,8 @@ const makeElement = tag => ({
     const matches = node => selector.split(',').some(part => {
       const attr = part.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
       if (attr) return node.attributes.has(attr[1]) && (attr[2] === undefined || node.getAttribute(attr[1]) === attr[2]);
+      const inputType = part.match(/^input\[type="([^"]+)"\]$/);
+      if (inputType) return node.tagName === 'INPUT' && node.getAttribute('type') === inputType[1];
       return part.startsWith('.') && (node.className || '').split(' ').includes(part.slice(1));
     });
     for (const child of this.children) {
@@ -570,40 +644,64 @@ nativeRewind.setAttribute('data-plyr', 'rewind');
 const progress = makeElement('div'), mute = makeElement('button'), volume = makeElement('div');
 progress.className = 'plyr__progress__container';
 volume.className = 'plyr__volume';
+const settings = makeElement('div'), fullscreen = makeElement('button');
+settings.className = 'plyr__menu';
+fullscreen.setAttribute('data-plyr', 'fullscreen');
+const volumeRange = makeElement('input');
+volumeRange.setAttribute('type', 'range');
+volumeRange.setAttribute('orient', 'vertical');
+volumeRange.style.setProperty('writing-mode', 'vertical-lr');
+volumeRange.style.setProperty('transform', 'rotate(-90deg)');
 const currentTime = makeElement('div'), durationTime = makeElement('div'), play = makeElement('button');
 currentTime.className = 'plyr__time plyr__time--current';
 durationTime.className = 'plyr__time plyr__time--duration';
 play.setAttribute('data-plyr', 'play');
 mute.setAttribute('data-plyr', 'mute');
 volume.appendChild(mute);
-for (const child of [play, progress, currentTime, durationTime, nativeRewind, volume]) bar.appendChild(child);
+volume.appendChild(volumeRange);
+for (const child of [play, progress, currentTime, durationTime, nativeRewind, volume, settings, fullscreen]) bar.appendChild(child);
 const queryControl = bar.querySelector.bind(bar);
 bar.querySelector = selector => {
   if (selector === 'svg use') return {getAttribute: name => name === 'xlink:href' ? '/sprite.svg#plyr-play' : null};
   return queryControl(selector);
 };
-let layoutCss;
-context.document.head.appendChild = element => {layoutCss = element.textContent;};
+context.document.head.appendChild = () => {};
 context.document.createElement = makeElement;
 context.document.createElementNS = (_, tag) => makeElement(tag);
 uiHost = {...host, querySelector: selector => selector === '.plyr__controls' ? bar : null};
 evaluate('missAvPlayerBootstrap');
 evaluate('missAvPlayerBootstrap');
-const seekButtons = bar.children.filter(node => node.getAttribute('data-pica-seek'));
+const transportRow = bar.querySelector('[data-pica-transport-row]');
+const seekButtons = transportRow.children.filter(node => node.getAttribute('data-pica-seek'));
 assert.equal(seekButtons.length, 1, 'the existing rewind is retained; repeated setup adds no duplicates');
-assert.equal(bar.children.includes(nativeRewind), true);
-assert.equal(bar.children.includes(volume), true, 'existing bottom controls remain intact');
-assert.deepEqual(bar.querySelector('[data-pica-progress-row]').children, [currentTime, progress, durationTime]);
+assert.equal(transportRow.children.includes(nativeRewind), true);
+const progressRow = bar.querySelector('[data-pica-progress-row]');
+assert.equal(progressRow?.children.includes(volume) ?? false, false,
+  'volume no longer compresses the playback timeline');
+assert.deepEqual(progressRow.children, [currentTime, progress, durationTime]);
 assert.equal(bar.children.filter(node => node.attributes.has('data-pica-progress-row')).length, 1);
-assert.deepEqual(bar.children.slice(1, 4), [nativeRewind, play, seekButtons[0]],
+assert.deepEqual(transportRow.children.slice(0, 3), [nativeRewind, play, seekButtons[0]],
   'transport controls are adjacent in rewind/play/forward order');
-assert.equal(bar.children.indexOf(seekButtons[0]) < bar.children.indexOf(volume), true);
+assert.equal(transportRow.children[3], volume,
+  'volume is immediately to the right of the forward control');
+assert.equal(bar.children.indexOf(progressRow) < bar.children.indexOf(transportRow), true,
+  'the timeline and volume row is above transport controls');
+assert.equal(volumeRange.getAttribute('orient'), null,
+  'vertical orientation attributes from the site player are removed');
+assert.equal(volumeRange.style.getPropertyValue('writing-mode'), 'horizontal-tb');
+assert.equal(volumeRange.style.getPropertyValue('transform'), 'none');
+assert.equal(volumeRange.style.getPropertyValue('height'), '24px');
+assert.equal(volume.style.getPropertyValue('flex-direction'), 'row');
+assert.equal(volume.style.getPropertyValue('position'), 'static');
+assert.equal(settings.style.getPropertyValue('margin-left'), 'auto',
+  'settings and fullscreen controls stay at the right edge');
+assert.equal(fullscreen.style.getPropertyValue('flex-shrink'), '0');
 assert.equal(seekButtons[0].children[0].children[0].getAttribute('href'), '/sprite.svg#plyr-fast-forward',
   'new seek icons reuse the current Plyr sprite URL');
-assert.match(layoutCss, /flex:1 0 100%/);
-assert.match(layoutCss, /order:-1/);
-assert.match(layoutCss, /\.plyr__volume input\[type=range\]\{min-width:0!important/,
-  'the compact volume slider cannot overflow into settings or fullscreen');
+assert.deepEqual(bar.children, [progressRow, transportRow],
+  'repeated setup keeps exactly two control rows');
+assert.deepEqual(transportRow.children, [nativeRewind, play, seekButtons[0], volume, settings, fullscreen],
+  'all original bottom controls remain usable after grouping');
 video.currentTime = 50;
 seekButtons[0].listeners.get('click')({stopPropagation() {}});
 assert.equal(video.currentTime, 60, 'the added bottom control seeks without toggling playback');

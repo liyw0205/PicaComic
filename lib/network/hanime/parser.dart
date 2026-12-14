@@ -25,6 +25,38 @@ class HanimeParser {
         : '';
   }
 
+  static String _imageUrl(Element? image, {String? value}) {
+    if (value != null) return mediaUrl(value);
+    if (image == null) return '';
+    if (image.localName == 'video') {
+      return [image.attributes['poster'], image.attributes['data-poster']]
+          .map(mediaUrl)
+          .firstWhere((url) => url.isNotEmpty, orElse: () => '');
+    }
+    for (final key in const [
+      'data-original',
+      'data-src',
+      'data-lazy-src',
+      'data-poster',
+      'data-rd-jpg',
+      'poster',
+      'src',
+    ]) {
+      final url = mediaUrl(image.attributes[key]);
+      if (url.isNotEmpty) return url;
+    }
+    for (final key in const ['data-srcset', 'srcset']) {
+      final candidates = image.attributes[key]?.split(',') ?? const [];
+      for (final candidate in candidates.reversed) {
+        final url = mediaUrl(candidate.trim().split(RegExp(r'\s+')).first);
+        if (url.isNotEmpty) return url;
+      }
+    }
+    final style = image.attributes['style'] ?? '';
+    final background = RegExp(r'''url\(["']?([^"')]+)''').firstMatch(style)?[1];
+    return mediaUrl(background);
+  }
+
   static Element _card(Element anchor) {
     var parent = anchor.parent;
     while (parent != null) {
@@ -57,11 +89,12 @@ class HanimeParser {
       final images = (anchor.querySelectorAll('img').isNotEmpty
               ? anchor.querySelectorAll('img')
               : card.querySelectorAll('img'))
-          .where((image) =>
-              !((image.attributes['data-src'] ?? image.attributes['src'] ?? '')
-                  .contains('card_doujin_background')))
+          .where(
+              (image) => !_imageUrl(image).contains('card_doujin_background'))
           .toList();
       final image = images.lastOrNull;
+      final cover =
+          images.map(_imageUrl).where((url) => url.isNotEmpty).lastOrNull ?? '';
       const titles =
           '.home-rows-videos-title, .card-mobile-title, .video-title, .title';
       final title = [
@@ -72,12 +105,11 @@ class HanimeParser {
             image?.attributes['alt'] ?? '',
           ].where((s) => s.trim().isNotEmpty).firstOrNull?.trim() ??
           '';
-      if (title.isEmpty || image == null && identical(card, anchor)) continue;
+      if (title.isEmpty || images.isEmpty && identical(card, anchor)) continue;
       final video = HanimeVideoBrief(
           id: id,
           title: title,
-          cover: mediaUrl(
-              image?.attributes['data-src'] ?? image?.attributes['src']),
+          cover: cover,
           duration: [
                 ...anchor.querySelectorAll('.duration, .card-mobile-duration'),
                 ...card.querySelectorAll('.duration, .card-mobile-duration')
@@ -105,9 +137,10 @@ class HanimeParser {
                 .querySelector('meta[property="og:url"]')
                 ?.attributes['content'];
     if (declared == null) return;
-    final actual = Uri.parse(hanimeBaseUrl).resolve(declared);
+    final actual = Uri.parse(hanimeBaseUrl).resolve(declared.trim());
+    String path(Uri uri) => uri.path.isEmpty ? '/' : uri.path;
     if (actual.origin != Uri.parse(hanimeBaseUrl).origin ||
-        actual.path != target.path ||
+        path(actual) != path(target) ||
         target.path == '/watch' &&
             actual.queryParameters['v'] != target.queryParameters['v'] ||
         target.path == '/search' &&
@@ -127,7 +160,7 @@ class HanimeParser {
     final videos = _videos(root);
     if (videos.isEmpty &&
         document.querySelector('.home-rows-videos-wrapper, '
-                '.search-results, #search-results, .search-doujin-videos, '
+                '#home-rows-wrapper, .search-results, #search-results, .search-doujin-videos, '
                 '.no-results') ==
             null) {
       throw const FormatException('Missing Hanime list');
@@ -183,10 +216,20 @@ class HanimeParser {
     }
     final streams = sources.values.toList()
       ..sort((a, b) => a.height.compareTo(b.height));
-    final poster = mediaUrl(document
-            .querySelector('meta[property="og:image"]')
-            ?.attributes['content'] ??
-        document.querySelector('video')?.attributes['poster']);
+    final poster = [
+      _imageUrl(null,
+          value: document
+              .querySelector('meta[property="og:image"]')
+              ?.attributes['content']),
+      _imageUrl(null,
+          value: document
+              .querySelector('meta[name="twitter:image"]')
+              ?.attributes['content']),
+      _imageUrl(document.querySelector(
+          '#player video, #video-details video, .video-details-wrapper video, video')),
+      _imageUrl(document.querySelector('#player img, #video-details img, '
+          '.video-details-wrapper img')),
+    ].firstWhere((url) => url.isNotEmpty, orElse: () => '');
     final tags = <String>{};
     for (final element in document.querySelectorAll('.video-tags a, '
         'a[href*="tags%5B"], a[href*="tags["]')) {

@@ -148,9 +148,11 @@ class _R34DetailContent extends BaseComicPage<R34Video> {
         child: SizedBox(
             width: width,
             height: height,
-            child: Hero(
-                tag: 'image$tag',
-                child: AnimatedImage(image: image, fit: BoxFit.contain))));
+            child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Hero(
+                    tag: 'image$tag',
+                    child: AnimatedImage(image: image, fit: BoxFit.contain)))));
   }
 
   @override

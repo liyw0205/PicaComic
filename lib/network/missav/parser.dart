@@ -123,21 +123,37 @@ class MissAvParser {
   static (String?, String?) preview(Element? card, {String? pageUrl}) {
     final video = card?.querySelector('video');
     final source = video?.querySelector('source');
-    final snapshot = card?.attributes.containsKey('data-pica-preview') == true
+    var snapshot = card?.attributes.containsKey('data-pica-preview') == true
         ? card
         : card?.querySelector('[data-pica-preview]');
-    final raw = video?.attributes['data-src'] ??
-        video?.attributes['src'] ??
-        source?.attributes['data-src'] ??
-        source?.attributes['src'] ??
-        snapshot?.attributes['data-pica-preview'] ??
-        '';
-    final url = raw.isEmpty ? null : imageUrl(raw, pageUrl: pageUrl);
-    if (url?.isEmpty != false) return (null, null);
+    if (snapshot == null) {
+      for (var parent = card?.parent;
+          parent != null &&
+              !{'main', 'body', 'html'}.contains(parent.localName);
+          parent = parent.parent) {
+        if (parent.attributes.containsKey('data-pica-preview')) {
+          snapshot = parent;
+          break;
+        }
+      }
+    }
     final mime = video?.attributes['type'] ??
         source?.attributes['type'] ??
         snapshot?.attributes['data-pica-preview-type'];
-    return (url, mime?.trim().isEmpty == true ? null : mime?.trim());
+    for (final raw in [
+      video?.attributes['data-src'],
+      video?.attributes['src'],
+      source?.attributes['data-src'],
+      source?.attributes['src'],
+      snapshot?.attributes['data-pica-preview'],
+    ]) {
+      if (raw == null) continue;
+      final url = imageUrl(raw, pageUrl: pageUrl);
+      if (url.isNotEmpty) {
+        return (url, mime?.trim().isEmpty == true ? null : mime?.trim());
+      }
+    }
+    return (null, null);
   }
 
   static List<MissAvVideoBrief> videoList(String page, {String? pageUrl}) {

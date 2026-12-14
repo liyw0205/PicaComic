@@ -74,6 +74,24 @@ void main() {
               .single
               .previewUrl,
           isNull);
+
+      const snapshot = '''
+        <article data-pica-preview="https://cdn.example/preview.gif"
+            data-pica-preview-type="image/gif">
+          <div><a class="thumbnail group" href="/cn/ssis-001" title="Sample">
+            <img src="https://cdn.example/cover.jpg">
+          </a></div>
+          <a href="/cn/ssis-001">Sample</a>
+        </article>
+      ''';
+      final restored = MissAvParser.videoList(snapshot).single;
+      expect(restored.previewUrl, 'https://cdn.example/preview.gif');
+      expect(restored.previewMimeType, 'image/gif');
+      final emptySource = page.replaceFirst(
+          'data-src="https://cdn.example/preview.webm"',
+          'data-src="" src="https://cdn.example/preview.webm"');
+      expect(MissAvParser.videoList(emptySource).single.previewUrl,
+          'https://cdn.example/preview.webm');
     });
 
     test('rejects non-video routes and off-site IDs', () {

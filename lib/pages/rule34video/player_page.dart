@@ -67,6 +67,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
   bool _holdingSpeed = false;
   double? _heldSpeed;
   Timer? _hideControls;
+  Timer? _fullscreenUiRetry;
   int _seekGeneration = 0;
   Future<void> _systemUi = Future<void>.value();
 
@@ -126,14 +127,36 @@ class R34PlayerPageState extends State<R34PlayerPage>
     }
     _changedSystemUi = true;
     return _systemUi = _systemUi.then((_) async {
+      _fullscreenUiRetry?.cancel();
       await SystemChrome.setPreferredOrientations(fullscreen
           ? [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
           : DeviceOrientation.values);
       await SystemChrome.setEnabledSystemUIMode(
-          fullscreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
+          fullscreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+          overlays: fullscreen ? const [] : SystemUiOverlay.values);
+      if (fullscreen) _scheduleFullscreenUiRetry();
     }).catchError((Object error) {
       Log.warning('Video', 'Player orientation failed: ${error.runtimeType}');
     });
+  }
+
+  void _scheduleFullscreenUiRetry() {
+    _fullscreenUiRetry?.cancel();
+    _fullscreenUiRetry = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted || !_fullscreen) return;
+      _systemUi = _systemUi.then((_) async {
+        if (mounted && _fullscreen) {
+          await SystemChrome.setEnabledSystemUIMode(
+              SystemUiMode.immersiveSticky,
+              overlays: const []);
+        }
+      }).catchError((Object _) {});
+    });
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (_fullscreen) _scheduleFullscreenUiRetry();
   }
 
   void _toggleFullscreen() {
@@ -241,11 +264,18 @@ class R34PlayerPageState extends State<R34PlayerPage>
           onLongPressCancel: () => _holdSpeed(false),
           child: InteractiveViewer(
               transformationController: _transform,
-              minScale: 1,
-              maxScale: 1.5,
-              scaleEnabled: false,
+              minScale: 1.5,
+              maxScale: 2.5,
+              scaleEnabled: _fullscreen,
               panEnabled:
                   _fullscreen && _transform.value.getMaxScaleOnAxis() > 1,
+              onInteractionUpdate: (_) {
+                if (_fullscreen &&
+                    _transform.value.getMaxScaleOnAxis() > 1 &&
+                    mounted) {
+                  setState(() {});
+                }
+              },
               child: child)));
 
   Future<void> _commitSeek(Duration position) async {
@@ -304,6 +334,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
   void dispose() {
     _departed = true;
     _hideControls?.cancel();
+    _fullscreenUiRetry?.cancel();
     _transform.dispose();
     if (identical(active, this)) active = null;
     WidgetsBinding.instance.removeObserver(this);
@@ -323,12 +354,26 @@ class R34PlayerPageState extends State<R34PlayerPage>
     return LayoutBuilder(builder: (context, constraints) {
       final timeline = (_playback.video ?? widget.video).timeline;
       final preview = _preview == null ? null : timeline?.at(_preview!);
+      final viewportAspect = constraints.maxWidth / constraints.maxHeight;
+      final coverWidth = viewportAspect > value.aspectRatio
+          ? constraints.maxWidth
+          : constraints.maxHeight * value.aspectRatio;
+      final coverHeight = coverWidth / value.aspectRatio;
       return Stack(fit: StackFit.expand, children: [
         if (value.isInitialized && !value.hasError)
-          _gestures(Center(
-              child: AspectRatio(
-                  aspectRatio: value.aspectRatio,
-                  child: _playback.buildVideo())))
+          _gestures(_fullscreen
+              ? ClipRect(
+                  child: SizedBox.expand(
+                      child: OverflowBox(
+                          minWidth: coverWidth,
+                          maxWidth: coverWidth,
+                          minHeight: coverHeight,
+                          maxHeight: coverHeight,
+                          child: _playback.buildVideo())))
+              : Center(
+                  child: AspectRatio(
+                      aspectRatio: value.aspectRatio,
+                      child: _playback.buildVideo())))
         else if (_playback.canLoadRemoteImages &&
             widget.video.poster.isNotEmpty)
           _image(widget.video.poster),
@@ -455,15 +500,22 @@ class R34PlayerPageState extends State<R34PlayerPage>
                                 .setVolume(_playback.volume == 0 ? 1 : 0))
                             : null),
                     Expanded(
-                        child: Slider(
-                            key: const Key('r34-volume-slider'),
-                            value: _playback.volume,
-                            onChanged: enabled
-                                ? (volume) {
-                                    _showControls();
-                                    unawaited(_playback.setVolume(volume));
-                                  }
-                                : null)),
+                        child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: SizedBox(
+                                width: _fullscreen ? 120 : 96,
+                                child: Slider(
+                                    key: const Key('r34-volume-slider'),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 12),
+                                    value: _playback.volume,
+                                    onChanged: enabled
+                                        ? (volume) {
+                                            _showControls();
+                                            unawaited(
+                                                _playback.setVolume(volume));
+                                          }
+                                        : null)))),
                     IconButton(
                         key: const Key('r34-fullscreen'),
                         tooltip: (_fullscreen ? '退出全屏' : '全屏').tl,
@@ -535,9 +587,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
               .textTheme
               .apply(bodyColor: Colors.white, displayColor: Colors.white),
           iconTheme: const IconThemeData(color: Colors.white),
-          scaffoldBackgroundColor: Colors.black,
-          appBarTheme: const AppBarTheme(
-              backgroundColor: Colors.black, foregroundColor: Colors.white)),
+          scaffoldBackgroundColor: Colors.black),
       child: PopScope(
           canPop: !_fullscreen,
           onPopInvokedWithResult: (didPop, _) {
@@ -549,14 +599,17 @@ class R34PlayerPageState extends State<R34PlayerPage>
             }
           },
           child: Scaffold(
+            extendBody: _fullscreen,
+            resizeToAvoidBottomInset: false,
             appBar: _fullscreen
                 ? null
                 : AppBar(
+                    backgroundColor: Colors.white,
+                    foregroundColor: Colors.black,
+                    surfaceTintColor: Colors.transparent,
                     title: Text(widget.video.title,
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleLarge
-                            ?.copyWith(fontSize: 8, height: 1.2),
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                            color: Colors.black, fontSize: 8, height: 1.2),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis),
                     actions: [_moreMenu()]),

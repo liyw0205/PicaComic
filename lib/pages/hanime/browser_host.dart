@@ -125,7 +125,7 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
     _reading = true;
     try {
       final raw = await controller
-          .evaluateJavascript(source: _snapshot)
+          .evaluateJavascript(source: hanimeBrowserSnapshot)
           .timeout(const Duration(seconds: 3));
       if (!_current || run != _generation) return;
       Object? value = raw;
@@ -264,12 +264,15 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
   }
 }
 
-const _snapshot = r'''(() => {
+const hanimeBrowserSnapshot = r'''(() => {
   const url=location.href;
   if(window.__picaHanimeLeaving || url==='about:blank' ||
       document.readyState==='loading' || !document.body) return JSON.stringify({url,pending:true});
   const status=performance.getEntriesByType('navigation')[0]?.responseStatus || 0;
-  const content=document.querySelector('#player,video,#video-details,.video-details-wrapper,.video-description-panel,.home-rows-videos-wrapper,.search-results,.search-doujin-videos,.no-results');
+  const detail=location.pathname==='/watch';
+  const content=document.querySelector(detail
+    ? '#player,video,#video-details,.video-details-wrapper,.video-description-panel'
+    : '.home-rows-videos-wrapper,#home-rows-wrapper,.search-results,#search-results,.search-doujin-videos,.no-results');
   const visible=e=>e.getClientRects().length && getComputedStyle(e).visibility!=='hidden';
   const stage=[...document.querySelectorAll('#challenge-form,#challenge-running,#challenge-stage,#cf-browser-verification')]
     .some(e=>e.textContent.trim() && visible(e));
@@ -277,6 +280,9 @@ const _snapshot = r'''(() => {
     return JSON.stringify({url,challenge:true});
   if(status>=400 && !content) return JSON.stringify({url,error:'HTTP '+status});
   if(!content) return JSON.stringify({url,pending:true});
+  if(!detail && document.readyState!=='complete' &&
+      !document.querySelector('a[href*="/watch?v="],.no-results'))
+    return JSON.stringify({url,pending:true});
   document.querySelectorAll('video').forEach(v=>v.pause());
   return JSON.stringify({url,html:document.documentElement.outerHTML});
 })()''';

@@ -9,6 +9,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/network/missav/parser.dart';
 import 'package:pica_comic/pages/missav/tile.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
@@ -319,16 +320,17 @@ void main() {
       (tester) async {
     await tester.pumpWidget(MaterialApp(
         theme: ThemeData(splashFactory: NoSplash.splashFactory),
-        home: const Scaffold(
+        home: Scaffold(
             body: CustomScrollView(slivers: [
-          MissAvGrid(videos: [
-            MissAvVideoBrief(
-                id: 'ssis-003',
-                title: 'GIF fixture',
-                cover: '',
-                previewUrl: 'https://cdn.example/preview.gif',
-                previewMimeType: 'image/gif')
-          ])
+          MissAvGrid(videos: MissAvParser.videoList('''
+            <article data-pica-preview="https://cdn.example/preview.gif"
+                data-pica-preview-type="image/gif">
+              <div><a class="thumbnail group" href="/cn/ssis-003" title="GIF fixture">
+                <img src="https://cdn.example/cover.jpg">
+              </a></div>
+              <a href="/cn/ssis-003">GIF fixture</a>
+            </article>
+          '''))
         ]))));
     await tester.pump();
     await toggle(tester, 'ssis-003');

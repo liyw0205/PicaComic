@@ -195,10 +195,35 @@ void main() {
   playerTest('fullscreen back exits fullscreen first and restores system UI',
       (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    tester.view.physicalSize = const Size(844, 390);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await open(tester);
     await tester.tap(find.byKey(const Key('r34-fullscreen')));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     await Future<void>.delayed(Duration.zero);
+    expect(find.byType(AppBar), findsNothing);
+    final fullscreenVideo =
+        tester.getRect(find.byKey(const ValueKey('native-player-1')));
+    expect(fullscreenVideo.left, lessThanOrEqualTo(0));
+    expect(fullscreenVideo.top, lessThanOrEqualTo(0));
+    expect(fullscreenVideo.right, greaterThanOrEqualTo(844));
+    expect(fullscreenVideo.bottom, greaterThanOrEqualTo(390),
+        reason:
+            'fullscreen crops the video to cover the complete landscape view');
+    expect(
+        systemCalls.any((call) =>
+            call.method == 'SystemChrome.setEnabledSystemUIMode' &&
+            call.arguments.toString().contains('immersiveSticky')),
+        isTrue,
+        reason:
+            'fullscreen hides the system bars after the orientation change');
+    final viewer =
+        tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
+    expect(viewer.scaleEnabled, isTrue);
+    expect(viewer.maxScale, 2.5);
     expect(
         systemCalls
             .where((c) => c.method == 'SystemChrome.setPreferredOrientations')
@@ -339,10 +364,32 @@ void main() {
       final frame =
           tester.getRect(find.byKey(const ValueKey('native-player-1')));
       final controls = tester.getRect(find.byKey(const Key('r34-seek')));
+      final volume = tester.getRect(find.byKey(const Key('r34-volume-slider')));
+      void checkVolumeRow({required bool fullscreen}) {
+        final forward = tester.getRect(find.byIcon(Icons.forward_10));
+        final mute = tester.getRect(find.byKey(const Key('r34-volume')));
+        final slider =
+            tester.getRect(find.byKey(const Key('r34-volume-slider')));
+        final toggle = tester.getRect(find.byKey(const Key('r34-fullscreen')));
+        expect(forward.right, lessThanOrEqualTo(mute.left));
+        expect(mute.right, lessThanOrEqualTo(slider.left));
+        expect(slider.right, lessThanOrEqualTo(toggle.left));
+        expect(slider.center.dy, closeTo(forward.center.dy, 1));
+        expect(slider.center.dy, closeTo(mute.center.dy, 1));
+        expect(slider.width, greaterThan(slider.height));
+        expect(slider.width, lessThanOrEqualTo(fullscreen ? 120 : 96));
+        expect(toggle.right, lessThanOrEqualTo(size.width));
+      }
+
       expect(frame.width / frame.height, closeTo(16 / 9, 0.01));
       expect(frame.bottom, lessThanOrEqualTo(controls.top));
+      expect(volume.top, greaterThan(controls.bottom));
+      checkVolumeRow(fullscreen: false);
       expect(frame.left, greaterThanOrEqualTo(0));
       expect(frame.right, lessThanOrEqualTo(size.width));
+      final title =
+          tester.renderObject<RenderParagraph>(find.text(fixtureVideo().title));
+      expect(title.text.style?.color, Colors.black);
       final boundary = tester.renderObject<RenderRepaintBoundary>(
           find.byKey(const Key('capture')));
       final image = await boundary.toImage(pixelRatio: 1);
@@ -354,16 +401,34 @@ void main() {
                 4;
         expect(pixels.getUint8(offset + 1), greaterThan(100));
         expect(pixels.getUint8(offset + 2), greaterThan(100));
+        final appBar = tester.getRect(find.byType(AppBar));
+        final titleBackground = ((appBar.top + 4).floor() * image.width +
+                appBar.center.dx.floor()) *
+            4;
+        for (var channel = 0; channel < 3; channel++) {
+          expect(pixels.getUint8(titleBackground + channel), 255);
+        }
         if (const bool.fromEnvironment('R34_PLAYER_CAPTURE')) {
           final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
-          final file =
-              File('.ai-memory/20261208/r34-player-${size.width.toInt()}.png');
+          final file = File(
+              '.ai-memory/20261213/r34-player-volume-title-${size.width.toInt()}.png');
           await file.parent.create(recursive: true);
           await file.writeAsBytes(png.buffer.asUint8List());
         }
       } finally {
         image.dispose();
       }
+      await tester.tapAt(volume.center);
+      await tester.pump();
+      expect(playback.value.volume, closeTo(0.5, 0.15));
+      await tester.tap(find.byKey(const Key('r34-fullscreen')));
+      await tester.pump();
+      checkVolumeRow(fullscreen: true);
+      expect(tester.takeException(), isNull);
+      await tester
+          .tapAt(tester.getCenter(find.byKey(const Key('r34-volume-slider'))));
+      await tester.pump();
+      expect(playback.value.volume, closeTo(0.5, 0.15));
     });
   }
 }

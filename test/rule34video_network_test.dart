@@ -56,6 +56,19 @@ void main() {
     expect(videos.first.duration, '1:23');
     expect(videos.first.hd, isTrue);
     expect(pages, 9);
+    for (final attribute in [
+      'data-src',
+      'data-rd-src',
+      'data-rd-jpg',
+      'data-rd-webp',
+      'data-webp',
+    ]) {
+      final lazy = R34Parser.videoList('''
+        <div id="list_items">${card('44/lazy', 'Lazy cover').replaceAll('data-original="/cover.jpg"', 'src="data:image/gif;base64,placeholder" $attribute="/cover-lazy.jpg"')}</div>''')
+          .$1;
+      expect(lazy.single.cover, 'https://rule34video.com/cover-lazy.jpg',
+          reason: attribute);
+    }
   });
 
   test('empty terminal list is distinct from an error or challenge page', () {
@@ -117,6 +130,11 @@ void main() {
     expect(video.timeline!.at(const Duration(hours: 1)),
         'https://cdn.example.test/3.jpg');
     expect(video.timeline!.at(const Duration(seconds: -1)), isNull);
+    final fallback = R34Parser.video('''
+      <meta property="og:image" content="https://cdn.example.test/fallback.jpg">
+      ${videoFixture.replaceAll("preview_url: '/poster.jpg'", "preview_url: ''")}
+      ''', '42/fixture');
+    expect(fallback.poster, 'https://cdn.example.test/fallback.jpg');
   });
 
   test('player string literals decode escapes without evaluating code', () {

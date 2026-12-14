@@ -212,9 +212,9 @@ class ImageManager {
       caching = cachingFile;
       final savePath = cachingFile.file.path;
       yield DownloadProgress(0, 100, url, savePath);
-      headers = headers ?? {};
-      headers["User-Agent"] ??= webUA;
-      headers["Connection"] = "Keep-Alive";
+      final requestHeaders = Map<String, String>.of(headers ?? const {});
+      requestHeaders["User-Agent"] ??= webUA;
+      requestHeaders["Connection"] = "Keep-Alive";
       var realUrl = url;
       if (url.contains("s.exhentai.org")) {
         // s.exhentai.org 有严格的加载限制
@@ -240,8 +240,8 @@ class ImageManager {
       }
       var dioRes = await dio.get<ResponseBody>(realUrl,
           cancelToken: cancelToken,
-          options:
-              Options(responseType: ResponseType.stream, headers: headers));
+          options: Options(
+              responseType: ResponseType.stream, headers: requestHeaders));
       if (dioRes.data == null || _isHtmlResponse(dioRes)) {
         throw Exception("Empty Data");
       }
