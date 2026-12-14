@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/hanime_state.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -115,7 +116,11 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
           initialSpeed: saved?.speed ?? 1);
       final viewing =
           session = R34ViewingSession(video, store, HistoryManager());
-      await Navigator.of(context).push(AppPageRoute<void>(
+      // Keep the native player above the app's nested source navigator so
+      // landscape fullscreen uses the entire window, not the side-rail pane.
+      final navigator = App.navigatorKey.currentState ??
+          Navigator.of(context, rootNavigator: true);
+      await navigator.push(AppPageRoute<void>(
           builder: (_) => R34PlayerPage(
               video: video,
               playback: engine,

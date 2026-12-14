@@ -47,17 +47,24 @@ String safeNetworkUrl(String value) {
           '${Uri.encodeQueryComponent(value)}');
     }).join('&');
     final pathSegments = uri.pathSegments.toList();
-    if (uri.path.endsWith('/')) pathSegments.add('');
+    var pathRedacted = false;
     for (var index = 0; index + 1 < pathSegments.length; index++) {
       if (pathSegments[index] == 's') {
         pathSegments[index + 1] = '<redacted>';
+        pathRedacted = true;
       }
+    }
+    if (pathRedacted &&
+        uri.path.endsWith('/') &&
+        pathSegments.isNotEmpty &&
+        pathSegments.last.isNotEmpty) {
+      pathSegments.add('');
     }
     final safeUri = uri.hasFragment ? uri.removeFragment() : uri;
     return safeUri
         .replace(
           userInfo: uri.userInfo.isNotEmpty ? '' : null,
-          pathSegments: pathSegments,
+          pathSegments: pathRedacted ? pathSegments : null,
           query: uri.hasQuery ? query : null,
         )
         .toString();

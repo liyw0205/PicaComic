@@ -157,18 +157,38 @@ void main() {
   }
 
   Future<void> mount(WidgetTester tester,
-      {R34VideoPage? page, bool wait = true}) async {
+      {R34VideoPage? page,
+      bool wait = true,
+      bool nestedNavigator = false}) async {
+    final detail = page ??
+        R34VideoPage(
+            id: '42/fixture',
+            network: network,
+            store: store,
+            playbackBuilder: buildPlayer);
+    final nestedKey = GlobalKey<NavigatorState>();
+    final observer = NaviObserver();
     await tester.pumpWidget(MaterialApp(
         navigatorKey: App.navigatorKey,
         theme: ThemeData(splashFactory: NoSplash.splashFactory),
         builder: (_, child) => OverlayWidget(child!),
-        home: page ??
-            R34VideoPage(
-                id: '42/fixture',
-                network: network,
-                store: store,
-                playbackBuilder: buildPlayer)));
-    App.mainNavigatorKey = App.navigatorKey;
+        home: nestedNavigator
+            ? NaviPane(
+                paneItems: [
+                    PaneItemEntry(
+                        label: 'Explore',
+                        icon: Icons.explore_outlined,
+                        activeIcon: Icons.explore)
+                  ],
+                paneActions: const [],
+                observer: observer,
+                pageBuilder: (_) => Navigator(
+                    key: nestedKey,
+                    observers: [observer],
+                    onGenerateRoute: (_) =>
+                        MaterialPageRoute<void>(builder: (_) => detail)))
+            : detail));
+    App.mainNavigatorKey = nestedNavigator ? nestedKey : App.navigatorKey;
     if (wait) {
       await waitFor(() =>
           history.count(browsing: true) > 0 ||
@@ -403,6 +423,10 @@ video_url_text: '720p', preview_url: '' };</script>'''));
 
   detailTest('resume opens only one player and persists progress when popped',
       (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     const saved = R34WatchState(
         id: '42/fixture',
         position: Duration(seconds: 20),
@@ -410,7 +434,7 @@ video_url_text: '720p', preview_url: '' };</script>'''));
         quality: '720p',
         speed: 1.5);
     await store.save(saved, store.claim(saved.id));
-    await mount(tester);
+    await mount(tester, nestedNavigator: true);
     expect(find.text('继续播放 00:20'), findsOneWidget);
     final play = tester
         .widget<FilledButton>(find.byKey(const Key('r34-detail-play')))
@@ -425,12 +449,26 @@ video_url_text: '720p', preview_url: '' };</script>'''));
     await tester.pumpAndSettle();
     expect(platform.seeks.first.$2.inSeconds, 20);
     expect(platform.speeds.last.$2, 1.5);
+    await tester.tap(find.byKey(const Key('r34-fullscreen')));
+    tester.view.physicalSize = const Size(844, 390);
+    await tester.pumpAndSettle();
+    expect(find.byType(AppBar), findsNothing);
+    final frame = tester.getRect(find.byType(R34PlayerPage));
+    expect(frame, const Rect.fromLTWH(0, 0, 844, 390));
+    expect(platform.sources, hasLength(1),
+        reason: 'entering fullscreen preserves the native playback session');
+    await tester.binding.handlePopRoute();
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(find.byType(R34PlayerPage), findsOneWidget,
+        reason: 'the first back action only exits fullscreen');
     platform.positions[1] = const Duration(seconds: 25);
     await Future<void>.delayed(const Duration(milliseconds: 550));
     await waitFor(() => players.single.hasPlayed);
     await tester.pump();
     App.navigatorKey.currentState!.pop();
     await tester.pumpAndSettle();
+    expect(find.byType(NaviPane), findsOneWidget);
     await waitFor(() => history.count() == 1);
     await waitFor(() => platform.disposed.contains(1));
     expect((await store.read('42/fixture'))!.position.inSeconds, 25);

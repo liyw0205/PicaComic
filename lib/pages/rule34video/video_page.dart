@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
@@ -210,7 +211,12 @@ Future<void> openR34VideoPlayer(BuildContext context, R34Video video,
   final session = R34ViewingSession(video, store, HistoryManager());
   final exited = Completer<bool>();
   try {
-    final route = Navigator.of(context).push(AppPageRoute<void>(
+    // Video playback must sit above MainPage's nested navigator. Otherwise a
+    // landscape rotation exposes NaviPane's side rail and leaves the player
+    // constrained to the content pane instead of covering the window.
+    final navigator = App.navigatorKey.currentState ??
+        Navigator.of(context, rootNavigator: true);
+    final route = navigator.push(AppPageRoute<void>(
         builder: (_) => R34PlayerPage(
             video: video,
             playback: playback,

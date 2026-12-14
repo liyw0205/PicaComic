@@ -237,9 +237,10 @@ class R34PlayerPageState extends State<R34PlayerPage>
           onDoubleTapDown: (details) {
             final point = details.localPosition;
             final zone = point.dx / constraints.maxWidth;
-            if (zone < 1 / 3) {
+            final seekZoneWidth = _fullscreen ? 1 / 5 : 1 / 3;
+            if (zone < seekZoneWidth) {
               _seekBy(-10);
-            } else if (zone > 2 / 3) {
+            } else if (zone > 1 - seekZoneWidth) {
               _seekBy(10);
             } else if (_fullscreen &&
                 (point.dy - constraints.maxHeight / 2).abs() > 32) {
