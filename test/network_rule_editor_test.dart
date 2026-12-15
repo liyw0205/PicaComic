@@ -72,6 +72,7 @@ void main() {
     });
     await tester.enterText(find.byType(TextField), edited);
     await tester.pumpAndSettle();
+    expect(field.controller!.text, edited);
     final fieldBounds = tester.getRect(find.byType(TextField));
     expect(fieldBounds.bottom, lessThanOrEqualTo(pageBounds.bottom));
     final scrollable = find.descendant(
@@ -87,7 +88,13 @@ void main() {
     await tester.runAsync(() async {
       Navigator.of(tester.element(find.byType(EditRuleView))).pop();
     });
-    await tester.pumpAndSettle();
+    for (var frame = 0;
+        frame < 50 && find.byType(EditRuleView).evaluate().isNotEmpty;
+        frame++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
     expect(find.byType(EditRuleView), findsNothing);
     expect(() => field.controller!.addListener(() {}), throwsFlutterError);
 

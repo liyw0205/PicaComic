@@ -147,6 +147,9 @@ class _EditRuleViewState extends State<EditRuleView> {
   late final Future<void> _loadFuture;
   bool _disposed = false;
   bool _loaded = false;
+  bool _saving = false;
+  bool _allowPop = false;
+  String? _savedContents;
 
   @override
   void initState() {
@@ -160,6 +163,7 @@ class _EditRuleViewState extends State<EditRuleView> {
     final contents = await file.readAsString();
     if (_disposed) return;
     controller.text = contents;
+    _savedContents = contents;
     _loaded = true;
   }
 
@@ -176,10 +180,45 @@ class _EditRuleViewState extends State<EditRuleView> {
     }
   }
 
+  Future<void> _saveBeforePop() async {
+    if (_saving) return;
+    if (!_loaded) {
+      _allowPop = true;
+      await _popAfterSaving();
+      return;
+    }
+
+    final contents = controller.text;
+    setState(() => _saving = true);
+    try {
+      await _save(contents);
+      _savedContents = contents;
+    } catch (e, s) {
+      LogManager.addLog(
+          LogLevel.error, "Network Proxy", "Failed to save rule.json.\n$e\n$s");
+      if (mounted) {
+        setState(() => _saving = false);
+        showToast(message: "保存规则失败".tl);
+      }
+      return;
+    }
+
+    if (!mounted) return;
+    _allowPop = true;
+    await _popAfterSaving();
+  }
+
+  Future<void> _popAfterSaving() async {
+    if (!mounted) return;
+    setState(() {});
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted) Navigator.of(context).pop();
+  }
+
   @override
   void dispose() {
     _disposed = true;
-    if (_loaded) {
+    if (_loaded && controller.text != _savedContents) {
       // dispose cannot be async, but the captured text is independent of the
       // controller and the write helper preserves the previous valid file.
       unawaited(_saveAndReport(controller.text));
@@ -190,31 +229,38 @@ class _EditRuleViewState extends State<EditRuleView> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-        appBar: AppBar(
-          title: const Text("rule.json"),
-        ),
-        body: FutureBuilder<void>(
-            future: _loadFuture,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState != ConnectionState.done) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              if (snapshot.hasError) {
-                return Center(child: Text(snapshot.error.toString()));
-              }
-              return Padding(
-                padding: EdgeInsets.fromLTRB(
-                    8, 0, 8, MediaQuery.of(context).padding.bottom),
-                child: TextField(
-                  keyboardType: TextInputType.multiline,
-                  maxLines: null,
-                  expands: true,
-                  textAlignVertical: TextAlignVertical.top,
-                  decoration: const InputDecoration(border: InputBorder.none),
-                  controller: controller,
-                ),
-              );
-            }));
+    return PopScope<void>(
+        canPop: _allowPop,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) unawaited(_saveBeforePop());
+        },
+        child: Scaffold(
+            appBar: AppBar(
+              title: const Text("rule.json"),
+            ),
+            body: FutureBuilder<void>(
+                future: _loadFuture,
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState != ConnectionState.done) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  if (snapshot.hasError) {
+                    return Center(child: Text(snapshot.error.toString()));
+                  }
+                  return Padding(
+                    padding: EdgeInsets.fromLTRB(
+                        8, 0, 8, MediaQuery.of(context).padding.bottom),
+                    child: TextField(
+                      keyboardType: TextInputType.multiline,
+                      maxLines: null,
+                      expands: true,
+                      textAlignVertical: TextAlignVertical.top,
+                      decoration:
+                          const InputDecoration(border: InputBorder.none),
+                      readOnly: _saving,
+                      controller: controller,
+                    ),
+                  );
+                })));
   }
 }
