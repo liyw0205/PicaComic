@@ -47,7 +47,8 @@ class MissAvParser {
     'actresses',
     'makers',
     'series',
-    'labels'
+    'labels',
+    'tags',
   };
 
   static String text(Element? e) =>
@@ -98,13 +99,13 @@ class MissAvParser {
     return idOf(safe) != videoId;
   }
 
-  static String image(Element? e) {
+  static String image(Element? e, {String? pageUrl}) {
     final raw = e?.attributes['data-src'] ??
         e?.attributes['data-original'] ??
         e?.attributes['data-lazy-src'] ??
         e?.attributes['src'] ??
         '';
-    final uri = Uri.tryParse(baseUrl)?.resolve(raw.trim());
+    final uri = Uri.tryParse(pageUrl ?? baseUrl)?.resolve(raw.trim());
     return raw.isNotEmpty &&
             uri?.scheme == 'https' &&
             uri?.userInfo.isEmpty == true
@@ -118,6 +119,20 @@ class MissAvParser {
     return uri?.scheme == 'https' && uri?.userInfo.isEmpty == true
         ? uri.toString()
         : '';
+  }
+
+  /// MissAV's OG metadata is not always the value shown in the information
+  /// panel (notably release date and duration). Keep the page value readable.
+  static String formatDuration(String raw) {
+    final value = raw.trim();
+    final seconds = int.tryParse(value);
+    if (seconds == null || seconds < 0) return value;
+    final hours = seconds ~/ 3600;
+    final minutes = (seconds % 3600) ~/ 60;
+    final remainder = seconds % 60;
+    return hours > 0
+        ? '$hours:${minutes.toString().padLeft(2, '0')}:${remainder.toString().padLeft(2, '0')}'
+        : '$minutes:${remainder.toString().padLeft(2, '0')}';
   }
 
   static (String?, String?) preview(Element? card, {String? pageUrl}) {
@@ -161,8 +176,11 @@ class MissAvParser {
     final videos = <MissAvVideoBrief>[];
     final seen = <String>{};
     final thumbnails = document.querySelectorAll('.thumbnail.group');
+    // A detail page renders the same recommendations in a sidebar and a
+    // responsive grid.  The grid is the parent of every thumbnail, so using
+    // the parent as the card repeats the first item for every child.
     final cards = thumbnails.isNotEmpty
-        ? thumbnails.map((e) => e.parent ?? e)
+        ? thumbnails
         : document
             .querySelectorAll('.video-card, article, a[href]')
             .where((e) => e.querySelector('img') != null);
@@ -178,7 +196,8 @@ class MissAvParser {
       final id = idOf(anchor.attributes['href'])!;
       if (seen.contains(id)) continue;
       final named = videoAnchors.where((a) => text(a).isNotEmpty).toList();
-      final heading = text(card.querySelector('h2,h3,.title,.video-title'));
+      final heading =
+          text(card.querySelector('.my-2, h2, h3, .title, .video-title'));
       final title = (anchor.attributes['title'] ??
               anchor.attributes['aria-label'] ??
               (heading.isNotEmpty
@@ -187,14 +206,14 @@ class MissAvParser {
                       ? text(named.last)
                       : ''))
           .trim();
-      final cover = image(card.querySelector('img'));
+      final cover = image(card.querySelector('img'), pageUrl: pageUrl);
       if (title.isEmpty || cover.isEmpty) continue;
       seen.add(id);
       final durationText = text(card.querySelector('time,.duration'));
       final duration = durationText.isNotEmpty
           ? durationText
           : RegExp(r'\b\d{1,2}:\d{2}(?::\d{2})?\b')
-                  .firstMatch(text(card.querySelector('.thumbnail')))
+                  .firstMatch(text(card))
                   ?.group(0) ??
               '';
       final (previewUrl, previewMimeType) = preview(card, pageUrl: pageUrl);
@@ -318,6 +337,28 @@ class MissAvParser {
         ? meta('og:title')
         : text(document.querySelector('h1'));
     if (title.isEmpty) throw const FormatException('Missing detail title');
+    String infoValue(String label) {
+      for (final row in document.querySelectorAll('.text-secondary')) {
+        final spans = row.querySelectorAll('span');
+        if (spans.isEmpty ||
+            text(spans.first).replaceAll(':', '').trim() != label) continue;
+        final value = row.querySelector('time, .font-medium');
+        if (value != null && text(value).isNotEmpty) return text(value);
+      }
+      return '';
+    }
+
+    String firstInfoValue(Iterable<String> labels) {
+      for (final label in labels) {
+        final value = infoValue(label);
+        if (value.isNotEmpty) return value;
+      }
+      return '';
+    }
+
+    final visibleReleaseDate =
+        firstInfoValue(const ['发行日期', '發行日期', 'Release date']);
+    final originalTitle = firstInfoValue(const ['标题', '標題', 'Title']);
     final source = document
         .querySelectorAll('[x-data],[x-init],script:not([src])')
         .map((e) => e.localName == 'script'
@@ -345,11 +386,14 @@ class MissAvParser {
             cover: imageUrl(meta('og:image'), pageUrl: pageUrl),
             id: id,
             pageUrl: pageUrl,
-            duration: meta('og:video:duration')),
+            duration: formatDuration(meta('og:video:duration'))),
         url: pageUrl,
         itemId: itemId,
         description: meta('description'),
-        releaseDate: meta('og:video:release_date'),
+        originalTitle: originalTitle,
+        releaseDate: visibleReleaseDate.isNotEmpty
+            ? visibleReleaseDate
+            : meta('og:video:release_date'),
         links: links,
         recommendations: videoList(page, pageUrl: pageUrl)
             .where((v) => v.id != id)

@@ -94,6 +94,19 @@ void main() {
           'https://cdn.example/preview.webm');
     });
 
+    test('parses each recommendation thumbnail instead of its shared grid', () {
+      const page = '''
+        <div class="grid">
+          <div class="thumbnail group"><a href="/cn/first-001"><img src="https://cdn.example/first.jpg"></a><div class="my-2">First title</div><time>0:01:02</time></div>
+          <div class="thumbnail group"><a href="/cn/second-002"><img src="https://cdn.example/second.jpg"></a><div class="my-2">Second title</div><time>0:02:03</time></div>
+        </div>
+      ''';
+      final videos = MissAvParser.videoList(page,
+          pageUrl: 'https://missav.ai/cn/012717-001');
+      expect(videos.map((v) => v.id), ['first-001', 'second-002']);
+      expect(videos.map((v) => v.title), ['First title', 'Second title']);
+    });
+
     test('rejects non-video routes and off-site IDs', () {
       expect(MissAvParser.idOf('/dm26/en/genres/drama'), isNull);
       expect(MissAvParser.idOf('https://example.org/ja/ssis-001'), isNull);
@@ -140,6 +153,24 @@ void main() {
       expect(
           video.links.single.url, 'https://missav.ai/dm26/en/genres/Creampie');
       expect(MissAvParser.csrf(page), 'fixture-csrf');
+    });
+
+    test('prefers visible detail information and parses tags', () {
+      const page = '''
+        <meta property="og:title" content="012717-001 Display title">
+        <meta property="og:image" content="https://cdn.example/cover.jpg">
+        <meta property="og:video:duration" content="1268">
+        <meta property="og:video:release_date" content="2021-12-19">
+        <div class="text-secondary"><span>发行日期:</span><time>2017-01-27</time></div>
+        <div class="text-secondary"><span>标题:</span><span class="font-medium">マンコ図鑑 ももき希</span></div>
+        <a href="/dm1/cn/tags/example">示例标签</a>
+      ''';
+      final video =
+          MissAvParser.detail(page, 'https://missav.ai/dm711/cn/012717-001');
+      expect(video.releaseDate, '2017-01-27');
+      expect(video.originalTitle, 'マンコ図鑑 ももき希');
+      expect(video.brief.duration, '21:08');
+      expect(video.links.single.kind, 'tags');
     });
 
     test('rejects foreign and malformed image metadata', () {

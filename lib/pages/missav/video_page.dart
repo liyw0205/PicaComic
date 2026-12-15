@@ -398,6 +398,8 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
               for (final link in video.links.where((l) => l.kind == entry.key))
                 link.bilingualName
             ],
+        if (video.originalTitle.isNotEmpty)
+          '原始标题 / Original title': [video.originalTitle],
       };
   @override
   String? get introduction =>

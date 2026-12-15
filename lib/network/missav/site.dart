@@ -28,6 +28,7 @@ class MissAvSite {
     'actresses': '演员 / Actresses',
     'series': '系列 / Series',
     'labels': '厂牌 / Labels',
+    'tags': '标签 / Tags',
   };
 
   static String localize(String value, String language) {

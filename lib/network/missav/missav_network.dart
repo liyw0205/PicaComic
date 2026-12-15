@@ -500,6 +500,7 @@ class MissAvNetwork {
           url: video.url,
           itemId: video.itemId,
           description: video.description,
+          originalTitle: video.originalTitle,
           releaseDate: video.releaseDate,
           recommendations: video.recommendations,
           links: MissAvParser.bilingualLinks(video.links,

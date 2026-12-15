@@ -112,6 +112,7 @@ class MissAvVideo {
       required this.url,
       this.itemId,
       this.description = '',
+      this.originalTitle = '',
       this.releaseDate = '',
       this.links = const [],
       this.recommendations = const []});
@@ -119,6 +120,7 @@ class MissAvVideo {
   final String url;
   final String? itemId;
   final String description;
+  final String originalTitle;
   final String releaseDate;
   final List<MissAvLink> links;
   final List<MissAvVideoBrief> recommendations;
@@ -128,6 +130,7 @@ class MissAvVideo {
         'url': url,
         'itemId': itemId,
         'description': description,
+        'originalTitle': originalTitle,
         'releaseDate': releaseDate,
         'links': [
           for (final link in links)
@@ -147,6 +150,7 @@ class MissAvVideo {
           url: json['url'] as String,
           itemId: json['itemId'] as String?,
           description: json['description'] as String? ?? '',
+          originalTitle: json['originalTitle'] as String? ?? '',
           releaseDate: json['releaseDate'] as String? ?? '',
           links: [
             for (final value in json['links'] as List? ?? [])
