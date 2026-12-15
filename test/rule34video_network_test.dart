@@ -71,6 +71,21 @@ void main() {
     }
   });
 
+  test('favorite parser accepts the current custom list container', () {
+    final (videos, pages) = R34Parser.favoriteList('''
+      <div id="custom_list_videos_my_favourite_videos_items">
+        ${card('42/fixture', 'Saved video')}
+      </div>
+      <div id="custom_list_videos_most_recent_videos_items">
+        ${card('43/recent', 'Recent video')}
+      </div>
+      <div class="pagination"><a href="/my/favourites/videos/4/">4</a></div>
+    ''');
+    expect(videos.map((video) => video.id), ['42/fixture']);
+    expect(videos.single.title, 'Saved video');
+    expect(pages, 4);
+  });
+
   test('empty terminal list is distinct from an error or challenge page', () {
     expect(R34Parser.videoList('<div id="list_items"></div>').$1, isEmpty);
     expect(() => R34Parser.videoList('<h1>Checking browser</h1>'),
@@ -135,6 +150,48 @@ void main() {
       ${videoFixture.replaceAll("preview_url: '/poster.jpg'", "preview_url: ''")}
       ''', '42/fixture');
     expect(fallback.poster, 'https://cdn.example.test/fallback.jpg');
+  });
+
+  test('favorite state ignores hidden delete action and reads the visible one',
+      () {
+    final notSaved = R34Parser.video('''
+      $videoFixture
+      <div class="btn-favourites vp-fav"><ul>
+        <li id="delete_fav_0" class="hidden">
+          <a class="button_fav delete" data-action="delete_from_favourites">
+            Delete from Favourites
+          </a>
+        </li>
+        <li id="add_fav_0">
+          <a class="button_fav" data-action="add_to_favourites">Favourite</a>
+        </li>
+      </ul></div>
+    ''', '42/fixture');
+    final saved = R34Parser.video('''
+      $videoFixture
+      <div class="btn-favourites vp-fav"><ul>
+        <li id="delete_fav_0">
+          <a class="button_fav delete" data-action="delete_from_favourites">
+            Remove from Favourites
+          </a>
+        </li>
+        <li id="add_fav_0" class="hidden">
+          <a class="button_fav" data-action="add_to_favourites">Favourite</a>
+        </li>
+      </ul></div>
+    ''', '42/fixture');
+    final hiddenActions = R34Parser.video('''
+      $videoFixture
+      <div class="btn-favourites vp-fav"><ul>
+        <li id="delete_fav_0" class="hidden">
+          <a class="button_fav delete">Remove from Favourites</a>
+        </li>
+      </ul></div>
+    ''', '42/fixture');
+
+    expect(notSaved.isFavorite, isFalse);
+    expect(saved.isFavorite, isTrue);
+    expect(hiddenActions.isFavorite, isFalse);
   });
 
   test('player string literals decode escapes without evaluating code', () {

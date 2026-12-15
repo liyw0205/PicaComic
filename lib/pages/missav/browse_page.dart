@@ -746,6 +746,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
               (uri.queryParameters[e.key] ?? (e.key == 'page' ? '1' : null)) !=
               e.value)) return;
       final count = snapshot['cards'] is int ? snapshot['cards'] as int : 0;
+      final explicitEmpty = _favorites && snapshot['empty'] == true;
       if (widget.asSliver && count == 0) {
         if (snapshot['hasListHost'] != true &&
             elapsed > const Duration(seconds: 8)) {
@@ -766,6 +767,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       if (count == 0 &&
           snapshot['hasListHost'] != true &&
           snapshot['sdkReady'] != true &&
+          !explicitEmpty &&
           (!widget.asSliver || elapsed < const Duration(seconds: 8))) return;
       final values = MissAvParser.videoList(snapshot['html'] as String? ?? '',
           pageUrl: url);
@@ -820,6 +822,12 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
         }
       }
       if (!_current(run)) return;
+      if (_favorites && values.isEmpty && !explicitEmpty) {
+        if (elapsed > const Duration(seconds: 12)) {
+          _fail('MissAV 收藏列表暂时无法读取，请刷新重试');
+        }
+        return;
+      }
       _network.browserSessions?.attach(MissAvBrowserConnection(
           owner: this,
           source: _network.source!,
@@ -836,7 +844,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
         _loadingMore = false;
         _error = null;
         _next = MissAvParser.siteUrl(snapshot['next'] as String?, base: url);
-        _more = snapshot['more'] == true || _next != null;
+        _more = !explicitEmpty && (snapshot['more'] == true || _next != null);
       });
       if (_favorites &&
           (values.isNotEmpty ||
@@ -1250,7 +1258,10 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
                                         ? const Center(
                                             child: CircularProgressIndicator())
                                         : _videos.isEmpty
-                                            ? const Center(child: Text('没有结果'))
+                                            ? Center(
+                                                child: Text(_favorites
+                                                    ? '暂无收藏'
+                                                    : '没有结果'))
                                             : Column(children: [
                                                 if (visibleVideos.isEmpty)
                                                   const Text('没有符合筛选的影片'),

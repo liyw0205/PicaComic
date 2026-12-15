@@ -10,6 +10,36 @@ class HanimeParser {
   static String text(Element? element) =>
       element?.text.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
 
+  static String? accountId(String source) {
+    final href = html
+        .parse(source)
+        .querySelector('#user-modal-trigger')
+        ?.attributes['href'];
+    return RegExp(r'/user/([1-9][0-9]*)').firstMatch(href ?? '')?.group(1);
+  }
+
+  static bool isLoggedOut(String source) {
+    final href = html
+        .parse(source)
+        .querySelector('#user-modal-trigger')
+        ?.attributes['href'];
+    return href != null && Uri.tryParse(href)?.path == '/login';
+  }
+
+  static String? csrfToken(String source) {
+    final document = html.parse(source);
+    final meta = document
+        .querySelector('meta[name="csrf-token"]')
+        ?.attributes['content']
+        ?.trim();
+    if (meta?.isNotEmpty == true) return meta;
+    final input = document
+        .querySelector('input[name="_token"]')
+        ?.attributes['value']
+        ?.trim();
+    return input?.isNotEmpty == true ? input : null;
+  }
+
   static String mediaUrl(String? value) {
     if (value == null || value.trim().isEmpty || value.startsWith('data:')) {
       return '';
@@ -63,6 +93,10 @@ class HanimeParser {
       if (parent.localName == 'article' ||
           parent.classes.any((c) => const {
                 'video-item-container',
+                'video-item',
+                'video-card',
+                'thumb',
+                'item',
                 'horizontal-card',
                 'playlist-video-card',
                 'search-doujin-videos',
@@ -104,8 +138,7 @@ class HanimeParser {
             anchor.attributes['title'] ?? '',
             image?.attributes['alt'] ?? '',
           ].where((s) => s.trim().isNotEmpty).firstOrNull?.trim() ??
-          '';
-      if (title.isEmpty || images.isEmpty && identical(card, anchor)) continue;
+          id;
       final video = HanimeVideoBrief(
           id: id,
           title: title,
@@ -138,7 +171,11 @@ class HanimeParser {
                 ?.attributes['content'];
     if (declared == null) return;
     final actual = Uri.parse(hanimeBaseUrl).resolve(declared.trim());
-    String path(Uri uri) => uri.path.isEmpty ? '/' : uri.path;
+    String path(Uri uri) {
+      final value = uri.path.isEmpty ? '/' : uri.path;
+      return value.length > 1 ? value.replaceFirst(RegExp(r'/+$'), '') : value;
+    }
+
     if (actual.origin != Uri.parse(hanimeBaseUrl).origin ||
         path(actual) != path(target) ||
         target.path == '/watch' &&
@@ -155,14 +192,28 @@ class HanimeParser {
   static (List<HanimeVideoBrief>, int) list(String source, Uri target) {
     final document = html.parse(source);
     _checkIdentity(document, target);
+    final savedPath =
+        RegExp(r'^/user/([1-9][0-9]*)/saves/?$').firstMatch(target.path);
+    final savedRoot = savedPath == null
+        ? null
+        : document
+            .querySelector('.user-tab-item-wrapper, .content-padding-new');
     final root = document.querySelector('main, #content, .search-results') ??
         document.body!;
     final videos = _videos(root);
-    if (videos.isEmpty &&
-        document.querySelector('.home-rows-videos-wrapper, '
+    final account = savedPath == null ? null : accountId(source);
+    if (savedPath != null && account != savedPath.group(1)) {
+      throw const FormatException('Unexpected Hanime document');
+    }
+    final savedAccountMatches =
+        savedPath != null && account == savedPath.group(1);
+    final hasListHost = document.querySelector('.home-rows-videos-wrapper, '
                 '#home-rows-wrapper, .search-results, #search-results, .search-doujin-videos, '
-                '.no-results') ==
-            null) {
+                '.no-results') !=
+            null ||
+        savedRoot != null ||
+        savedAccountMatches;
+    if (videos.isEmpty && !hasListHost && savedRoot == null) {
       throw const FormatException('Missing Hanime list');
     }
     var last = int.tryParse(target.queryParameters['page'] ?? '') ?? 1;
@@ -245,6 +296,8 @@ class HanimeParser {
     }
     final seriesRoot = document.querySelector('#playlist-scroll, '
         '.hover-video-playlist, #video-playlist-wrapper');
+    final saveCheckbox =
+        document.querySelector('#playlist-save-checkbox input, input#save');
     final series = seriesRoot == null
         ? <HanimeVideoBrief>[]
         : _videos(seriesRoot).where((video) => video.id != id).toList();
@@ -258,6 +311,7 @@ class HanimeParser {
             info: text(
                 document.querySelector('#video-artist-name, .video-author'))),
         sources: streams,
+        isSaved: saveCheckbox?.attributes.containsKey('checked') ?? false,
         tags: tags.toList(),
         description: text(document.querySelector(
             '.video-description-panel .video-caption-text, '

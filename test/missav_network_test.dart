@@ -374,24 +374,29 @@ void main() {
     expect(current.saves, 1);
   });
 
-  test(
-      'failed native cleanup is retryable and does not clear the account marker',
+  test('native cleanup failure still clears the account and request jar',
       () async {
     final current = _WebSessionSource()..data['account'] = 'web';
     ComicSource.sources = [current];
+    jar.saveCookies([
+      Cookie('missav_session', 'private')..domain = '.missav.ai',
+      Cookie('cf_clearance', 'verified')..domain = '.missav.ai',
+    ]);
     final client = MissAvNetwork.forTesting(
         source: current, dioFactory: (_) => throw StateError('not requested'));
-    await expectLater(
-        client.logout(
-            clearNativeCookies: (_, __) async =>
-                throw StateError('native failed')),
-        throwsStateError);
-    expect(current.isLogin, isTrue);
-    expect(client.sessionResetting, isFalse);
-    await client
-        .renewedSession()
-        .logout(clearNativeCookies: (_, __) async => []);
+    await client.logout(clearNativeCookies: (stored, _) async {
+      expect(stored.map((cookie) => cookie.name), contains('missav_session'));
+      expect(jar.loadForRequestCookieHeader(Uri.parse(MissAvNetwork.baseUrl)),
+          contains('missav_session=private'));
+      throw StateError('native failed');
+    });
     expect(current.isLogin, isFalse);
+    expect(current.data.containsKey('missavAccountRevision'), isTrue);
+    expect(client.sessionResetting, isFalse);
+    expect(jar.loadForRequestCookieHeader(Uri.parse(MissAvNetwork.baseUrl)),
+        isNot(contains('missav_session=private')));
+    expect(jar.loadForRequestCookieHeader(Uri.parse(MissAvNetwork.baseUrl)),
+        contains('cf_clearance=verified'));
   });
 
   test('a late login publisher cannot resurrect an account after logout',

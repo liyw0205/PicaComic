@@ -12,13 +12,17 @@ import 'network_search_page.dart';
 import 'random_favorite.dart';
 
 class NetworkFavoritePage extends StatelessWidget {
-  const NetworkFavoritePage(this.data, {super.key});
+  const NetworkFavoritePage(this.data, {super.key}) : _useOverride = true;
+
+  const NetworkFavoritePage.content(this.data, {super.key})
+      : _useOverride = false;
 
   final FavoriteData data;
+  final bool _useOverride;
 
   @override
   Widget build(BuildContext context) {
-    if (data.overridePageBuilder != null) {
+    if (_useOverride && data.overridePageBuilder != null) {
       return data.overridePageBuilder!(context);
     }
     return data.multiFolder

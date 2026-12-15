@@ -13,6 +13,65 @@ class R34Parser {
   static final _videoPath =
       RegExp(r'^/video/([1-9][0-9]*)/([A-Za-z0-9_-]+)/?$');
 
+  static String? userId(String source) {
+    final value = RegExp(
+      r'''(?:["']?userId["']?)\s*:\s*["']?(\d+)["']?''',
+      caseSensitive: false,
+    ).firstMatch(source)?.group(1);
+    return (int.tryParse(value ?? '') ?? 0) > 0 ? value : null;
+  }
+
+  static String? asyncActionError(String source) {
+    final trimmed = source.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map && decoded['status'] == 'failure') {
+          final errors = decoded['errors'];
+          if (errors is List && errors.isNotEmpty) {
+            final first = errors.first;
+            if (first is Map && first['message'] != null) {
+              return first['message'].toString();
+            }
+          }
+          return '收藏操作失败';
+        }
+      } on FormatException {
+        // A non-JSON response may still carry the site's HTML error node.
+      }
+    }
+    final error = _text(html
+        .parse(source)
+        .querySelector('error, .generic-error, .field-error'));
+    return error.isEmpty ? null : error;
+  }
+
+  static bool isLoginPage(String source) {
+    if (userId(source) != null) return false;
+    final document = html.parse(source);
+    return document
+            .querySelector('form[action*="login"] input[type="password"], '
+                'input[name="pass"][type="password"]') !=
+        null;
+  }
+
+  static bool isLoggedOut(String source) {
+    if (userId(source) != null) return false;
+    final document = html.parse(source);
+    if (isLoginPage(source)) return true;
+    for (final anchor in document.querySelectorAll(
+        '#rd-hd-login a#login[href], a.fs-ghost#login[href]')) {
+      final uri = Uri.tryParse(anchor.attributes['href'] ?? '');
+      if (uri != null &&
+          const {'', 'rule34video.com', 'www.rule34video.com'}
+              .contains(uri.host) &&
+          uri.path == '/login/') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static String? idOf(String url) {
     final path = pathOf(url);
     if (path == null) return null;
@@ -92,15 +151,112 @@ class R34Parser {
   }
 
   static (List<R34VideoBrief>, int) videoList(String page) {
+    return _videoList(html.parse(page));
+  }
+
+  static (List<R34VideoBrief>, int) favoriteList(String page,
+      {String? expectedUserId}) {
     final document = html.parse(page);
-    final container = document.querySelector(r'[id$="_items"]');
-    if (container == null) throw const FormatException('Missing video list');
+    final actualUserId = userId(page);
+    if (expectedUserId != null &&
+        actualUserId != null &&
+        actualUserId != expectedUserId) {
+      throw const FormatException('Unexpected favorites account');
+    }
+    final container =
+        document.querySelector('#list_videos_my_favourite_videos_items, '
+                '#list_videos_favourite_videos_items, '
+                '#custom_list_videos_my_favourite_videos_items, '
+                '#custom_list_videos_favourite_videos_items, '
+                '#custom_list_videos_my_favorites_videos_items, '
+                '#custom_list_videos_favorites_videos_items') ??
+            document.querySelectorAll(r'[id$="_items"]').where((element) {
+              final id = element.id.toLowerCase();
+              return id.contains('favourite') || id.contains('favorite');
+            }).firstOrNull ??
+            document.querySelectorAll('[id]').where((element) {
+              return RegExp(
+                      r'^(?:custom_)?list_videos_(?:my_)?favo[u]?rites?_videos$')
+                  .hasMatch(element.id.toLowerCase());
+            }).firstOrNull;
+    if (container == null) {
+      final root = document.querySelector('main, #main, #content, .content');
+      final authenticatedAccountMatches = expectedUserId != null &&
+          actualUserId == expectedUserId &&
+          root != null;
+      final declared =
+          document.querySelector('link[rel="canonical"]')?.attributes['href'] ??
+              document
+                  .querySelector('meta[property="og:url"]')
+                  ?.attributes['content'];
+      final declaredUri = declared == null
+          ? null
+          : Uri.tryParse(baseUrl)?.resolve(declared.trim());
+      final favoritesDocument =
+          declaredUri?.origin == Uri.parse(baseUrl).origin &&
+              RegExp(r'^/my/favo[u]?rites/videos(?:/[1-9][0-9]*)?/?$')
+                  .hasMatch(declaredUri?.path ?? '');
+      final containsVideoLinks = root
+              ?.querySelectorAll('a[href]')
+              .any((anchor) => idOf(anchor.attributes['href'] ?? '') != null) ??
+          false;
+      if (!authenticatedAccountMatches ||
+          !(_hasEmptyFavoritesMarker(document) ||
+              favoritesDocument && !containsVideoLinks)) {
+        throw const FormatException('Missing favorites list');
+      }
+      return (<R34VideoBrief>[], 1);
+    }
+    final result = _videoList(document, container: container);
+    if (result.$1.isEmpty &&
+        container.querySelector('a[href*="/video/"]') != null) {
+      throw const FormatException('Malformed favorites list');
+    }
+    return result;
+  }
+
+  static bool _hasEmptyFavoritesMarker(Document document) {
+    final root = document.querySelector('main, #main, #content, .content') ??
+        document.body!;
+    final markers = root.querySelectorAll('.no-hits, .no-results, .no-result, '
+        '.empty-state, .empty-list, .list-empty, .no-videos, .ma-empty, '
+        '[data-empty-state]');
+    for (final element in markers) {
+      var hidden = false;
+      for (Element? node = element; node != null; node = node.parent) {
+        if (node.attributes.containsKey('hidden') ||
+            node.classes.contains('hidden') ||
+            RegExp(r'(?:display\s*:\s*none|visibility\s*:\s*hidden)',
+                    caseSensitive: false)
+                .hasMatch(node.attributes['style'] ?? '')) {
+          hidden = true;
+          break;
+        }
+      }
+      if (!hidden) return true;
+    }
+    if (markers.isNotEmpty) return false;
+    final text = _text(root).toLowerCase();
+    return RegExp(
+            r"\b(no videos (?:found|in (?:your )?favo[u]?rites)|no favo[u]?rite videos|your favo[u]?rites(?: list)? (?:is|are) empty|you have no favo[u]?rites)\b")
+        .hasMatch(text);
+  }
+
+  static (List<R34VideoBrief>, int) _videoList(Document document,
+      {Element? container}) {
+    final root = container ?? document.querySelector(r'[id$="_items"]');
+    if (root == null) throw const FormatException('Missing video list');
     final videos = <R34VideoBrief>[];
     final seen = <String>{};
-    for (final card in container.querySelectorAll('.item.thumb')) {
-      final link = card.querySelector('a.th[href]') ??
+    for (final card in root.querySelectorAll(
+        'div.item.thumb, div.item.ma-v, div.item.ma-prow, div.item.ma-row')) {
+      final link = card.querySelector('a.th.js-open-popup') ??
+          card.querySelector('a.th[href*="/video/"]') ??
+          card.querySelector('a.ma-thumb') ??
+          card.querySelector('a.ma-row__t') ??
           card.querySelector('a[href*="/video/"]');
-      final href = link?.attributes['href'] ?? '';
+      final href =
+          link?.attributes['href'] ?? card.attributes['data-url'] ?? '';
       final id = idOf(href);
       if (id == null || seen.contains(id)) continue;
       final uri = Uri.tryParse(href);
@@ -109,20 +265,28 @@ class R34Parser {
           card.querySelector('img.thumb') ?? card.querySelector('img');
       var cover = _image(image);
       if (cover.isEmpty) cover = _imageFromStyle(card.attributes['style']);
-      final title = _text(card.querySelector('.thumb_title')).isNotEmpty
-          ? _text(card.querySelector('.thumb_title'))
-          : link?.attributes['title']?.trim() ?? '';
+      final title = [
+        card.attributes['data-title'],
+        _text(card.querySelector('.thumb_title')),
+        _text(card.querySelector('.ma-v__t, .ma-row__t')),
+        link?.attributes['title'],
+        image?.attributes['alt'],
+      ].map((value) => value?.trim() ?? '').firstWhere(
+            (value) => value.isNotEmpty,
+            orElse: () => '',
+          );
       if (title.isEmpty) continue;
       seen.add(id);
       final info = [
         _text(card.querySelector('.added')),
         _text(card.querySelector('.rating')),
+        ...card.querySelectorAll('.ma-v__m span, .ma-row__m span').map(_text),
       ].where((value) => value.isNotEmpty).join(' · ');
       videos.add(R34VideoBrief(
         title: title,
         cover: cover,
         id: id,
-        duration: _text(card.querySelector('.time')),
+        duration: _text(card.querySelector('.ma-dur, .time')),
         info: info,
         hd: card.querySelector('.quality') != null,
       ));
@@ -288,6 +452,46 @@ class R34Parser {
     if (title.trim().isEmpty) {
       throw const FormatException('Missing video title');
     }
+    final visibleFavoriteButtons = document.querySelectorAll(
+      '.vp-fav li:not(.hidden) a.button_fav, '
+      '.btn-favourites li:not(.hidden) a.button_fav, '
+      '#tab_video_info li:not(.hidden) a.button_fav, '
+      '.video-info li:not(.hidden) a.button_fav, '
+      '.video-holder li:not(.hidden) a.button_fav',
+    );
+    final hasFavoriteListActions =
+        document.querySelector('.vp-fav li a.button_fav, '
+                '.btn-favourites li a.button_fav, '
+                '#tab_video_info li a.button_fav, '
+                '.video-info li a.button_fav, '
+                '.video-holder li a.button_fav') !=
+            null;
+    final favoriteButtons = visibleFavoriteButtons.isNotEmpty
+        ? visibleFavoriteButtons
+        : hasFavoriteListActions
+            ? <Element>[]
+            : document.querySelectorAll('.vp-fav a.button_fav, '
+                '.btn-favourites a.button_fav, '
+                '#tab_video_info a.button_fav, '
+                '.video-info a.button_fav, '
+                '.video-holder a.button_fav');
+    final isFavorite = favoriteButtons.any((button) {
+      final action = [
+        button.attributes['data-action'],
+        button.attributes['data-fav-action'],
+        button.attributes['title'],
+        button.attributes['aria-label'],
+        _text(button),
+      ].whereType<String>().join(' ').toLowerCase();
+      return (visibleFavoriteButtons.contains(button) &&
+              button.classes.contains('delete')) ||
+          action.contains('delete_from_favourites') ||
+          action.contains('delete_from_favorites') ||
+          action.contains('remove from favourites') ||
+          action.contains('remove from favorites') ||
+          action.contains('delete from favourites') ||
+          action.contains('delete from favorites');
+    });
     return R34Video(
       id: id,
       title: title,
@@ -301,6 +505,7 @@ class R34Parser {
       categories: links('category'),
       tags: links('tag'),
       timeline: timeline,
+      isFavorite: isFavorite,
     );
   }
 }

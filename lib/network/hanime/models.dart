@@ -61,6 +61,7 @@ class HanimeVideo with HistoryMixin implements PlayableVideo {
   const HanimeVideo(
       {required this.brief,
       this.sources = const [],
+      this.isSaved = false,
       this.description = '',
       this.tags = const [],
       this.related = const [],
@@ -69,6 +70,7 @@ class HanimeVideo with HistoryMixin implements PlayableVideo {
   final HanimeVideoBrief brief;
   @override
   final List<VideoStream> sources;
+  final bool isSaved;
   final String description;
   final List<String> tags;
   final List<HanimeVideoBrief> related;

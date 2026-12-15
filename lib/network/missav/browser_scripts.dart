@@ -196,6 +196,26 @@ const missAvBrowseSnapshot = _missAvDocumentGuard +
       owners.find(x => typeof x.data.loadMore === 'function'));
   const loading = !!host && Object.entries(host.data).some(([k,v]) =>
     /loading/i.test(k) && (v === true || Array.isArray(v) && v.some(v => v === true)));
+  const savedRoute = /\/saved\/?$/.test(location.pathname);
+  const emptyRoot = host?.element || document.querySelector?.('main') || document.body;
+  const visible = e => e.getClientRects?.().length &&
+    getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none';
+  const authenticated = owners.some(({data}) => {
+    const user=data?.user;
+    return user && typeof user==='object' && !Array.isArray(user) && Object.keys(user).length>0;
+  }) || [...document.querySelectorAll('a[href],form[action],button')].some(e => {
+    if(!visible(e))return false;
+    const action=e.getAttribute('href') || e.getAttribute('action') || '';
+    try {const url=new URL(action,location.href);if(url.origin===location.origin && /\/logout\/?$/.test(url.pathname))return true;}catch{}
+    return [...e.attributes].some(a=>/^(?:@|x-on:)/.test(a.name) && /\blogout\s*\(/i.test(a.value));
+  });
+  const emptyMarkers = [...emptyRoot?.querySelectorAll(
+    '.no-hits,.no-results,.no-result,.empty-state,.empty-list,.no-videos,[data-empty-state]') || []];
+  const emptyMessage = /^\s*(?:no (?:saved )?videos(?: found)?|no results found|(?:your )?(?:favorites|favourites)(?: list)? (?:is|are) empty|暂无(?:收藏|影片|结果)|没有(?:收藏|影片|结果))[.!。！]?\s*$/im
+    .test(emptyRoot?.innerText || '');
+  const empty = cards.length === 0 && !loading && (savedRoute
+    ? authenticated
+    : emptyMarkers.some(visible) || emptyMessage);
   const flags = host ? Object.entries(host.data).filter(([k]) => /end|more|reach/i.test(k)) : [];
   const exhausted = flags.some(([k,v]) => typeof v === 'boolean' &&
     (/hasMore/i.test(k) ? !v : /end|reach/i.test(k) && v)) ||
@@ -235,8 +255,8 @@ const missAvBrowseSnapshot = _missAvDocumentGuard +
     return clone.outerHTML;
   }).join('');
   return JSON.stringify({url:location.href,challenge:false,widget:state.widget,ready:document.readyState,
-    loading,cards:cards.length,html,navigation,next,
-    more:!exhausted && (!!host || !window.__picaMissAvRecommendationsMode && controls.length>0),
+    loading,cards:cards.length,html,navigation,next,empty,
+    more:!empty && !exhausted && (!!host || !window.__picaMissAvRecommendationsMode && controls.length>0),
     sdkReady:!!window.recombeeClient,hasListHost:!!host});
 })()''';
 

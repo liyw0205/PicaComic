@@ -5,7 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
+import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
@@ -242,9 +244,13 @@ class AccountsPage extends StatelessWidget {
               await element.account?.logout();
               element.data["account"] = null;
               await element.saveData();
-            } catch (_) {
-              if (context.mounted && !controller.isDisposed)
-                showToast(message: '退出登录失败，请重试'.tl);
+            } catch (error, stack) {
+              final reason = safeNetworkError(error);
+              Log.warning('Accounts',
+                  'Logout failed for ${element.key}: $reason\n$stack');
+              if (context.mounted && !controller.isDisposed) {
+                showToast(message: '退出登录失败：$reason');
+              }
             } finally {
               controller._logout.remove(element.key);
               if (!controller.isDisposed) controller.update();

@@ -62,6 +62,7 @@ class R34Video with HistoryMixin implements PlayableVideo {
     this.categories = const [],
     this.tags = const [],
     this.timeline,
+    this.isFavorite = false,
   });
 
   final String id;
@@ -79,6 +80,7 @@ class R34Video with HistoryMixin implements PlayableVideo {
   final List<R34Link> categories;
   final List<R34Link> tags;
   final R34Timeline? timeline;
+  final bool isFavorite;
 
   String get number => id.split('/').first;
 

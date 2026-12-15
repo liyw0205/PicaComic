@@ -95,8 +95,9 @@ void main() {
     expect(ComicSourceContract.validateDefinition(rule34video), isEmpty);
     expect(ComicSource.builtIn.last, same(rule34video));
     expect(rule34video.isBuiltIn, isTrue);
-    expect(rule34video.account, isNull);
-    expect(rule34video.favoriteData, isNull);
+    expect(rule34video.account, isNotNull);
+    expect(rule34video.favoriteData, isNotNull);
+    expect(rule34video.favoriteData!.addOrDelFavorite, isNotNull);
     expect(rule34video.loadComicPages, isNull);
     expect(rule34video.loadComicInfo, isNull);
     expect(rule34video.explorePages.single.title, 'Rule34Video');
@@ -197,7 +198,7 @@ void main() {
   });
 
   testWidgets(
-      'source toggle adds only its explore/category entries and disables cleanly',
+      'source toggle adds explore, category and favorite entries then disables cleanly',
       (tester) async {
     tester.view.physicalSize = const Size(1000, 1600);
     tester.view.devicePixelRatio = 1;
@@ -227,8 +228,7 @@ void main() {
     expect(
         appdata.appSettings.categoryPages.where((key) => key == rule34videoKey),
         hasLength(1));
-    expect(
-        appdata.appSettings.networkFavorites, isNot(contains(rule34videoKey)));
+    expect(appdata.appSettings.networkFavorites, contains(rule34videoKey));
     expect(appdata.settings[82], '000000');
     final client = Rule34VideoNetwork();
     await tester.runAsync(() => tester.tap(switchFinder));

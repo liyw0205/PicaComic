@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:io' as io;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -20,14 +20,18 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/rule34video_state.dart';
 import 'package:pica_comic/foundation/settings_schema.dart';
 import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/hanime/browser_session.dart';
+import 'package:pica_comic/network/hanime/favorite_action.dart';
 import 'package:pica_comic/network/hanime/hanime_network.dart';
 import 'package:pica_comic/network/hanime/models.dart';
 import 'package:pica_comic/network/hanime/parser.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/site_account_session.dart';
 import 'package:pica_comic/network/rule34video/stream_relay.dart';
 import 'package:pica_comic/pages/hanime/browse_page.dart';
 import 'package:pica_comic/pages/hanime/browser_host.dart';
+import 'package:pica_comic/pages/hanime/login.dart';
 import 'package:pica_comic/pages/hanime/video_page.dart';
 import 'package:pica_comic/pages/favorites/local_favorites.dart';
 import 'package:pica_comic/pages/rule34video/playback.dart';
@@ -55,7 +59,8 @@ String _list() => '''<main>
 <ul class="pagination"><li><a href="?page=3">3</a></li></ul>
 </main>''';
 
-String _detail({bool streams = true}) => '''
+String _detail({bool streams = true, bool saved = false}) => '''
+<meta name="csrf-token" content="csrf-token">
 <link rel="canonical" href="https://hanime1.me/watch?v=42">
 <h3 id="shareBtn-title">Test video</h3>
 <video id="player">${streams ? '''
@@ -67,6 +72,7 @@ String _detail({bool streams = true}) => '''
 <div class="video-tags"><a href="/search?tags%5B%5D=Tag">Tag <span>(42)</span></a></div>
 <div id="playlist-scroll">${_card('42', 'Test video')}${_card('43', 'Episode two')}</div>
 <div id="related-tabcontent">${_card('43', 'Episode two')}${_card('44', 'Related video')}</div>
+<input id="save" ${saved ? 'checked' : ''}>
 ''';
 
 class _Routes extends NavigatorObserver {
@@ -77,14 +83,51 @@ class _Routes extends NavigatorObserver {
   }
 }
 
+class _LoginCookies extends PlatformCookieManager {
+  _LoginCookies()
+      : super.implementation(const PlatformCookieManagerCreationParams());
+
+  String session = 'before-login';
+
+  @override
+  Future<List<Cookie>> getCookies({
+    required WebUri url,
+    PlatformInAppWebViewController? iosBelow11WebViewController,
+    PlatformInAppWebViewController? webViewController,
+  }) async =>
+      [
+        Cookie(name: 'cf_clearance', value: 'verified', path: '/'),
+        Cookie(name: 'hanime_session', value: session, path: '/'),
+      ];
+}
+
+class _LoginPlatform extends MissAvTestWebViewPlatform {
+  final cookies = _LoginCookies();
+
+  @override
+  PlatformCookieManager createPlatformCookieManager(
+          PlatformCookieManagerCreationParams params) =>
+      cookies;
+}
+
+class _LoginSource extends ComicSource {
+  _LoginSource()
+      : super.named(name: 'Hanime', key: hanimeKey, filePath: 'built-in');
+
+  int saves = 0;
+
+  @override
+  Future<void> saveData() async => saves++;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Appdata oldData;
   late List<ComicSource> oldSources;
-  late Directory root;
+  late io.Directory root;
 
   setUpAll(() async {
-    root = await Directory.systemTemp.createTemp('hanime-');
+    root = await io.Directory.systemTemp.createTemp('hanime-');
     App.dataPath = root.path;
     AppTranslation.translations = const {};
   });
@@ -293,6 +336,114 @@ void main() {
     expect(LogManager.logs.last.content, isNot(contains(body)));
   });
 
+  test('favorite action verifies a Cloudflare challenge then retries once',
+      () async {
+    var requests = 0;
+    final challenge = CloudflareException('$hanimeBaseUrl/save');
+    var verifiedUrl = '';
+    final result = await runHanimeFavoriteAction(() async {
+      requests++;
+      return requests == 1 ? Res.error(challenge.toString()) : const Res(true);
+    }, verifyChallenge: (value) async {
+      verifiedUrl = value.url;
+      return true;
+    });
+    expect(result.error, isFalse);
+    expect(requests, 2);
+    expect(verifiedUrl, '$hanimeBaseUrl/');
+  });
+
+  test('native logout cleanup failure still clears the Hanime account',
+      () async {
+    final previousJar = SingleInstanceCookieJar.instance;
+    final jar = SingleInstanceCookieJar('${root.path}/logout-cookies.db');
+    SingleInstanceCookieJar.instance = jar;
+    addTearDown(() {
+      jar.dispose();
+      SingleInstanceCookieJar.instance = previousJar;
+    });
+    final source = _LoginSource()..data['account'] = '42';
+    ComicSource.sources = [source];
+    final network = HanimeNetwork(
+        source: source,
+        loader: (_, __) async {
+          fail('Logout must not issue a network request');
+        });
+
+    await network.logout(
+        clearNativeCookies: (_, __) async =>
+            throw StateError('native cookie manager unavailable'));
+    expect(source.isLogin, isFalse);
+    expect(source.saves, 1);
+  });
+
+  test('native logout expires cookies with host-only and prefix-safe scopes',
+      () async {
+    final writes = <Map<String, Object?>>[];
+    await expireNativeAccountCookie(
+        Uri.parse('$hanimeBaseUrl/user/42'),
+        io.Cookie('__Host-Http-session', 'private')
+          ..domain = 'hanime1.me'
+          ..path = '/user'
+          ..secure = true
+          ..httpOnly = true, setCookie: ({
+      required uri,
+      required name,
+      required value,
+      required path,
+      required domain,
+      required expiresDate,
+      required maxAge,
+      required isSecure,
+      required isHttpOnly,
+    }) async {
+      writes.add({
+        'uri': uri,
+        'name': name,
+        'value': value,
+        'path': path,
+        'domain': domain,
+        'expiresDate': expiresDate,
+        'maxAge': maxAge,
+        'isSecure': isSecure,
+        'isHttpOnly': isHttpOnly,
+      });
+      return true;
+    });
+    expect(writes, hasLength(1));
+    expect((writes.single['uri'] as Uri).path, '/');
+    expect(writes.single['domain'], isNull);
+    expect(writes.single['path'], '/');
+    expect(writes.single['value'], isEmpty);
+    expect(writes.single['maxAge'], -1);
+    expect(writes.single['expiresDate'], 0);
+    expect(writes.single['isSecure'], isTrue);
+    expect(writes.single['isHttpOnly'], isTrue);
+
+    writes.clear();
+    await expireNativeAccountCookie(
+        Uri.parse('$hanimeBaseUrl/user/42'),
+        io.Cookie('session', 'private')
+          ..domain = '.hanime1.me'
+          ..path = '/user'
+          ..secure = true, setCookie: ({
+      required uri,
+      required name,
+      required value,
+      required path,
+      required domain,
+      required expiresDate,
+      required maxAge,
+      required isSecure,
+      required isHttpOnly,
+    }) async {
+      writes.add({'uri': uri, 'domain': domain, 'path': path});
+      return true;
+    });
+    expect(writes.map((entry) => entry['domain']), [null, '.hanime1.me']);
+    expect(writes.every((entry) => entry['path'] == '/user'), isTrue);
+  });
+
   test(
       'browser waits for list content instead of accepting an advertisement video',
       () {
@@ -372,6 +523,122 @@ void main() {
     sessions.detach(owner);
   });
 
+  test('favorite mutation uses the active verified browser session', () async {
+    final source = _LoginSource()..data['account'] = '42';
+    ComicSource.sources = [source];
+    final sessions = HanimeBrowserSessions();
+    final owner = Object();
+    var browserWrites = 0;
+    var nativeWrites = 0;
+    sessions.attach(
+        owner,
+        HanimeBrowserConnection(
+            source: source,
+            isCurrent: () => true,
+            load: (_, __) async => const Res('unused'),
+            setSaved: (id, saved, token) async {
+              browserWrites++;
+              expect(id, '42');
+              expect(saved, isTrue);
+              expect(token.isCancelled, isFalse);
+              return const Res(true);
+            }));
+    final network = HanimeNetwork(
+        source: source,
+        browserSessions: sessions,
+        loader: (_, __) async {
+          nativeWrites++;
+          return const Res.error('Dio must not handle browser favorites');
+        });
+
+    final result = await network.setSaved('42', saved: true);
+
+    expect(result.error, isFalse);
+    expect(browserWrites, 1);
+    expect(nativeWrites, 0);
+    sessions.detach(owner);
+  });
+
+  testWidgets(
+      'login retains the verified page and publishes its UA before account completion',
+      (tester) async {
+    final previousPlatform = InAppWebViewPlatform.instance;
+    final previousJar = SingleInstanceCookieJar.instance;
+    final source = _LoginSource();
+    ComicSource.sources = [source];
+    final platform = _LoginPlatform();
+    InAppWebViewPlatform.instance = platform;
+    const browserUA = 'Verified Android WebView UA';
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(
+        'cloudflare.userAgent.$hanimeBaseUrl', browserUA);
+    SingleInstanceCookieJar.instance = null;
+    final jar = SingleInstanceCookieJar('${root.path}/login-cookies.db');
+    addTearDown(() {
+      jar.dispose();
+      SingleInstanceCookieJar.instance = previousJar;
+      if (previousPlatform != null) {
+        InAppWebViewPlatform.instance = previousPlatform;
+      }
+    });
+    var verified = false;
+    var html = '<a id="user-modal-trigger" href="/login">Login</a>';
+    platform.controller.currentUrl = WebUri('$hanimeBaseUrl/login');
+    platform.controller.javascriptResult = (source) {
+      if (source == 'navigator.userAgent') return browserUA;
+      if (source == 'JSON.stringify(document.documentElement.outerHTML)') {
+        return html;
+      }
+      return verified;
+    };
+    await tester.pumpWidget(
+        MaterialApp(navigatorKey: App.navigatorKey, home: const Scaffold()));
+    final opening = openHanimeLogin(App.globalContext!);
+    addTearDown(() {
+      final revision = HanimeNetwork.accountSessionRevision;
+      HanimeNetwork.endAccountSessionChange(revision);
+    });
+    await tester.pumpAndSettle();
+    final view = tester.widget<InAppWebView>(find.byType(InAppWebView));
+    expect(view.platform.params.initialSettings?.userAgent, browserUA);
+    expect(view.platform.params.initialSettings?.useShouldOverrideUrlLoading,
+        isFalse);
+    expect(source.isLogin, isFalse);
+    expect(jar.loadForRequest(Uri.parse('$hanimeBaseUrl/')), isEmpty);
+
+    verified = true;
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(App.navigatorKey.currentState!.canPop(), isTrue);
+    expect(source.isLogin, isFalse);
+    expect(await savedCloudflareUserAgent(Uri.parse(hanimeBaseUrl)), browserUA);
+    expect(jar.loadForRequestCookieHeader(Uri.parse('$hanimeBaseUrl/')),
+        contains('cf_clearance=verified'));
+    expect(platform.creations, 1);
+    expect(platform.controller.navigations, isEmpty);
+
+    platform.cookies.session = 'after-login';
+    html = '<a id="user-modal-trigger" href="/user/42">Account</a>';
+    final completed = Completer<void>();
+    opening.then((_) => completed.complete());
+    for (var i = 0; i < 8 && !completed.isCompleted; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await tester.pumpAndSettle();
+    expect(completed.isCompleted, isTrue);
+    await opening;
+    expect(source.data['account'], '42');
+    expect(source.saves, 1);
+    expect(App.navigatorKey.currentState!.canPop(), isFalse);
+    expect(jar.loadForRequestCookieHeader(Uri.parse('$hanimeBaseUrl/')),
+        contains('hanime_session=after-login'));
+    expect(platform.creations, 1);
+    expect(platform.controller.navigations, isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
       'browser challenge releases the view and retry creates a new transport',
       (tester) async {
@@ -429,6 +696,72 @@ void main() {
     expect(find.text('Results'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('favorite write and readback stay inside the verified WebView',
+      (tester) async {
+    final previousPlatform = InAppWebViewPlatform.instance;
+    final platform = MissAvTestWebViewPlatform();
+    InAppWebViewPlatform.instance = platform;
+    addTearDown(() {
+      if (previousPlatform != null) {
+        InAppWebViewPlatform.instance = previousPlatform;
+      }
+    });
+    final source = _LoginSource()..data['account'] = '42';
+    ComicSource.sources = [source];
+    final network = HanimeNetwork(source: source);
+    await tester.pumpWidget(MaterialApp(
+        home: HanimeBrowserHost(
+            network: network, child: const Scaffold(body: Text('Favorites')))));
+    platform.controller.snapshot = {
+      'url': hanimeVideoUrl('42'),
+      'html': _detail(saved: false),
+    };
+    Map<String, dynamic>? posted;
+    String? postedScript;
+    platform.controller.asyncJavascriptResult = (functionBody, arguments) {
+      postedScript = functionBody;
+      posted = arguments;
+      platform.controller.snapshot = {
+        'url': hanimeVideoUrl('42'),
+        'html': _detail(saved: true),
+      };
+      return {
+        'url': hanimeVideoUrl('42'),
+        'status': 200,
+        'body': '<html>saved</html>',
+      };
+    };
+    final result = network.setSaved('42', saved: true);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      if (platform.controller.requests.isNotEmpty) break;
+    }
+    expect(platform.controller.requests, isNotEmpty);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+    }
+    final saved = await result;
+    expect(saved.error, isFalse, reason: saved.errorMessage);
+    expect(saved.data, isTrue);
+    expect(postedScript, hanimeBrowserSave);
+    expect(posted, {
+      'url': '$hanimeBaseUrl/save',
+      'referer': hanimeVideoUrl('42'),
+      'form': {
+        '_token': 'csrf-token',
+        'input_id': 'save',
+        'video_id': '42',
+        'is_checked': 'true',
+        'user_id': '',
+      },
+    });
+    expect(platform.controller.requests, hasLength(1));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
   });
 
   test('browser queue serializes page navigations', () async {
@@ -525,7 +858,8 @@ void main() {
           await R34WatchStore('${root.path}/rule34video_playback.json')
               .read('42/fixture'),
           isNull);
-      expect(await File(store.path).readAsString(), isNot(contains('token')));
+      expect(
+          await io.File(store.path).readAsString(), isNot(contains('token')));
     } finally {
       await playback.close();
       playback.dispose();
@@ -545,7 +879,7 @@ void main() {
                     .replaceAll(RegExp(r'<img[^>]*>'), ''))))));
     await tester.pumpAndSettle();
     expect(find.text('Test video'), findsOneWidget);
-    expect(find.byTooltip('本地收藏'), findsOneWidget);
+    expect(find.byTooltip('收藏'), findsOneWidget);
     expect(find.byTooltip('分享'), findsOneWidget);
     final button = tester
         .widget<FilledButton>(find.widgetWithText(FilledButton, '暂无可用视频源'));

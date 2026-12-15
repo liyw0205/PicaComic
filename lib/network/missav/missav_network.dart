@@ -10,6 +10,7 @@ import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/source_network_policy.dart';
 
@@ -369,7 +370,9 @@ class MissAvNetwork {
           subData: MissAvParser.lastPage(body,
               pageUrl: result.data.realUri.toString()));
     } catch (error) {
-      return Res.error('Failed to parse MissAV list: ${error.runtimeType}');
+      return MissAvSite.routeKey(result.data.realUri.toString()) == 'saved'
+          ? const Res.error('MissAV 收藏列表暂时无法读取，请刷新重试')
+          : Res.error('Failed to parse MissAV list: ${error.runtimeType}');
     }
   }
 
@@ -855,10 +858,23 @@ class MissAvNetwork {
     try {
       await invalidated;
       final stored = jar?.loadCookiesForDomains(missAvCookieDomains) ?? [];
-      final retained = clearNativeCookies == null
-          ? await clearMissAvNativeSession(
-              storedCookies: stored, resetSession: resetSession)
-          : await clearNativeCookies(stored, resetSession);
+      List<Cookie> retained = stored
+          .where(
+              (cookie) => keepMissAvCookie(cookie, resetSession: resetSession))
+          .toList();
+      try {
+        retained = clearNativeCookies == null
+            ? await clearMissAvNativeSession(
+                storedCookies: stored,
+                resetSession: resetSession,
+                strict: false)
+            : await clearNativeCookies(stored, resetSession);
+      } catch (error) {
+        // Logout must not be blocked by a stale WebView readback. The native
+        // store is best effort; the request jar and account state are local.
+        Log.warning('MissAV',
+            'Logout cookie cleanup failed: ${safeNetworkError(error)}');
+      }
       jar?.replaceCookiesForDomains(missAvCookieDomains, retained);
       final previous = current.data['account'];
       current.data['account'] = null;

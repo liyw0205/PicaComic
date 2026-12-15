@@ -8,6 +8,9 @@ class MissAvTestWebViewController extends PlatformInAppWebViewController {
       : super.implementation(
             const PlatformInAppWebViewControllerCreationParams(id: 1));
   Map<String, Object?> snapshot = {'pending': true};
+  Object? Function(String)? javascriptResult;
+  Object? Function(String, Map<String, dynamic>)? asyncJavascriptResult;
+  WebUri? currentUrl;
   final evaluations = <String>[];
   final requests = <Map<String, dynamic>>[];
   final navigations = <String>[];
@@ -16,8 +19,11 @@ class MissAvTestWebViewController extends PlatformInAppWebViewController {
   Future<dynamic> evaluateJavascript(
       {required String source, ContentWorld? contentWorld}) async {
     evaluations.add(source);
-    return jsonEncode(snapshot);
+    return javascriptResult?.call(source) ?? jsonEncode(snapshot);
   }
+
+  @override
+  Future<WebUri?> getUrl() async => currentUrl;
 
   @override
   Future<CallAsyncJavaScriptResult?> callAsyncJavaScript(
@@ -25,11 +31,13 @@ class MissAvTestWebViewController extends PlatformInAppWebViewController {
       Map<String, dynamic> arguments = const {},
       ContentWorld? contentWorld}) async {
     requests.add(arguments);
-    return CallAsyncJavaScriptResult(value: {
-      'url': arguments['url'],
-      'status': 200,
-      'body': '<meta property="og:title" content="Browser detail">',
-    });
+    final value = asyncJavascriptResult?.call(functionBody, arguments) ??
+        {
+          'url': arguments['url'],
+          'status': 200,
+          'body': '<meta property="og:title" content="Browser detail">',
+        };
+    return CallAsyncJavaScriptResult(value: value);
   }
 
   @override

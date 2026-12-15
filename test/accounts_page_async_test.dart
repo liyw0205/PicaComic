@@ -251,7 +251,7 @@ void main() {
     expect(source.isLogin, isTrue);
     expect(source.saves, 0);
     expect(find.byType(CircularProgressIndicator), findsNothing);
-    expect(find.text('退出登录失败，请重试'), findsOneWidget);
+    expect(find.text('退出登录失败：StateError'), findsOneWidget);
     await tester.tap(find.text('退出登录'));
     await tester.pump();
     expect(calls, 2);

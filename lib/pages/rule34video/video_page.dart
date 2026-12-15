@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -40,6 +41,7 @@ class _R34DetailContent extends BaseComicPage<R34Video> {
   const _R34DetailContent(
       {required this.tag,
       required this.video,
+      required this.favoriteOnPlatform,
       required this.online,
       required this.status,
       required this.actions,
@@ -51,6 +53,7 @@ class _R34DetailContent extends BaseComicPage<R34Video> {
   @override
   final String tag;
   final R34Video video;
+  final bool favoriteOnPlatform;
   final bool online;
   final List<Widget> status;
   final Widget Function(BuildContext, bool) actions;
@@ -101,7 +104,17 @@ class _R34DetailContent extends BaseComicPage<R34Video> {
   @override
   Future<Res<R34Video>> loadData() async => Res(video);
   @override
-  Future<bool> loadFavorite(R34Video data) async => false;
+  bool? get favoriteOnPlatformInitial => favoriteOnPlatform;
+  @override
+  Future<bool> loadFavorite(R34Video data) async {
+    final local = (await LocalFavoritesManager()
+            .find(data.id, FavoriteType(rule34videoKey.hashCode)))
+        .isNotEmpty;
+    return ComicSource.find(rule34videoKey)?.isLogin == true
+        ? favoriteOnPlatform || local
+        : local;
+  }
+
   @override
   FavoriteItem toLocalFavoriteItem() =>
       FavoriteItem.fromBaseComic(video.toBrief());
@@ -294,6 +307,7 @@ class _R34VideoPageState extends State<R34VideoPage> {
   bool _openingPlayer = false;
   bool _openingLink = false;
   bool _openingFavorites = false;
+  bool _remoteFavorite = false;
   String? _error;
   String _quality = '';
 
@@ -365,15 +379,19 @@ class _R34VideoPageState extends State<R34VideoPage> {
       await HistoryManager()
           .addBrowsingHistory(History.fromModel(model: video, ep: 0, page: 0));
       if (!_current(run)) return;
+      final loadedVideo = video;
       setState(() {
         _downloaded = local;
         _saved = saved;
         _localCover = localCover;
-        _video = video;
-        _favorite = favorite.isNotEmpty;
-        _quality = video!.sources.isEmpty
+        _video = loadedVideo;
+        _remoteFavorite = loadedVideo.isFavorite;
+        _favorite = ComicSource.find(rule34videoKey)?.isLogin == true
+            ? loadedVideo.isFavorite || favorite.isNotEmpty
+            : favorite.isNotEmpty;
+        _quality = loadedVideo.sources.isEmpty
             ? local?.quality ?? ''
-            : defaultR34Quality(video.sources);
+            : defaultR34Quality(loadedVideo.sources);
         _loading = false;
       });
     } catch (error) {
@@ -420,23 +438,69 @@ class _R34VideoPageState extends State<R34VideoPage> {
         tags: [...video.artists, ...video.categories, ...video.tags]
             .map((link) => link.name)
             .toList());
+    final loggedIn = ComicSource.find(rule34videoKey)?.isLogin == true;
     try {
       await showModalBottomSheet<void>(
-          context: context,
-          isScrollControlled: true,
-          builder: (sheetContext) => SizedBox(
-              height: MediaQuery.sizeOf(sheetContext).height * 0.6,
-              child: FavoriteComicWidget(
-                  havePlatformFavorite: false,
-                  needLoadFolderData: false,
-                  localFavoriteItem: item,
-                  selectFolderCallback: (folder, _) async {
-                    await LocalFavoritesManager().addComic(folder, item);
-                    return const Res(true);
-                  },
-                  setFavorite: (favorite) {
-                    if (mounted) setState(() => _favorite = favorite);
-                  })));
+        context: context,
+        isScrollControlled: true,
+        builder: (sheetContext) => SizedBox(
+          height: MediaQuery.sizeOf(sheetContext).height * 0.6,
+          child: FavoriteComicWidget(
+            havePlatformFavorite: loggedIn,
+            needLoadFolderData: false,
+            folders: loggedIn ? const {'0': 'Rule34Video'} : const {},
+            initialFolder: loggedIn && !_remoteFavorite ? '0' : null,
+            favoriteOnPlatform: loggedIn ? _remoteFavorite : false,
+            localFavoriteItem: item,
+            cancelPlatformFavorite: loggedIn
+                ? () async {
+                    final result =
+                        await _network.setFavorite(video.id, add: false);
+                    if (!result.error && mounted) {
+                      final local = await LocalFavoritesManager().find(
+                          video.id, FavoriteType(rule34videoKey.hashCode));
+                      setState(() {
+                        _remoteFavorite = false;
+                        _favorite = local.isNotEmpty;
+                      });
+                      StateController.findOrNull<ComicPageLogic<R34Video>>(
+                              tag: _tag)
+                          ?.favoriteOnPlatform = false;
+                    }
+                    return result;
+                  }
+                : null,
+            selectFolderCallback: (folder, type) async {
+              if (type == 0) {
+                final result = await _network.setFavorite(video.id, add: true);
+                if (!result.error && mounted) {
+                  setState(() {
+                    _remoteFavorite = true;
+                    _favorite = true;
+                  });
+                  StateController.findOrNull<ComicPageLogic<R34Video>>(
+                          tag: _tag)
+                      ?.favoriteOnPlatform = true;
+                }
+                return result;
+              }
+              await LocalFavoritesManager().addComic(folder, item);
+              if (mounted) setState(() => _favorite = true);
+              return const Res(true);
+            },
+            setFavorite: (favorite) {
+              if (mounted) setState(() => _favorite = favorite);
+              final logic =
+                  StateController.findOrNull<ComicPageLogic<R34Video>>(
+                      tag: _tag);
+              if (logic != null) {
+                logic.favorite = favorite;
+                logic.update();
+              }
+            },
+          ),
+        ),
+      );
     } finally {
       if (mounted) setState(() => _openingFavorites = false);
     }
@@ -507,6 +571,7 @@ class _R34VideoPageState extends State<R34VideoPage> {
     return _R34DetailContent(
         tag: _tag,
         video: video,
+        favoriteOnPlatform: _remoteFavorite,
         fallbackCover: widget.cover,
         localCover: _localCover,
         online: _online,

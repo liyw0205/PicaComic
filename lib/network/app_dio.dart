@@ -46,6 +46,13 @@ String describeNetworkError(Object? error) {
 class MyLogInterceptor implements Interceptor {
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
+    // Account changes and page disposal intentionally cancel in-flight reads.
+    // Cancellation is not a transport failure and should not create a noisy
+    // Network error entry in the user-facing log.
+    if (err.type == DioExceptionType.cancel) {
+      handler.next(err);
+      return;
+    }
     final response = err.response;
     final responseDetails = response == null
         ? ''

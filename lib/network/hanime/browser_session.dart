@@ -5,13 +5,19 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/network/res.dart';
 
 typedef HanimeBrowserLoader = Future<Res<String>> Function(Uri, CancelToken);
+typedef HanimeBrowserSaver = Future<Res<bool>> Function(
+    String id, bool saved, CancelToken token);
 
 class HanimeBrowserConnection {
   HanimeBrowserConnection(
-      {required this.source, required this.isCurrent, required this.load});
+      {required this.source,
+      required this.isCurrent,
+      required this.load,
+      this.setSaved});
   final ComicSource source;
   final bool Function() isCurrent;
   final HanimeBrowserLoader load;
+  final HanimeBrowserSaver? setSaved;
 }
 
 /// Only mounted browser hosts own controllers; queued work cannot revive them.
@@ -42,30 +48,35 @@ class HanimeBrowserSessions {
 class HanimeBrowserQueue {
   Future<void> _tail = Future<void>.value();
   bool _closed = false;
-  final _closedResult = Completer<Res<String>>();
+  final _closedResult = Completer<void>();
 
   Future<Res<String>> load(
-      Uri uri, CancelToken token, HanimeBrowserLoader navigate) {
+          Uri uri, CancelToken token, HanimeBrowserLoader navigate) =>
+      run(token, () => navigate(uri, token));
+
+  Future<Res<T>> run<T>(CancelToken token, Future<Res<T>> Function() request) {
     final cancelled =
-        token.whenCancel.then<Res<String>>((_) => const Res.error('Cancelled'));
+        token.whenCancel.then<Res<T>>((_) => const Res.error('Cancelled'));
+    final closed =
+        _closedResult.future.then<Res<T>>((_) => const Res.error('Cancelled'));
     final operation = _tail.then((_) async {
       if (_closed || token.isCancelled) {
-        return const Res<String>.error('Cancelled');
+        return Res<T>.error('Cancelled');
       }
       return Future.any([
-        navigate(uri, token),
+        request(),
         cancelled,
-        _closedResult.future,
+        closed,
       ]);
     });
     _tail = operation.then<void>((_) {}, onError: (Object _, StackTrace __) {});
-    return Future.any([operation, cancelled, _closedResult.future]);
+    return Future.any([operation, cancelled, closed]);
   }
 
   void close() {
     _closed = true;
     if (!_closedResult.isCompleted) {
-      _closedResult.complete(const Res.error('Cancelled'));
+      _closedResult.complete();
     }
   }
 }

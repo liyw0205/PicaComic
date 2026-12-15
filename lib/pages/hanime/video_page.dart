@@ -12,6 +12,7 @@ import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/state_controller.dart';
 import 'package:pica_comic/network/hanime/hanime_network.dart';
+import 'package:pica_comic/network/hanime/favorite_action.dart';
 import 'package:pica_comic/network/hanime/models.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/comic_page.dart';
@@ -247,9 +248,19 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
   @override
   Future<Res<HanimeVideo>> loadData() async => Res(video);
   @override
-  Future<bool> loadFavorite(HanimeVideo data) async =>
-      (await LocalFavoritesManager().find(id, FavoriteType(hanimeKey.hashCode)))
-          .isNotEmpty;
+  bool? get favoriteOnPlatformInitial => video.isSaved;
+  bool get _platformSaved =>
+      StateController.findOrNull<ComicPageLogic<HanimeVideo>>(tag: detailTag)
+          ?.favoriteOnPlatform ??
+      video.isSaved;
+  @override
+  Future<bool> loadFavorite(HanimeVideo data) async {
+    final local = (await LocalFavoritesManager()
+            .find(id, FavoriteType(hanimeKey.hashCode)))
+        .isNotEmpty;
+    return network.source?.isLogin == true ? _platformSaved || local : local;
+  }
+
   @override
   void read(History? history) => unawaited(onPlay());
   @override
@@ -260,22 +271,62 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
   }
 
   Future<void> _showFavorites() async {
+    final loggedIn = network.source?.isLogin == true;
     try {
-      await showModalBottomSheet<void>(
-          context: context,
-          isScrollControlled: true,
-          builder: (sheetContext) => SizedBox(
-              height: MediaQuery.sizeOf(sheetContext).height * 0.6,
-              child: FavoriteComicWidget(
-                  havePlatformFavorite: false,
-                  needLoadFolderData: false,
-                  localFavoriteItem: toLocalFavoriteItem(),
-                  setFavorite: (value) {},
-                  selectFolderCallback: (folder, _) async {
-                    await LocalFavoritesManager()
-                        .addComic(folder, toLocalFavoriteItem());
-                    return const Res(true);
-                  })));
+      favoriteComic(FavoriteComicWidget(
+        havePlatformFavorite: loggedIn,
+        needLoadFolderData: false,
+        folders: loggedIn ? const {'0': 'Hanime'} : const {},
+        initialFolder: loggedIn && !_platformSaved ? '0' : null,
+        favoriteOnPlatform: loggedIn ? _platformSaved : false,
+        localFavoriteItem: toLocalFavoriteItem(),
+        setFavorite: (value) {
+          if (favorite != value) {
+            favorite = value;
+            update();
+          }
+        },
+        cancelPlatformFavorite: loggedIn
+            ? () async {
+                final result = await runHanimeFavoriteAction(
+                    () => network.setSaved(video.id, saved: false));
+                if (!result.error) {
+                  StateController.findOrNull<ComicPageLogic<HanimeVideo>>(
+                          tag: detailTag)
+                      ?.favoriteOnPlatform = false;
+                  final local = await LocalFavoritesManager()
+                      .find(video.id, FavoriteType(hanimeKey.hashCode));
+                  if (favorite != local.isNotEmpty) {
+                    favorite = local.isNotEmpty;
+                    update();
+                  }
+                }
+                return result;
+              }
+            : null,
+        selectFolderCallback: (folder, type) async {
+          if (type == 0) {
+            final result = await runHanimeFavoriteAction(
+                () => network.setSaved(video.id, saved: true));
+            if (!result.error) {
+              StateController.findOrNull<ComicPageLogic<HanimeVideo>>(
+                      tag: detailTag)
+                  ?.favoriteOnPlatform = true;
+              if (!favorite) {
+                favorite = true;
+                update();
+              }
+            }
+            return result;
+          }
+          await LocalFavoritesManager().addComic(folder, toLocalFavoriteItem());
+          if (!favorite) {
+            favorite = true;
+            update();
+          }
+          return const Res(true);
+        },
+      ));
     } catch (error) {
       Log.warning('Hanime', 'Favorite panel failed: ${error.runtimeType}');
       if (context.mounted) showToast(message: '本地收藏操作失败，请重试');
@@ -316,7 +367,7 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
                 onPressed: () => unawaited(
                     Share.share('${video.title}\n${video.publicUrl}'))),
             IconButton(
-                tooltip: '本地收藏',
+                tooltip: '收藏',
                 onPressed: openFavoritePanel,
                 icon: const Icon(Icons.collections_bookmark_outlined)),
           ]);

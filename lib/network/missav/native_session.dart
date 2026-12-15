@@ -3,7 +3,10 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart' as web;
+import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/network/webview_cookies.dart';
+import 'package:pica_comic/network/site_account_session.dart';
 import 'site.dart';
 
 const missAvCookieDomains = ['missav.ai', '.missav.ai'];
@@ -33,6 +36,8 @@ Future<List<Cookie>> readMissAvNativeCookies(Uri uri) async {
       }
     } on MissingPluginException {
       // Older hosts still have the WebView plugin's native CookieManager.
+    } on PlatformException {
+      // Continue with the plugin reader if the app bridge is unavailable.
     }
   }
   return [
@@ -49,21 +54,13 @@ Future<List<Cookie>> readMissAvNativeCookies(Uri uri) async {
   ];
 }
 
-Future<void> _deleteNativeCookie(Uri uri, Cookie cookie) async {
-  final deleted = await web.CookieManager.instance().deleteCookie(
-      url: web.WebUri(uri.toString()),
-      name: cookie.name,
-      domain: cookie.domain,
-      path: cookie.path ?? '/');
-  if (!deleted) throw StateError('MissAV native cookie deletion failed');
-}
-
 /// Remove unknown account cookies too, retaining only known CF cookies.
 Future<List<Cookie>> clearMissAvNativeSession({
   required Iterable<Cookie> storedCookies,
   bool resetSession = false,
   Future<List<Cookie>> Function(Uri)? readCookies,
   Future<void> Function(Uri, Cookie)? deleteCookie,
+  bool strict = true,
 }) async {
   final cookies = <(String, String?, String?), Cookie>{};
   void collect(Iterable<Cookie> values) {
@@ -75,41 +72,70 @@ Future<List<Cookie>> clearMissAvNativeSession({
   }
 
   collect(storedCookies);
-  final paths = {
+  final paths = <String>{
     '/',
-    '/api/',
-    for (final language in MissAvSite.languages.keys) '/$language/',
     for (final cookie in cookies.values) cookie.path ?? '/',
+    if (strict) ...{
+      '/api/',
+      for (final language in MissAvSite.languages.keys) '/$language/',
+    },
   };
+  Object? failure;
+  StackTrace? failureStack;
   for (final path in paths) {
-    collect(await (readCookies ??
-            readMissAvNativeCookies)(Uri.https('missav.ai', path))
-        .timeout(const Duration(seconds: 3)));
+    try {
+      collect(await (readCookies ??
+              readMissAvNativeCookies)(Uri.https('missav.ai', path))
+          .timeout(const Duration(seconds: 3)));
+    } catch (error, stack) {
+      failure ??= error;
+      failureStack ??= stack;
+    }
   }
   for (final cookie in cookies.values) {
     if (keepMissAvCookie(cookie, resetSession: resetSession)) continue;
-    await (deleteCookie ?? _deleteNativeCookie)(
-            Uri.https('missav.ai', cookie.path ?? '/'), cookie)
-        .timeout(const Duration(seconds: 3));
+    try {
+      await (deleteCookie ?? expireNativeAccountCookie)(
+              Uri.https('missav.ai', cookie.path ?? '/'), cookie)
+          .timeout(const Duration(seconds: 3));
+    } catch (error, stack) {
+      failure ??= error;
+      failureStack ??= stack;
+    }
   }
   if (deleteCookie == null &&
       !kIsWeb &&
       defaultTargetPlatform == TargetPlatform.android) {
-    await web.CookieManager.instance()
-        .flush()
-        .timeout(const Duration(seconds: 3));
-  }
-  for (final path in {
-    ...paths,
-    for (final cookie in cookies.values) cookie.path ?? '/'
-  }) {
-    final remaining = await (readCookies ??
-            readMissAvNativeCookies)(Uri.https('missav.ai', path))
-        .timeout(const Duration(seconds: 3));
-    if (remaining.where(isMissAvCookie).any(
-        (cookie) => !keepMissAvCookie(cookie, resetSession: resetSession))) {
-      throw StateError('MissAV native cookie cleanup incomplete');
+    try {
+      await web.CookieManager.instance()
+          .flush()
+          .timeout(const Duration(seconds: 3));
+    } catch (error, stack) {
+      failure ??= error;
+      failureStack ??= stack;
     }
+  }
+  if (strict) {
+    for (final path in paths) {
+      try {
+        final remaining = await (readCookies ??
+                readMissAvNativeCookies)(Uri.https('missav.ai', path))
+            .timeout(const Duration(seconds: 3));
+        if (remaining.where(isMissAvCookie).any((cookie) =>
+            !keepMissAvCookie(cookie, resetSession: resetSession))) {
+          failure ??= StateError('MissAV native cookie cleanup incomplete');
+          failureStack ??= StackTrace.current;
+        }
+      } catch (error, stack) {
+        failure ??= error;
+        failureStack ??= stack;
+      }
+    }
+  }
+  if (failure != null) {
+    Log.warning(
+        'MissAV', 'Native cookie cleanup failed: ${safeNetworkError(failure)}');
+    if (strict) Error.throwWithStackTrace(failure, failureStack!);
   }
   return cookies.values
       .where((cookie) => keepMissAvCookie(cookie, resetSession: resetSession))

@@ -10,6 +10,7 @@ import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/hanime/browser_session.dart';
 import 'package:pica_comic/network/hanime/hanime_network.dart';
 import 'package:pica_comic/network/hanime/models.dart';
+import 'package:pica_comic/network/hanime/parser.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/webview.dart';
 
@@ -33,6 +34,7 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
   String? _ua;
   bool _prepared = false, _reading = false;
   int _generation = 0, _challengePolls = 0, _browserKey = 0;
+  int _accountRevision = 0;
   DateTime _started = DateTime.now();
 
   bool get _current => mounted && widget.network.isAvailable;
@@ -40,6 +42,7 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
   @override
   void initState() {
     super.initState();
+    HanimeNetwork.accountSessionChanges.addListener(_accountChanged);
     final source = widget.network.source;
     if (source != null && widget.network.browserSessions != null) {
       widget.network.browserSessions!.attach(
@@ -47,8 +50,107 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
           HanimeBrowserConnection(
               source: source,
               isCurrent: () => _current,
-              load: (uri, token) => _queue.load(uri, token, _navigate)));
+              load: (uri, token) => _queue.load(uri, token, _navigate),
+              setSaved: (id, saved, token) =>
+                  _queue.run(token, () => _setSaved(id, saved, token))));
     }
+  }
+
+  Future<Res<bool>> _setSaved(String id, bool saved, CancelToken token) async {
+    final revision = HanimeNetwork.accountSessionRevision;
+    bool current() =>
+        _current &&
+        !token.isCancelled &&
+        revision == HanimeNetwork.accountSessionRevision;
+    final uri = Uri.parse(hanimeVideoUrl(id));
+    final page = await _navigate(uri, token);
+    if (!current()) return const Res.error('Cancelled');
+    if (page.error) return Res.fromErrorRes(page);
+    if (HanimeParser.isLoggedOut(page.data)) {
+      return const Res.error('Login expired');
+    }
+    if (HanimeParser.video(page.data, id).isSaved == saved) return Res(saved);
+    final csrf = HanimeParser.csrfToken(page.data);
+    if (csrf == null) return const Res.error('无法获取 Hanime 操作令牌');
+    final controller = _controller;
+    if (controller == null) return const Res.error('Cancelled');
+    token.whenCancel.then((_) {
+      if (identical(controller, _controller)) {
+        unawaited(controller
+            .evaluateJavascript(
+                source: 'window.__picaHanimeSaveAbort?.abort();')
+            .catchError((_) => null));
+      }
+    });
+    try {
+      final response = await controller
+          .callAsyncJavaScript(functionBody: hanimeBrowserSave, arguments: {
+        'url': '$hanimeBaseUrl/save',
+        'referer': uri.toString(),
+        'form': {
+          '_token': csrf,
+          'input_id': 'save',
+          'video_id': id,
+          'is_checked': saved.toString(),
+          'user_id': '',
+        },
+      }).timeout(const Duration(seconds: 20));
+      if (!current()) return const Res.error('Cancelled');
+      final value = response?.value;
+      if (value is! Map || response?.error != null) {
+        return const Res.error('Hanime 收藏操作未确认，请刷新后重试');
+      }
+      final status = value['status'] as int? ?? 0;
+      final body = value['body'] as String? ?? '';
+      if (value['challenge'] == true ||
+          isCloudflareChallengePage(body, status)) {
+        return Res.error(CloudflareException(uri.toString()).toString());
+      }
+      final responseUri = Uri.tryParse(value['url'] as String? ?? '');
+      if (status == 401 ||
+          responseUri?.path == '/login' ||
+          HanimeParser.isLoggedOut(body)) {
+        return const Res.error('Login expired');
+      }
+      if (status == 419) return const Res.error('登录凭据已过期，请刷新后重试');
+      if (responseUri?.origin != hanimeBaseUrl ||
+          status < 200 ||
+          status >= 300) {
+        return const Res.error('Hanime 收藏操作失败，请刷新后重试');
+      }
+      final verified = await _navigate(uri, token);
+      if (!current()) return const Res.error('Cancelled');
+      if (verified.error ||
+          HanimeParser.video(verified.data, id).isSaved != saved) {
+        // The POST may have succeeded: do not automatically send it again.
+        return const Res.error('收藏操作已发送，状态核查失败，请刷新后重试');
+      }
+      return Res(saved);
+    } catch (error) {
+      Log.warning('Hanime', 'Favorite write failed: ${error.runtimeType}');
+      return const Res.error('Hanime 收藏操作未确认，请刷新后重试');
+    }
+  }
+
+  void _accountChanged() {
+    if (!mounted) return;
+    ++_generation;
+    _poll?.cancel();
+    if (_response?.isCompleted == false) {
+      _response!.complete(const Res.error('Login state changed'));
+    }
+    _response = null;
+    _reading = false;
+    final controller = _controller;
+    if (controller != null) {
+      unawaited(controller.stopLoading().catchError((_) {}));
+    }
+    setState(() {
+      _prepared = false;
+      _controller = null;
+      _created = Completer<InAppWebViewController>();
+      ++_browserKey;
+    });
   }
 
   Future<Res<String>> _navigate(Uri uri, CancelToken token) async {
@@ -56,6 +158,7 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
       return const Res.error('Cancelled');
     }
     final run = ++_generation;
+    _accountRevision = HanimeNetwork.accountSessionRevision;
     Log.info('Hanime',
         'Browser request navigation: run=$run path=${uri.path} prepared=$_prepared');
     final response = _response = Completer<Res<String>>();
@@ -135,9 +238,18 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
       if (value is! Map) return;
       final url = Uri.tryParse(value['url'] as String? ?? '');
       final target = _target!;
+      if (url?.origin == target.origin &&
+          (url?.path == '/login' || url?.path == '/login/') &&
+          target.path.startsWith('/user/')) {
+        response.complete(const Res.error('Login expired'));
+        return;
+      }
+      String normalizedPath(Uri value) => value.path.length > 1
+          ? value.path.replaceFirst(RegExp(r'/+$'), '')
+          : value.path;
       if (url == null ||
           url.origin != target.origin ||
-          url.path != target.path ||
+          normalizedPath(url) != normalizedPath(target) ||
           url.query != target.query ||
           value['pending'] == true) {
         return;
@@ -159,7 +271,7 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
       }
       _challengePolls = 0;
       if (value['html'] is String) {
-        await _saveVerifiedSession(controller, target);
+        await _saveVerifiedSession(controller, target, _accountRevision);
         if (!_current || run != _generation) return;
       }
       if (value['error'] is String) {
@@ -183,26 +295,24 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
   }
 
   Future<void> _saveVerifiedSession(
-      InAppWebViewController controller, Uri uri) async {
+      InAppWebViewController controller, Uri uri, int accountRevision) async {
     try {
+      if (accountRevision != HanimeNetwork.accountSessionRevision) return;
       final browserCookies = await controller
           .getHttpCookies('${uri.origin}/')
           .timeout(const Duration(seconds: 3));
-      final cfCookies = browserCookies.where((cookie) {
+      final siteCookies = browserCookies.where((cookie) {
         var domain = cookie.domain?.toLowerCase();
         if (domain?.startsWith('.') == true) domain = domain!.substring(1);
-        return const {'cf_clearance', '__cf_bm', '_cfuvid'}
-                .contains(cookie.name) &&
-            (domain == null ||
-                domain == uri.host ||
-                uri.host.endsWith('.$domain')) &&
+        return (domain == null || domain == uri.host) &&
             cookie.value.isNotEmpty;
       }).toList();
       final jar = SingleInstanceCookieJar.instance;
-      if (jar != null &&
-          cfCookies.any((cookie) => cookie.name == 'cf_clearance')) {
-        jar.saveVerifiedCookies(uri, cfCookies,
-            replaceNames: const {'cf_clearance'});
+      if (accountRevision != HanimeNetwork.accountSessionRevision) return;
+      if (jar != null && siteCookies.isNotEmpty) {
+        // Laravel may rotate the account session and CSRF cookies on a page read.
+        jar.saveVerifiedCookies(uri, siteCookies,
+            replaceNames: siteCookies.map((cookie) => cookie.name).toSet());
       }
       final userAgent =
           await controller.getUA().timeout(const Duration(seconds: 3));
@@ -216,6 +326,7 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
 
   @override
   void dispose() {
+    HanimeNetwork.accountSessionChanges.removeListener(_accountChanged);
     ++_generation;
     _poll?.cancel();
     _queue.close();
@@ -264,15 +375,39 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
   }
 }
 
+const hanimeBrowserSave = r'''
+  if (location.href !== referer || window.__picaHanimeLeaving)
+    throw new Error('Hanime page changed');
+  const controller = new AbortController();
+  window.__picaHanimeSaveAbort = controller;
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(url, {
+      method: 'POST', credentials: 'same-origin', signal: controller.signal,
+      headers: {'Content-Type': 'application/x-www-form-urlencoded',
+        'X-CSRF-TOKEN': form._token, 'Accept': 'text/html,application/json,*/*;q=0.8'},
+      body: new URLSearchParams(form).toString()
+    });
+    return {url: response.url, status: response.status, body: await response.text(),
+      challenge: response.headers.get('cf-mitigated') === 'challenge'};
+  } finally {
+    clearTimeout(timeout);
+    delete window.__picaHanimeSaveAbort;
+  }
+''';
+
 const hanimeBrowserSnapshot = r'''(() => {
   const url=location.href;
   if(window.__picaHanimeLeaving || url==='about:blank' ||
       document.readyState==='loading' || !document.body) return JSON.stringify({url,pending:true});
   const status=performance.getEntriesByType('navigation')[0]?.responseStatus || 0;
   const detail=location.pathname==='/watch';
+  const savedList=/^\/user\/[1-9][0-9]*\/saves\/?$/.test(location.pathname);
   const content=document.querySelector(detail
     ? '#player,video,#video-details,.video-details-wrapper,.video-description-panel'
-    : '.home-rows-videos-wrapper,#home-rows-wrapper,.search-results,#search-results,.search-doujin-videos,.no-results');
+    : savedList
+      ? '.user-tab-item-wrapper,.content-padding-new,.home-rows-videos-wrapper,#home-rows-wrapper,#search-results,a[href*="/watch?v="],.no-results'
+      : '.home-rows-videos-wrapper,#home-rows-wrapper,.search-results,#search-results,.search-doujin-videos,.no-results');
   const visible=e=>e.getClientRects().length && getComputedStyle(e).visibility!=='hidden';
   const stage=[...document.querySelectorAll('#challenge-form,#challenge-running,#challenge-stage,#cf-browser-verification')]
     .some(e=>e.textContent.trim() && visible(e));
