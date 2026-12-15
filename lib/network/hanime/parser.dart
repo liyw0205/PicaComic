@@ -176,8 +176,14 @@ class HanimeParser {
       return value.length > 1 ? value.replaceFirst(RegExp(r'/+$'), '') : value;
     }
 
+    final savedPath = RegExp(r'^/user/([1-9][0-9]*)/saves/?$')
+        .firstMatch(target.path);
+    final canonicalPath = path(actual);
+    final matchesTarget = canonicalPath == path(target) ||
+        savedPath != null &&
+            canonicalPath == '/user/${savedPath.group(1)}';
     if (actual.origin != Uri.parse(hanimeBaseUrl).origin ||
-        path(actual) != path(target) ||
+        !matchesTarget ||
         target.path == '/watch' &&
             actual.queryParameters['v'] != target.queryParameters['v'] ||
         target.path == '/search' &&
@@ -198,13 +204,11 @@ class HanimeParser {
         ? null
         : document
             .querySelector('.user-tab-item-wrapper, .content-padding-new');
-    final root = document.querySelector('main, #content, .search-results') ??
+    final root = savedRoot ??
+        document.querySelector('main, #content, .search-results') ??
         document.body!;
     final videos = _videos(root);
     final account = savedPath == null ? null : accountId(source);
-    if (savedPath != null && account != savedPath.group(1)) {
-      throw const FormatException('Unexpected Hanime document');
-    }
     final savedAccountMatches =
         savedPath != null && account == savedPath.group(1);
     final hasListHost = document.querySelector('.home-rows-videos-wrapper, '
