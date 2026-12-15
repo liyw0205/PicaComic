@@ -185,9 +185,19 @@ class MissAvParser {
             .querySelectorAll('.video-card, article, a[href]')
             .where((e) => e.querySelector('img') != null);
     for (final card in cards) {
+      // Detail-page recommendation snapshots may split the thumbnail and
+      // its title link into sibling nodes inside an <article>.  Use that
+      // item wrapper when it contains only this thumbnail; never promote a
+      // thumbnail to a shared grid, otherwise every item would be repeated.
+      final parent = card.parent;
+      final item = parent != null &&
+              parent.querySelectorAll('.thumbnail.group').length == 1 &&
+              parent.querySelectorAll('a[href]').length <= 4
+          ? parent
+          : card;
       final anchors = [
-        if (card.localName == 'a') card,
-        ...card.querySelectorAll('a[href]')
+        if (item.localName == 'a') item,
+        ...item.querySelectorAll('a[href]')
       ];
       final videoAnchors =
           anchors.where((a) => idOf(a.attributes['href']) != null).toList();
@@ -197,7 +207,7 @@ class MissAvParser {
       if (seen.contains(id)) continue;
       final named = videoAnchors.where((a) => text(a).isNotEmpty).toList();
       final heading =
-          text(card.querySelector('.my-2, h2, h3, .title, .video-title'));
+          text(item.querySelector('.my-2, h2, h3, .title, .video-title'));
       final title = (anchor.attributes['title'] ??
               anchor.attributes['aria-label'] ??
               (heading.isNotEmpty
@@ -206,17 +216,17 @@ class MissAvParser {
                       ? text(named.last)
                       : ''))
           .trim();
-      final cover = image(card.querySelector('img'), pageUrl: pageUrl);
+      final cover = image(item.querySelector('img'), pageUrl: pageUrl);
       if (title.isEmpty || cover.isEmpty) continue;
       seen.add(id);
-      final durationText = text(card.querySelector('time,.duration'));
+      final durationText = text(item.querySelector('time,.duration'));
       final duration = durationText.isNotEmpty
           ? durationText
           : RegExp(r'\b\d{1,2}:\d{2}(?::\d{2})?\b')
-                  .firstMatch(text(card))
+                  .firstMatch(text(item))
                   ?.group(0) ??
               '';
-      final (previewUrl, previewMimeType) = preview(card, pageUrl: pageUrl);
+      final (previewUrl, previewMimeType) = preview(item, pageUrl: pageUrl);
       videos.add(MissAvVideoBrief(
           title: title,
           cover: cover,
