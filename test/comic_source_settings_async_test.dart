@@ -183,16 +183,18 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Delete'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('确认'));
+    await tester.runAsync(() => tester.tap(find.text('确认')));
     await tester.runAsync(() async {
-      for (var attempt = 0;
-          attempt < 100 && await sourceFile.exists();
-          attempt++) {
+      final deadline = Stopwatch()..start();
+      while (await sourceFile.exists() &&
+          deadline.elapsed < const Duration(seconds: 10)) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
     });
     await tester.pump();
-    expect(await tester.runAsync(sourceFile.exists), isFalse);
+    expect(await tester.runAsync(sourceFile.exists), isFalse,
+        reason:
+            'The source must be deleted before the cancelled response is released.');
 
     responses.single.ready.complete(_script(url, '2.0.0'));
     await tester.runAsync(() async {

@@ -1,0 +1,60 @@
+name: Build Apple platforms
+run-name: Apple build (${{ inputs.target || 'all' }})
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Build target
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - ios
+          - ios-simulator
+          - macos
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.target == 'all' && '["ios","ios-simulator","macos"]' || format('["{0}"]', inputs.target)) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-flutter
+      - run: sudo xcode-select --switch /Applications/Xcode_16.4.app
+      - run: flutter pub get --enforce-lockfile
+      - name: Build iOS device package
+        if: matrix.target == 'ios'
+        run: |
+          set -euo pipefail
+          flutter build ios --release --no-codesign
+          mkdir -p build/ios/iphoneos/Payload
+          mv build/ios/iphoneos/Runner.app build/ios/iphoneos/Payload/
+          (cd build/ios/iphoneos && zip -r app-ios.ipa Payload)
+      - name: Upload iOS device package
+        if: matrix.target == 'ios'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-app-${{ github.run_id }}
+          path: build/ios/iphoneos/app-ios.ipa
+      - name: Build iOS simulator
+        if: matrix.target == 'ios-simulator'
+        run: flutter build ios --simulator --no-codesign
+      - name: Upload iOS simulator build
+        if: matrix.target == 'ios-simulator'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-simulator-${{ github.run_id }}
+          path: build/ios/iphonesimulator
+      - name: Build macOS app
+        if: matrix.target == 'macos'
+        run: flutter build macos --release
+      - name: Upload macOS app
+        if: matrix.target == 'macos'
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-app-${{ github.run_id }}
+          path: build/macos/Build/Products/Release/pica_comic.app
