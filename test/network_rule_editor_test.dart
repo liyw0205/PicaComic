@@ -43,9 +43,9 @@ void main() {
       ),
     ));
     await tester.tap(find.text('Open rules'));
-    for (var frame = 0;
-        frame < 20 && find.byType(TextField).evaluate().isEmpty;
-        frame++) {
+    final fieldDeadline = Stopwatch()..start();
+    while (find.byType(TextField).evaluate().isEmpty &&
+        fieldDeadline.elapsed < const Duration(seconds: 10)) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)));
       await tester.pump(const Duration(milliseconds: 50));
@@ -88,9 +88,9 @@ void main() {
     await tester.runAsync(() async {
       Navigator.of(tester.element(find.byType(EditRuleView))).pop();
     });
-    for (var frame = 0;
-        frame < 50 && find.byType(EditRuleView).evaluate().isNotEmpty;
-        frame++) {
+    final popDeadline = Stopwatch()..start();
+    while (find.byType(EditRuleView).evaluate().isNotEmpty &&
+        popDeadline.elapsed < const Duration(seconds: 10)) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump(const Duration(milliseconds: 20));
@@ -99,11 +99,13 @@ void main() {
     expect(() => field.controller!.addListener(() {}), throwsFlutterError);
 
     String? saved;
-    for (var attempt = 0; attempt < 50 && saved != edited; attempt++) {
+    final saveDeadline = Stopwatch()..start();
+    while (
+        saved != edited && saveDeadline.elapsed < const Duration(seconds: 10)) {
       saved = await tester.runAsync(configFile.readAsString);
       await tester.pump(const Duration(milliseconds: 20));
     }
-    expect(saved, edited);
+    expect(saved, edited, reason: 'The edited rule file was not saved.');
     expect(tester.takeException(), isNull);
   });
 }
