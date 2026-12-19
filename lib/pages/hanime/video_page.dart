@@ -9,6 +9,7 @@ import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/state_controller.dart';
 import 'package:pica_comic/network/hanime/hanime_network.dart';
@@ -211,6 +212,8 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
   @override
   String get title => video.title;
   @override
+  bool get videoDetailLayout => true;
+  @override
   String get tag => detailTag;
   @override
   String get id => video.id;
@@ -235,6 +238,12 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
   @override
   Map<String, List<String>> get tags => {'标签': video.tags};
   @override
+  String? tagDisplaySuffix(String text, String key) {
+    final count = key == '标签' ? video.tagCounts[text] : null;
+    return count == null ? null : '($count)';
+  }
+
+  @override
   Map<String, String> get headers => hanimeImageHeaders;
   @override
   String? get introduction =>
@@ -256,7 +265,7 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
   @override
   Future<bool> loadFavorite(HanimeVideo data) async {
     final local = (await LocalFavoritesManager()
-            .find(id, FavoriteType(hanimeKey.hashCode)))
+            .find(id, const FavoriteType(hanimeSourceId)))
         .isNotEmpty;
     return network.source?.isLogin == true ? _platformSaved || local : local;
   }
@@ -295,7 +304,7 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
                           tag: detailTag)
                       ?.favoriteOnPlatform = false;
                   final local = await LocalFavoritesManager()
-                      .find(video.id, FavoriteType(hanimeKey.hashCode));
+                      .find(video.id, const FavoriteType(hanimeSourceId));
                   if (favorite != local.isNotEmpty) {
                     favorite = local.isNotEmpty;
                     update();
@@ -339,7 +348,7 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
       name: video.title,
       coverPath: video.cover,
       author: video.subTitle,
-      type: FavoriteType(hanimeKey.hashCode),
+      type: const FavoriteType(hanimeSourceId),
       tags: video.tags);
   @override
   void tapOnTag(String value, String key) {
@@ -386,12 +395,24 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
             child: SizedBox(
                 width: width,
                 height: height,
-                child: Hero(
-                    tag: 'image$tag',
-                    child: AnimatedImage(
-                        image: CachedImageProvider(cover!,
-                            headers: hanimeImageHeaders),
-                        fit: BoxFit.contain)))));
+                child: Stack(fit: StackFit.expand, children: [
+                  Hero(
+                      tag: 'image$tag',
+                      child: AnimatedImage(
+                          image: CachedImageProvider(cover!,
+                              headers: hanimeImageHeaders),
+                          fit: BoxFit.contain)),
+                  Positioned(
+                      left: 8,
+                      top: 8,
+                      child: IconButton.filledTonal(
+                          key: const Key('hanime-cover-play'),
+                          tooltip: '播放',
+                          onPressed: opening || video.sources.isEmpty
+                              ? null
+                              : () => unawaited(onPlay()),
+                          icon: const Icon(Icons.play_arrow)))
+                ]))));
   }
 
   Widget _section(String title, List<HanimeVideoBrief> videos) =>
@@ -403,7 +424,7 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
                     style: Theme.of(context).textTheme.titleMedium))),
         SliverLayoutBuilder(builder: (context, constraints) {
           final columns =
-              (constraints.crossAxisExtent / 260).floor().clamp(1, 5);
+              (constraints.crossAxisExtent / 260).floor().clamp(2, 5);
           final width =
               (constraints.crossAxisExtent - 32 - (columns - 1) * 16) / columns;
           return SliverPadding(

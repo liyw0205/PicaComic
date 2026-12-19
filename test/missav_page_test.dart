@@ -36,16 +36,18 @@ class _FixtureAdapter implements HttpClientAdapter {
 }
 
 class _FavoritesNetwork extends MissAvNetwork {
-  _FavoritesNetwork(ComicSource source)
+  _FavoritesNetwork(ComicSource source,
+      {this.videos = const [
+        MissAvVideoBrief(id: 'ssis-001', title: 'Saved fixture', cover: '')
+      ]})
       : super.forTesting(source: source, dioFactory: (options) => Dio(options));
+  final List<MissAvVideoBrief> videos;
   int removals = 0;
   @override
   Future<Res<List<MissAvVideoBrief>>> getList(String path, int page,
           {Map<String, String> query = const {},
           CancelToken? cancelToken}) async =>
-      const Res(
-          [MissAvVideoBrief(id: 'ssis-001', title: 'Saved fixture', cover: '')],
-          subData: 1);
+      Res(videos, subData: 1);
   @override
   Future<Res<bool>> mutateFavorite(String id, bool add) async {
     expect(add, isFalse);
@@ -243,15 +245,25 @@ void main() {
       (tester) async {
     var favoriteStateRequests = 0;
     const coverUrl = 'https://images.example.test/cover.jpg';
+    const previewUrl = 'https://images.example.test/preview.gif';
     final recorder = ui.PictureRecorder();
     ui.Canvas(recorder).drawColor(Colors.red, ui.BlendMode.src);
     final picture = recorder.endRecording();
     final image = await picture.toImage(16, 9);
     picture.dispose();
+    final previewRecorder = ui.PictureRecorder();
+    ui.Canvas(previewRecorder).drawColor(Colors.green, ui.BlendMode.src);
+    final previewPicture = previewRecorder.endRecording();
+    final previewImage = await previewPicture.toImage(16, 9);
+    previewPicture.dispose();
     PaintingBinding.instance.imageCache.putIfAbsent(
         const CachedImageProvider(coverUrl),
         () => OneFrameImageStreamCompleter(
             Future.value(ImageInfo(image: image))));
+    PaintingBinding.instance.imageCache.putIfAbsent(
+        const CachedImageProvider(previewUrl),
+        () => OneFrameImageStreamCompleter(
+            Future.value(ImageInfo(image: previewImage))));
     addTearDown(() {
       PaintingBinding.instance.imageCache
         ..clear()
@@ -278,6 +290,8 @@ void main() {
         home: MissAvVideoPage(
             id: 'https://missav.ai/dm26/en/ssis-001',
             cover: coverUrl,
+            previewUrl: previewUrl,
+            previewMimeType: 'image/gif',
             network: network)));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
@@ -285,6 +299,7 @@ void main() {
     expect(find.text('Fixture title'), findsOneWidget);
     expect(find.text('收藏'), findsOneWidget);
     expect(find.byKey(const Key('missav-play')), findsOneWidget);
+    expect(find.byKey(const Key('missav-cover-preview')), findsOneWidget);
     final cover =
         tester.widget<GestureDetector>(find.byKey(const Key('missav-cover')));
     expect(cover.onTap, isNotNull);
@@ -293,11 +308,20 @@ void main() {
             (widget) => widget is BaseComicPage<MissAvVideo>),
         findsOneWidget);
     expect(favoriteStateRequests, 0);
+    await tester.ensureVisible(find.byKey(const Key('missav-favorite')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('missav-favorite')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
     expect(favoriteStateRequests, 0);
     expect(find.text('已收藏'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('missav-cover')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('missav-cover-preview')));
+    await tester.pump();
+    expect(find.byKey(const Key('missav-cover-gif-preview')), findsOneWidget);
+    expect(find.byKey(const Key('missav-play')), findsOneWidget);
+    expect(find.byType(ShowImagePageWithHero), findsNothing);
     await tester.tap(find.byKey(const Key('missav-cover')));
     await tester.pumpAndSettle();
     expect(find.byType(ShowImagePageWithHero), findsOneWidget);
@@ -510,19 +534,41 @@ void main() {
     });
   }
 
-  testWidgets('home navigation is a visible Chinese tab bar', (tester) async {
-    appdata.appSettings.setComicSourceEnabled(missavKey, false);
-    final network = MissAvNetwork.forTesting(
-        source: source, dioFactory: (options) => Dio(options));
-    await tester
-        .pumpWidget(MaterialApp(home: MissAvBrowsePage(network: network)));
-    await tester.pumpAndSettle();
-    expect(find.byType(TabBar), findsOneWidget);
-    expect(find.byType(DropdownButton<String>), findsNothing);
-    expect(find.text('最近更新'), findsOneWidget);
-    expect(find.text('最新发布'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+  for (final width in [320.0, 1280.0]) {
+    testWidgets('home navigation opens from a compact menu at width $width',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 900);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      appdata.appSettings.setComicSourceEnabled(missavKey, false);
+      final network = MissAvNetwork.forTesting(
+          source: source, dioFactory: (options) => Dio(options));
+      await tester.pumpWidget(MaterialApp(
+          theme: ThemeData(splashFactory: NoSplash.splashFactory),
+          builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(1.5)),
+              child: child!),
+          home: MissAvBrowsePage(network: network)));
+      await tester.pumpAndSettle();
+      expect(find.byType(DropdownButton<String>), findsNothing);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(find.byKey(const Key('missav-navigation-menu')), findsOneWidget);
+      expect(
+          tester.getCenter(find.byKey(const Key('missav-navigation-menu'))).dy,
+          closeTo(
+              tester.getCenter(find.byKey(const Key('missav-refresh'))).dy, 2));
+      expect(find.textContaining('已加载'), findsNothing);
+      await tester.tap(find.byKey(const Key('missav-navigation-menu')));
+      await tester.pumpAndSettle();
+      expect(find.text('主页'), findsOneWidget);
+      expect(find.text('最近更新'), findsOneWidget);
+      expect(find.text('最新发布'), findsOneWidget);
+      expect(find.text('无码流出'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('recent updates retains the home browser request channel',
       (tester) async {
@@ -533,11 +579,36 @@ void main() {
         theme: ThemeData(splashFactory: NoSplash.splashFactory),
         home: MissAvBrowsePage(network: network)));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('最近更新'));
+    await tester.tap(find.byKey(const Key('missav-navigation-menu')));
+    await tester.pumpAndSettle();
+    final updates = find.text('最近更新');
+    await tester.ensureVisible(updates);
+    await tester.tap(updates);
     await tester.pumpAndSettle();
     final body = tester.widget<MissAvBrowseBody>(find.byType(MissAvBrowseBody));
     expect(body.path, '/cn/new');
     expect(body.rendered, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('non-home list filters scroll without a duplicate title',
+      (tester) async {
+    final network = _FavoritesNetwork(source,
+        videos: List.generate(
+            30,
+            (index) => MissAvVideoBrief(
+                id: 'ssis-${index + 1}', title: 'Video $index', cover: '')));
+    await tester.pumpWidget(
+        MaterialApp(home: MissAvBrowsePage(path: '/cn/new', network: network)));
+    await tester.pumpAndSettle();
+    expect(find.text('MissAV'), findsNothing);
+    expect(find.byKey(const Key('missav-sort')).hitTestable(), findsOneWidget);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -650));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('missav-sort')).hitTestable(), findsNothing);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 1000));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('missav-sort')).hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -570,11 +641,14 @@ void main() {
               child: child!),
           home: MissAvVideoPage(id: 'ssis-001', network: network)));
       await tester.pumpAndSettle();
-      expect(find.text('信息'), findsOneWidget);
-      expect(find.text('题材 / Genres'), findsOneWidget);
       expect(find.byKey(const Key('missav-play')), findsOneWidget);
       expect(find.byKey(const Key('missav-download')), findsOneWidget);
       expect(find.byKey(const Key('missav-share')), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('信息'), 250,
+          scrollable: find.byType(Scrollable).first);
+      await tester.pumpAndSettle();
+      expect(find.text('信息'), findsOneWidget);
+      expect(find.text('题材 / Genres'), findsOneWidget);
       final tag = find.text('Virtual reality');
       final previousPlatform = InAppWebViewPlatform.instance;
       InAppWebViewPlatform.instance = MissAvTestWebViewPlatform();

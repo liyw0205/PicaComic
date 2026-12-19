@@ -26,6 +26,8 @@ import 'package:pica_comic/network/picacg_network/models.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/hanime/models.dart';
+import 'package:pica_comic/network/missav/models.dart';
+import 'source_ids.dart';
 import 'package:pica_comic/pages/favorites/main_favorites_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -69,6 +71,13 @@ final class FavoriteType {
           ..add(legacyKey);
       }
     }
+    for (final sourceKey in videoSourceKeys) {
+      if (sourceIdMatches(key, sourceKey)) {
+        keys
+          ..add(sourceIdForKey(sourceKey))
+          ..add(legacySourceId(sourceKey));
+      }
+    }
     return keys.toList();
   }
 
@@ -77,6 +86,9 @@ final class FavoriteType {
       if (key == entry.value || key == entry.key.hashCode) {
         return entry.value;
       }
+    }
+    for (final sourceKey in videoSourceKeys) {
+      if (sourceIdMatches(key, sourceKey)) return sourceIdForKey(sourceKey);
     }
     return key;
   }
@@ -111,7 +123,7 @@ final class FavoriteType {
       return ComicSource.find(key);
     }
     return ComicSource.sources
-        .firstWhereOrNull((element) => element.intKey == key);
+        .firstWhereOrNull((element) => sourceIdMatches(key, element.key));
   }
 
   ComicSource get comicSource =>
@@ -125,8 +137,9 @@ final class FavoriteType {
           comicSourceOrNull?.key;
 
   String get name {
-    if (key == hanimeKey.hashCode) return 'Hanime';
-    if (key == rule34videoKey.hashCode) return 'Rule34Video';
+    if (sourceIdMatches(key, hanimeKey)) return 'Hanime';
+    if (sourceIdMatches(key, rule34videoKey)) return 'Rule34Video';
+    if (sourceIdMatches(key, missavKey)) return 'MissAV';
     if (comicType != ComicType.other) {
       return comicType.name;
     } else {
@@ -162,14 +175,14 @@ class FavoriteItem {
     if (type._canonicalBuiltInKey <= 6 && type._canonicalBuiltInKey >= 0) {
       return true;
     }
-    return ComicSource.sources
-            .firstWhereOrNull((element) => element.intKey == type.key) !=
+    return ComicSource.sources.firstWhereOrNull(
+            (element) => sourceIdMatches(type.key, element.key)) !=
         null;
   }
 
   String toDownloadId() {
     try {
-      if (type.key == rule34videoKey.hashCode && isR34VideoId(target)) {
+      if (sourceIdMatches(type.key, rule34videoKey) && isR34VideoId(target)) {
         return r34DownloadId(target.split('/').first);
       }
       return switch (type.comicType) {
@@ -260,7 +273,7 @@ class FavoriteItem {
   FavoriteItem.custom(CustomComic comic)
       : name = comic.title,
         author = comic.subTitle,
-        type = FavoriteType(comic.sourceKey.hashCode),
+        type = FavoriteType(sourceIdForKey(comic.sourceKey)),
         tags = comic.tags,
         target = comic.id,
         coverPath = comic.cover;
@@ -562,6 +575,20 @@ class LocalFavoritesManager {
         }
       }
       for (final table in tables) {
+        for (final sourceKey in videoSourceKeys) {
+          final legacy = legacySourceId(sourceKey);
+          final stable = sourceIdForKey(sourceKey);
+          if (legacy == stable) continue;
+          final tableName = _identifier(table);
+          _db.execute('''
+            delete from $tableName
+            where type = ? and target in (
+              select target from $tableName where type = ?
+            );
+          ''', [legacy, stable]);
+          _db.execute('update $tableName set type = ? where type = ?',
+              [stable, legacy]);
+        }
         // Folder pages always use this stable ordering. Keeping the index per
         // folder avoids a full table sort as collections grow.
         final indexName =
@@ -570,6 +597,22 @@ class LocalFavoritesManager {
           create index if not exists $indexName
           on ${_identifier(table)}(display_order, target, type);
         ''');
+      }
+      for (final sourceKey in videoSourceKeys) {
+        final legacy = legacySourceId(sourceKey);
+        final stable = sourceIdForKey(sourceKey);
+        if (legacy == stable) continue;
+        _db.execute('''
+          delete from deletions.deleted_items
+          where type = ? and exists (
+            select 1 from deletions.deleted_items current
+            where current.folder_name = deleted_items.folder_name
+              and current.target = deleted_items.target and current.type = ?
+          );
+        ''', [legacy, stable]);
+        _db.execute(
+            'update deletions.deleted_items set type = ? where type = ?',
+            [stable, legacy]);
       }
       if ((_db.select('PRAGMA user_version;').single[0] as int) < 2) {
         _db.execute('PRAGMA user_version = 2;');
@@ -1260,7 +1303,7 @@ class LocalFavoritesManager {
     try {
       var file = (await (ImageManager().getImage(
                   comic.coverPath,
-                  comic.type.key == hanimeKey.hashCode
+                  sourceIdMatches(comic.type.key, hanimeKey)
                       ? hanimeImageHeaders
                       : null))
               .last)
@@ -1300,7 +1343,7 @@ class LocalFavoritesManager {
         await EhNetwork().getCookies(false);
       }
       var res = await (ImageManager().getImage(item.coverPath, {
-        if (item.type.key == hanimeKey.hashCode) ...hanimeImageHeaders,
+        if (sourceIdMatches(item.type.key, hanimeKey)) ...hanimeImageHeaders,
         if (item.type == FavoriteType.ehentai) "cookie": EhNetwork().cookiesStr,
         if (item.type == FavoriteType.hitomi) "Referer": "https://hitomi.la/"
       }).last);

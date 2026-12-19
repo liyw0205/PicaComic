@@ -41,10 +41,58 @@ const video = {
   getBoundingClientRect: () => ({left: 10, right: 910, top: 20, bottom: 520, width: 900, height: 500}),
 };
 video.closest = (selector) => selector === '.plyr' ? uiHost : null;
+const makeElement = tag => ({
+  tagName: tag.toUpperCase(), attributes: new Map(), children: [], listeners: new Map(),
+  style: (() => {
+    const properties = new Map();
+    return {
+      setProperty(name, value, priority = '') {properties.set(name, {value, priority});},
+      getPropertyValue(name) {return properties.get(name)?.value || '';},
+      getPropertyPriority(name) {return properties.get(name)?.priority || '';},
+      removeProperty(name) {properties.delete(name);},
+    };
+  })(),
+  setAttribute(name, value) {this.attributes.set(name, value);},
+  getAttribute(name) {return this.attributes.get(name) ?? null;},
+  removeAttribute(name) {this.attributes.delete(name);},
+  appendChild(child) {this.insertBefore(child, null);},
+  insertBefore(child, reference) {
+    if (child === reference) return;
+    if (child.parentElement) {
+      const old = child.parentElement.children;
+      old.splice(old.indexOf(child), 1);
+    }
+    const index = reference === null ? this.children.length : this.children.indexOf(reference);
+    assert.notEqual(index, -1, 'the insertion target must be a direct child');
+    this.children.splice(index, 0, child); child.parentElement = this;
+  },
+  get nextSibling() {
+    const siblings = this.parentElement?.children || [];
+    return siblings[siblings.indexOf(this) + 1] || null;
+  },
+  querySelector(selector) {
+    const matches = node => selector.split(',').some(part => {
+      const attr = part.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+      if (attr) return node.attributes.has(attr[1]) && (attr[2] === undefined || node.getAttribute(attr[1]) === attr[2]);
+      const inputType = part.match(/^input\[type="([^"]+)"\]$/);
+      if (inputType) return node.tagName === 'INPUT' && node.getAttribute('type') === inputType[1];
+      return part.startsWith('.') && (node.className || '').split(' ').includes(part.slice(1));
+    });
+    for (const child of this.children) {
+      if (matches(child)) return child;
+      const nested = child.querySelector(selector);
+      if (nested) return nested;
+    }
+    return null;
+  },
+  contains(child) {return child === this || this.children.some(node => node.contains(child));},
+  addEventListener(name, callback) {this.listeners.set(name, callback);},
+  remove() {},
+});
 const host = {
+  ...makeElement('div'),
   getBoundingClientRect: () => video.getBoundingClientRect(),
-  style: { setProperty() {} },
-  parentElement: null,
+  dataset: {},
   addEventListener(name, callback, options) {
     if (!options?.capture) return;
     hostRegistrations++;
@@ -72,7 +120,7 @@ class Hls {}
 Hls.Events = { ERROR: 'error', MANIFEST_PARSED: 'manifest' };
 Hls.ErrorTypes = { NETWORK_ERROR: 'networkError', MEDIA_ERROR: 'mediaError' };
 class Plyr {
-  constructor(media) { this.media = media; }
+  constructor(media, config) { this.media = media; this.config = config; }
 }
 const context = {
   location: { origin: 'https://missav.ai', href: 'https://missav.ai/cn/ssis-001' },
@@ -80,7 +128,7 @@ const context = {
     title: 'MissAV',
     readyState: 'complete',
     head: { appendChild() {} },
-    createElement: () => ({ style: { setProperty() {} }, textContent: '', remove() {} }),
+    createElement: makeElement,
     querySelector: (selector) => selector === 'video.player' ? video : null,
     querySelectorAll: () => [],
     addEventListener(name, callback) { documentHandlers.set(name, callback); },
@@ -189,6 +237,51 @@ vm.runInNewContext(script('missAvBrowseSnapshot'), {
 });
 assert.equal(thumbnailAttrs['data-pica-preview'], 'https://cdn.example/preview.gif',
   'hover-only videos inside Alpine templates must retain a preview before template removal');
+
+const titleLink = {
+  pathname: '/cn/first-001',
+  textContent: 'First recommendation title',
+  getAttribute: name => name === 'href' ? '/cn/first-001' : null,
+};
+const thumbnailLink = {
+  pathname: '/cn/first-001',
+  textContent: '',
+  getAttribute: name => name === 'href' ? '/cn/first-001' : null,
+};
+const nestedLinks = [thumbnailLink];
+const thumbnail = {parentElement: null,
+  querySelectorAll: selector => selector === 'a[href]' ? nestedLinks : [],
+};
+const thumbWrap = {parentElement: null,
+  querySelectorAll: selector => selector === 'a[href]' ? nestedLinks : [],
+  querySelector: selector => selector === 'video' ? previewVideo : null,
+  cloneNode: () => ({
+    setAttribute() {},
+    querySelectorAll: () => [],
+    get outerHTML() { return '<article>First recommendation title</article>'; },
+  }),
+};
+const recommendationCard = {
+  querySelectorAll: selector => selector === '.thumbnail.group' ? [thumbnail] :
+    selector === 'a[href]' ? [...nestedLinks, titleLink] : [],
+  querySelector: selector => selector === 'video' ? previewVideo : null,
+  cloneNode: () => ({
+    setAttribute() {},
+    querySelectorAll: () => [],
+    get outerHTML() { return '<article>First recommendation title</article>'; },
+  }),
+};
+thumbnail.parentElement = thumbWrap;
+thumbWrap.parentElement = recommendationCard;
+const titledSnapshot = JSON.parse(vm.runInNewContext(script('missAvBrowseSnapshot'), {
+  ...browseContext,
+  document: {
+    ...browseContext.document,
+    querySelectorAll: selector => selector === '.thumbnail.group' ? [thumbnail] : [],
+  },
+}));
+assert.match(titledSnapshot.html, /First recommendation title/,
+  'a detail recommendation snapshot must include the title sibling outside its thumbnail');
 
 for (const name of ['missAvBrowseSnapshot', 'missAvPlayerBootstrap']) {
   const gateway = JSON.parse(vm.runInNewContext(script(name), {
@@ -387,6 +480,8 @@ video.playCalls = 0;
 const initialized = evaluate('missAvPlayerBootstrap');
 assert.equal(initialized.initialized, true);
 assert.deepEqual(initialized.qualities, [480, 720]);
+assert.equal(context.window.player.config.hideControls, false,
+  'Plyr must leave auto-hide timing to the shared 15-second control timer');
 assert.deepEqual(engine.loadCalls, [context.source]);
 assert.deepEqual(engine.attachCalls, [video]);
 assert.equal(evaluate('missAvPlayerBootstrap').initialized, true);
@@ -447,13 +542,48 @@ const press = (x, overrides = {}) => gestureHandlers.get('pointerdown')(event(x,
 const release = (x, overrides = {}) => gestureHandlers.get('pointerup')(event(x, overrides));
 const tap = (x) => { press(x); advance(25); release(x); advance(100); };
 const resetGestures = () => context.window.__picaMissAvPlayer.restoreSpeed();
+const playbackButton = host.querySelector('[data-pica-playback-toggle]');
+assert.ok(playbackButton, 'the web player adds a centered playback state button');
+assert.equal(playbackButton.textContent, 'Ⅱ');
+video.paused = false;
+advance(15000);
+assert.equal(playbackButton.hidden, true, 'controls hide the button while video plays');
+tap(810);
+assert.equal(playbackButton.hidden, false, 'a single tap shows the controls and button');
+tap(100);
+assert.equal(playbackButton.hidden, true, 'a tap outside the button hides the controls');
+tap(810);
+tap(810);
+assert.equal(playbackButton.hidden, true,
+  'a second quick tap hides controls even when the pair is also a seek gesture');
+tap(810);
+advance(14000);
+assert.equal(playbackButton.hidden, false, 'controls stay visible for 15 seconds');
+advance(1000);
+assert.equal(playbackButton.hidden, true, 'controls auto-hide after 15 seconds');
+video.paused = false;
+const playbackTarget = {
+  closest: selector => selector.includes('data-pica-playback-toggle') ? playbackButton : null,
+};
+const tapPlaybackButton = () => {
+  press(460, {target: playbackTarget});
+  advance(25);
+  release(460, {target: playbackTarget});
+  advance(100);
+};
+const pausesBeforeButtonDoubleTap = video.pauseCalls;
+tapPlaybackButton(); tapPlaybackButton();
+assert.equal(video.paused, true, 'double tapping the playback button pauses once');
+assert.equal(video.pauseCalls, pausesBeforeButtonDoubleTap + 1);
+advance(4000);
 video.currentTime = 30;
 resetGestures();
 tap(810);
 assert.equal(video.currentTime, 30, 'one tap does not seek');
+const seeksBeforeTapSequence = evaluate('missAvPlayerBootstrap').seekRevision;
 for (let i = 1; i < 10; i++) tap(810);
 assert.equal(video.currentTime, 120, 'ten consecutive right taps seek forward 90 seconds');
-assert.equal(evaluate('missAvPlayerBootstrap').seekRevision, 9);
+assert.equal(evaluate('missAvPlayerBootstrap').seekRevision, seeksBeforeTapSequence + 9);
 resetGestures();
 tap(110); tap(110);
 assert.equal(video.currentTime, 110);
@@ -573,12 +703,16 @@ for (const name of ['click', 'dblclick']) {
   const input = event(460);
   gestureHandlers.get(name)(input);
   assert.equal(input.prevented, true, `${name} cannot invoke Plyr fullscreen or an extra pause`);
-  const controlInput = event(460, {target: {closest: selector => selector.includes('overlaid') ? null : ({})}});
+  const controlInput = event(460, {target: {closest: selector =>
+    selector.includes('overlaid') || selector.includes('data-pica-playback-toggle')
+      ? null
+      : ({})}});
   gestureHandlers.get(name)(controlInput);
   assert.equal(controlInput.prevented, false, 'player controls keep their default behavior');
   assert.equal(controlInput.stopped, false, 'capture handlers must let events reach player control buttons');
 }
-assert.equal(timers.size, 0, 'gestures leave no hold timer behind');
+assert.equal([...timers.values()].filter(timer => timer.at - clock <= 450).length, 0,
+  'gestures leave no hold timer behind');
 const previousRegistrations = hostRegistrations;
 evaluate('missAvPlayerBootstrap');
 assert.equal(hostRegistrations, previousRegistrations, 'polling does not duplicate gesture listeners');
@@ -591,54 +725,6 @@ video.currentTime = 30;
 resetGestures(); tap(810); tap(810);
 assert.equal(video.currentTime, 40, 'gestures survive a late player wrapper');
 
-const makeElement = tag => ({
-  tagName: tag.toUpperCase(), attributes: new Map(), children: [], listeners: new Map(),
-  style: (() => {
-    const properties = new Map();
-    return {
-      setProperty(name, value, priority = '') {properties.set(name, {value, priority});},
-      getPropertyValue(name) {return properties.get(name)?.value || '';},
-      getPropertyPriority(name) {return properties.get(name)?.priority || '';},
-      removeProperty(name) {properties.delete(name);},
-    };
-  })(),
-  setAttribute(name, value) {this.attributes.set(name, value);},
-  getAttribute(name) {return this.attributes.get(name) ?? null;},
-  removeAttribute(name) {this.attributes.delete(name);},
-  appendChild(child) {this.insertBefore(child, null);},
-  insertBefore(child, reference) {
-    if (child === reference) return;
-    if (child.parentElement) {
-      const old = child.parentElement.children;
-      old.splice(old.indexOf(child), 1);
-    }
-    const index = reference === null ? this.children.length : this.children.indexOf(reference);
-    assert.notEqual(index, -1, 'the insertion target must be a direct child');
-    this.children.splice(index, 0, child); child.parentElement = this;
-  },
-  get nextSibling() {
-    const siblings = this.parentElement?.children || [];
-    return siblings[siblings.indexOf(this) + 1] || null;
-  },
-  querySelector(selector) {
-    const matches = node => selector.split(',').some(part => {
-      const attr = part.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
-      if (attr) return node.attributes.has(attr[1]) && (attr[2] === undefined || node.getAttribute(attr[1]) === attr[2]);
-      const inputType = part.match(/^input\[type="([^"]+)"\]$/);
-      if (inputType) return node.tagName === 'INPUT' && node.getAttribute('type') === inputType[1];
-      return part.startsWith('.') && (node.className || '').split(' ').includes(part.slice(1));
-    });
-    for (const child of this.children) {
-      if (matches(child)) return child;
-      const nested = child.querySelector(selector);
-      if (nested) return nested;
-    }
-    return null;
-  },
-  contains(child) {return child === this || this.children.some(node => node.contains(child));},
-  addEventListener(name, callback) {this.listeners.set(name, callback);},
-  remove() {},
-});
 const bar = makeElement('div'), nativeRewind = makeElement('button');
 nativeRewind.setAttribute('data-plyr', 'rewind');
 const progress = makeElement('div'), mute = makeElement('button'), volume = makeElement('div');
@@ -668,7 +754,8 @@ bar.querySelector = selector => {
 context.document.head.appendChild = () => {};
 context.document.createElement = makeElement;
 context.document.createElementNS = (_, tag) => makeElement(tag);
-uiHost = {...host, querySelector: selector => selector === '.plyr__controls' ? bar : null};
+uiHost = {...host, querySelector: selector =>
+  selector === '.plyr__controls' ? bar : host.querySelector(selector)};
 evaluate('missAvPlayerBootstrap');
 evaluate('missAvPlayerBootstrap');
 const transportRow = bar.querySelector('[data-pica-transport-row]');

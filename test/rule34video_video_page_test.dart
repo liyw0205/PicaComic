@@ -12,6 +12,7 @@ import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/rule34video_state.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
@@ -235,6 +236,8 @@ void main() {
     expect(find.text('Fixture video'), findsOneWidget);
     expect(find.byType(CustomScrollView), findsOneWidget);
     for (final label in ['Uploader', 'Artist', 'Category', 'Tag']) {
+      await tester.scrollUntilVisible(find.text(label), 160,
+          scrollable: find.byType(Scrollable).first);
       expect(find.text(label), findsOneWidget);
     }
     expect(history.count(), 0);
@@ -358,6 +361,8 @@ video_url_text: '720p', preview_url: '' };</script>'''));
         artists: const [R34Link('Artist', '/artist/fixture/')],
         tags: const [R34Link('Tag', '/tags/fixture/')]));
     await mount(tester);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -160));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('r34-detail-favorite')));
     await tester.pumpAndSettle();
     await Future<void>.delayed(const Duration(milliseconds: 30));
@@ -370,7 +375,7 @@ video_url_text: '720p', preview_url: '' };</script>'''));
     await waitFor(() => favorites.getAllComics('视频').isNotEmpty);
     await DataMaintenance.waitForIdle();
     final rows = favorites.getAllComics('视频');
-    expect(rows.single.type.key, rule34videoKey.hashCode);
+    expect(rows.single.type.key, rule34videoSourceId);
     expect(rows.single.target, '42/fixture');
     expect(rows.single.author, 'Artist');
     expect(rows.single.tags, ['Artist', 'Tag']);
@@ -382,6 +387,7 @@ video_url_text: '720p', preview_url: '' };</script>'''));
       'download controls enqueue one original video task with selected quality',
       (tester) async {
     await mount(tester);
+    await tester.ensureVisible(find.byKey(const Key('r34-detail-download')));
     final quality = tester.widget<DropdownButton<String>>(
         find.byKey(const Key('r34-download-quality')));
     quality.onChanged!('720p');
@@ -449,6 +455,23 @@ video_url_text: '720p', preview_url: '' };</script>'''));
     await tester.pumpAndSettle();
     expect(platform.seeks.first.$2.inSeconds, 20);
     expect(platform.speeds.last.$2, 1.5);
+    final videoRect =
+        tester.getRect(find.byKey(const ValueKey('native-player-1')));
+    final gestureRect =
+        tester.getRect(find.byKey(const Key('r34-video-gestures')));
+    final videoTap = Offset(gestureRect.left + 8, gestureRect.top + 8);
+    await tester.tapAt(videoTap);
+    await tester.pump();
+    expect(find.byKey(const Key('r34-seek')), findsNothing);
+    expect(tester.getRect(find.byKey(const ValueKey('native-player-1'))),
+        videoRect,
+        reason: 'hiding the overlay must not resize the video');
+    await tester.tapAt(videoTap);
+    await tester.pump();
+    expect(find.byKey(const Key('r34-seek')), findsOneWidget);
+    expect(tester.getRect(find.byKey(const ValueKey('native-player-1'))),
+        videoRect,
+        reason: 'showing the overlay must not shift the video upward');
     await tester.tap(find.byKey(const Key('r34-fullscreen')));
     tester.view.physicalSize = const Size(844, 390);
     await tester.pumpAndSettle();

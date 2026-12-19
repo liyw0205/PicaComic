@@ -9,6 +9,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/history_widget.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/tools/atomic_file.dart';
 
 void main() {
@@ -156,6 +157,18 @@ void main() {
       final entry =
           HistoryWidgetEntry.fromHistory(reading('id-$type', 1, type: type));
       expect(entry.identity.sourceKey, keys[type + 1]);
+    }
+  });
+
+  test('video source identities resolve stable and legacy IDs consistently',
+      () {
+    for (final key in videoSourceKeys) {
+      final stable = sourceIdForKey(key);
+      final legacy = legacySourceId(key);
+      expect(sourceKeyForId(stable), key);
+      expect(sourceKeyForId(legacy), key);
+      expect(sourceIdMatches(stable, key), isTrue);
+      expect(sourceIdMatches(legacy, key), isTrue);
     }
   });
 

@@ -15,6 +15,7 @@ import 'package:pica_comic/network/hanime/models.dart';
 import 'package:pica_comic/pages/hanime/video_page.dart';
 import 'package:pica_comic/tools/time.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/foundation/log.dart';
 import '../base.dart';
 import '../foundation/app.dart';
@@ -211,9 +212,9 @@ class _HistoryPageState extends State<HistoryPage> {
           0,
           history.cover.isNotEmpty
               ? history.cover
-              : history.type.value == missavKey.hashCode ||
-                      history.type.value == hanimeKey.hashCode ||
-                      history.type.value == rule34videoKey.hashCode
+              : sourceIdMatches(history.type.value, missavKey) ||
+                      sourceIdMatches(history.type.value, hanimeKey) ||
+                      sourceIdMatches(history.type.value, rule34videoKey)
                   ? ''
                   : getJmCoverUrl(history.target),
           history.target,
@@ -231,12 +232,13 @@ class _HistoryPageState extends State<HistoryPage> {
           subTitle_: comic.author,
           badgeName: history.type.name,
           headers: {
-            if (history.type.value == hanimeKey.hashCode) ...hanimeImageHeaders,
-            if (history.type.value == rule34videoKey.hashCode) ...{
+            if (sourceIdMatches(history.type.value, hanimeKey))
+              ...hanimeImageHeaders,
+            if (sourceIdMatches(history.type.value, rule34videoKey)) ...{
               'User-Agent': webUA,
               'Referer': 'https://rule34video.com/',
             },
-            if (history.type.value == missavKey.hashCode) ...{
+            if (sourceIdMatches(history.type.value, missavKey)) ...{
               'User-Agent':
                   ComicSource.find(missavKey)?.data['userAgent'] as String? ??
                       webUA,
@@ -358,7 +360,7 @@ Future<void> toComicPageWithHistory(
     await context.to<void>(() => LocalBookPage(history.target));
     return;
   }
-  if (history.type.value == rule34videoKey.hashCode) {
+  if (sourceIdMatches(history.type.value, rule34videoKey)) {
     final id = r34HistoryVideoId(history.target);
     if (id == null) return;
     final local = await findR34DownloadedVideo(id);
@@ -375,7 +377,7 @@ Future<void> toComicPageWithHistory(
         cover: history.cover));
     return;
   }
-  if (history.type.value == missavKey.hashCode) {
+  if (sourceIdMatches(history.type.value, missavKey)) {
     final id = missAvHistoryVideoId(history.target);
     if (id == null) return;
     if (ComicSource.find(missavKey) == null) {
@@ -385,7 +387,7 @@ Future<void> toComicPageWithHistory(
     await context.to<void>(() => MissAvVideoPage(id: id, cover: history.cover));
     return;
   }
-  if (history.type.value == hanimeKey.hashCode) {
+  if (sourceIdMatches(history.type.value, hanimeKey)) {
     final id = hanimeHistoryId(history.target);
     if (id == null) return;
     if (ComicSource.find(hanimeKey) == null) {

@@ -32,6 +32,7 @@ final missav = ComicSource.named(
     addOrDelFavorite: _missavMutateFavorite,
     overridePageBuilder: _missavFavoritePage,
   ),
+  loadComicInfo: _missavComicInfo,
   account: AccountConfig.named(
     allowReLogin: false,
     registerWebsite: '${MissAvNetwork.baseUrl}${MissAvNetwork.homePath}',
@@ -124,6 +125,31 @@ Future<Res<List<MissAvVideoBrief>>> _missavFavorites(int page,
     return Future.value(const Res.error('Source unavailable'));
   }
   return source.runWithLoginRetry(() => MissAvNetwork().getFavorites(page));
+}
+
+Future<Res<ComicInfoData>> _missavComicInfo(String id) async {
+  final result = await MissAvNetwork().getDetail(id, alternateNames: true);
+  if (result.error) return Res.fromErrorRes(result);
+  final video = result.data;
+  final tags = <String, List<String>>{};
+  for (final link in video.links) {
+    final group = MissAvSite.relationNames[link.kind] ?? '相关';
+    (tags[group] ??= <String>[]).add(link.bilingualName);
+  }
+  return Res(ComicInfoData(
+    video.brief.title,
+    video.brief.info,
+    video.brief.cover,
+    video.description,
+    tags,
+    null,
+    null,
+    null,
+    0,
+    video.recommendations,
+    missavKey,
+    video.brief.id,
+  ));
 }
 
 Future<Res<bool>> _missavMutateFavorite(

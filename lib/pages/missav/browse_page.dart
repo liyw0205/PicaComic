@@ -69,117 +69,58 @@ class _MissAvBrowsePageState extends State<MissAvBrowsePage> {
     super.dispose();
   }
 
-  Future<void> _languageChanged(String value) async {
-    await stopMissAvPreview();
-    if (!mounted) return;
-    await _network.setLanguage(value);
-    if (!mounted || !_network.available) return;
-    setState(() {
-      _path = _network.sitePath(_path);
-      _navigation = [];
-    });
-  }
-
-  Future<void> _search() async {
-    final keyword = await showDialog<String>(
-        context: context, builder: (_) => const _MissAvSearchDialog());
-    if (!mounted || keyword == null || keyword.trim().isEmpty) return;
-    await _openPage((_) => MissAvBrowsePage(
-        title: keyword.trim(),
-        path: _network
-            .sitePath('/cn/search/${Uri.encodeComponent(keyword.trim())}'),
-        rendered: true,
-        network: _network));
-  }
-
-  Future<void> _openPage(WidgetBuilder builder) async {
-    await stopMissAvPreview();
-    if (!mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder: builder));
-  }
-
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(widget.title), actions: [
-          MissAvLanguageButton(
-              network: _network,
-              onChanged: (value) => unawaited(_languageChanged(value))),
-          if (!_favorites)
-            IconButton(
-                tooltip: '搜索',
-                icon: const Icon(Icons.search),
-                onPressed: _search),
-          if (!_favorites)
-            IconButton(
-                tooltip: '分类',
-                icon: const Icon(Icons.category_outlined),
-                onPressed: () => unawaited(
-                    _openPage((_) => MissAvCategoryPage(network: _network)))),
-          if (!_favorites)
-            IconButton(
-                tooltip: '收藏',
-                icon: const Icon(Icons.bookmark_border),
-                onPressed: () => unawaited(_openPage((_) => MissAvBrowsePage(
-                    path: _network.sitePath(MissAvNetwork.favoritePath),
-                    title: 'MissAV 收藏',
-                    rendered: true,
-                    network: _network)))),
-        ]),
-        body: Column(children: [
-          if (_homeNavigation) _buildNavigation(),
-          if (!_home && !widget.rendered && !_favorites)
-            Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(children: [
-                  const Icon(Icons.sort),
-                  const SizedBox(width: 8),
-                  Expanded(
-                      child: DropdownButton<String>(
-                          value: _sort,
-                          isExpanded: true,
-                          items: [
-                            const DropdownMenuItem(
-                                value: '', child: Text('默认排序')),
-                            for (final entry
-                                in MissAvNetwork.sortOptions.entries)
-                              DropdownMenuItem(
-                                  value: entry.key, child: Text(entry.value)),
-                          ],
-                          onChanged: (value) {
-                            if (value != null) setState(() => _sort = value);
-                          })),
-                  const SizedBox(width: 16),
-                  Expanded(
-                      child: DropdownButton<String>(
-                          value: _filter,
-                          isExpanded: true,
-                          items: [
-                            const DropdownMenuItem(
-                                value: '', child: Text('全部')),
-                            for (final entry
-                                in MissAvNetwork.filterOptions.entries)
-                              DropdownMenuItem(
-                                  value: entry.key, child: Text(entry.value)),
-                          ],
-                          onChanged: (value) {
-                            if (value != null) setState(() => _filter = value);
-                          })),
-                ])),
-          Expanded(
-              child: MissAvBrowseBody(
-                  key: ValueKey((_path, _sort, _filter)),
-                  network: _network,
-                  path: _path,
-                  rendered: _homeNavigation || widget.rendered,
-                  query: {
-                    if (_sort.isNotEmpty) 'sort': _sort,
-                    if (_filter.isNotEmpty) 'filters': _filter
-                  },
-                  onNavigation: (links) {
-                    if (mounted && links.isNotEmpty)
-                      setState(() => _navigation = links);
-                  })),
-        ]),
+        body: SafeArea(
+          bottom: false,
+          child: MissAvBrowseBody(
+            key: ValueKey((_path, _sort, _filter)),
+            network: _network,
+            path: _path,
+            rendered: _homeNavigation || widget.rendered,
+            query: {
+              if (_sort.isNotEmpty) 'sort': _sort,
+              if (_filter.isNotEmpty) 'filters': _filter
+            },
+            onNavigation: (links) {
+              if (mounted && links.isNotEmpty)
+                setState(() => _navigation = links);
+            },
+            navigationMenu: _homeNavigation ? _buildNavigation() : null,
+            header: !_homeNavigation
+                ? SliverToBoxAdapter(
+                    child: VideoSourceHeader(
+                        title: widget.title,
+                        showTitle: false,
+                        controls: !_home && !widget.rendered && !_favorites
+                            ? VideoSourceFilterWrap(children: [
+                                VideoSourceFilterButton<String>(
+                                    key: const Key('missav-sort'),
+                                    label: '排序',
+                                    icon: Icons.sort,
+                                    value: _sort,
+                                    options: {
+                                      '': '默认排序',
+                                      ...MissAvNetwork.sortOptions,
+                                    },
+                                    onSelected: (value) =>
+                                        setState(() => _sort = value)),
+                                VideoSourceFilterButton<String>(
+                                    key: const Key('missav-site-filter'),
+                                    label: '筛选',
+                                    icon: Icons.filter_alt_outlined,
+                                    value: _filter,
+                                    options: {
+                                      '': '全部',
+                                      ...MissAvNetwork.filterOptions,
+                                    },
+                                    onSelected: (value) =>
+                                        setState(() => _filter = value)),
+                              ])
+                            : null))
+                : null,
+          ),
+        ),
       );
 
   Widget _buildNavigation() {
@@ -190,55 +131,20 @@ class _MissAvBrowsePageState extends State<MissAvBrowsePage> {
             MissAvLink(section.value, _network.sitePath('/cn/${section.key}'),
                 kind: section.key),
     ];
-    final index = links.indexWhere(
-        (link) => MissAvSite.routeKey(link.url) == MissAvSite.routeKey(_path));
-    return DefaultTabController(
-        key: ValueKey(
-            (_network.language, _path, links.map((l) => l.url).join(','))),
-        length: links.length,
-        initialIndex: index < 0 ? 0 : index,
-        child: TabBar(
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            tabs: [for (final link in links) Tab(text: link.name)],
-            onTap: (index) => setState(() {
-                  _path = links[index].url;
-                  _sort = _filter = '';
-                })));
+    return VideoSourceExpandMenu<String>(
+        key: const Key('missav-navigation-menu'),
+        label: '浏览',
+        options: {
+          for (final link in links) MissAvSite.routeKey(link.url): link.name
+        },
+        selected: MissAvSite.routeKey(_path),
+        onSelected: (route) => setState(() {
+              _path = links
+                  .firstWhere((link) => MissAvSite.routeKey(link.url) == route)
+                  .url;
+              _sort = _filter = '';
+            }));
   }
-}
-
-class _MissAvSearchDialog extends StatefulWidget {
-  const _MissAvSearchDialog();
-  @override
-  State<_MissAvSearchDialog> createState() => _MissAvSearchDialogState();
-}
-
-class _MissAvSearchDialogState extends State<_MissAvSearchDialog> {
-  final _controller = TextEditingController();
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-          title: const Text('搜索'),
-          content: TextField(
-              controller: _controller,
-              autofocus: true,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (value) => Navigator.of(context).pop(value)),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: const Text('取消')),
-            FilledButton.icon(
-                onPressed: () => Navigator.of(context).pop(_controller.text),
-                icon: const Icon(Icons.search),
-                label: const Text('搜索')),
-          ]);
 }
 
 class MissAvBrowseBody extends StatefulWidget {
@@ -248,7 +154,9 @@ class MissAvBrowseBody extends StatefulWidget {
       this.network,
       this.query = const {},
       this.header,
+      this.navigationMenu,
       this.onNavigation,
+      this.onCloudflareVerified,
       this.asSliver = false,
       this.excludeVideoId,
       this.initialVideos = const [],
@@ -258,7 +166,9 @@ class MissAvBrowseBody extends StatefulWidget {
   final MissAvNetwork? network;
   final Map<String, String> query;
   final Widget? header;
+  final Widget? navigationMenu;
   final ValueChanged<List<MissAvLink>>? onNavigation;
+  final Future<void> Function()? onCloudflareVerified;
   final bool asSliver;
   final String? excludeVideoId;
   final List<MissAvVideoBrief> initialVideos;
@@ -282,6 +192,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       _reading = false,
       _captured = false,
       _loadingMore = false;
+  bool _verifyingCloudflare = false;
   bool _freshFavoriteCache = false;
   final _favoriteSearch = TextEditingController();
   String _favoriteSort = 'site';
@@ -332,12 +243,11 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
     return values;
   }
 
-  Widget _localFilterBar(int visibleCount) => Padding(
+  Widget _localFilterBar() => Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
       child: Row(children: [
-        Expanded(
-            child: Text('已加载 $visibleCount / ${_videos.length}',
-                maxLines: 1, overflow: TextOverflow.ellipsis)),
+        if (widget.navigationMenu != null) widget.navigationMenu!,
+        const Spacer(),
         PopupMenuButton<MissAvDurationFilter>(
             tooltip: '时长筛选',
             initialValue: _durationFilter,
@@ -378,6 +288,11 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
                       _playbackFilter = MissAvPlaybackFilter.all;
                     }),
             icon: const Icon(Icons.filter_alt_off_outlined)),
+        IconButton(
+            key: const Key('missav-refresh'),
+            tooltip: '刷新',
+            onPressed: _network.available ? () => unawaited(_refresh()) : null,
+            icon: const Icon(Icons.refresh)),
       ]));
 
   @override
@@ -464,7 +379,8 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
         }
         _recordSnapshot(snapshot);
         final document = gate.inspect(snapshot);
-        if (document == MissAvDocumentState.challenge) {
+        if (document == MissAvDocumentState.challenge ||
+            snapshot['widget'] == true) {
           _fail(CloudflareException(_initialUrl).toString());
           return;
         }
@@ -484,6 +400,11 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
         if (snapshot['cards'] is int &&
             snapshot['cards'] > 0 &&
             values.isEmpty) {
+          if (DateTime.now().difference(started) <
+              const Duration(seconds: 10)) {
+            await Future<void>.delayed(const Duration(milliseconds: 500));
+            continue;
+          }
           _fail('无法解析相关推荐，请重试');
           return;
         }
@@ -772,6 +693,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       final values = MissAvParser.videoList(snapshot['html'] as String? ?? '',
           pageUrl: url);
       if (count > 0 && values.isEmpty) {
+        if (elapsed < const Duration(seconds: 10)) return;
         _fail('无法解析影片列表');
         return;
       }
@@ -1036,6 +958,46 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
   void _retry() =>
       unawaited(widget.rendered ? _refresh() : _load(reset: _videos.isEmpty));
 
+  CloudflareException? get _cloudflareChallenge {
+    final detected = CloudflareException.fromString(_error ?? '');
+    if (detected != null) return detected;
+    if (widget.asSliver &&
+        widget.rendered &&
+        widget.onCloudflareVerified != null &&
+        _error?.contains('超时') == true &&
+        _initialUrl.isNotEmpty) {
+      return CloudflareException(_initialUrl);
+    }
+    return null;
+  }
+
+  bool get _needsCloudflareVerification => _cloudflareChallenge != null;
+
+  Future<void> _verifyCloudflare() async {
+    final challenge = _cloudflareChallenge;
+    if (challenge == null || _verifyingCloudflare) return;
+    setState(() => _verifyingCloudflare = true);
+    var verified = false;
+    try {
+      await passCloudflare(challenge, () => verified = true);
+    } finally {
+      if (mounted) setState(() => _verifyingCloudflare = false);
+    }
+    if (!mounted || !verified) return;
+    final refresh = widget.onCloudflareVerified;
+    if (refresh != null) {
+      await refresh();
+    } else {
+      _retry();
+    }
+  }
+
+  Widget _cloudflareButton() => TextButton.icon(
+      onPressed:
+          _verifyingCloudflare ? null : () => unawaited(_verifyCloudflare()),
+      icon: const Icon(Icons.verified_user_outlined),
+      label: Text(_verifyingCloudflare ? '正在验证' : '网页验证'));
+
   Future<void> _login() async {
     await loginMissAv(context, _network);
     if (mounted && _network.available) await _refresh();
@@ -1115,12 +1077,15 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
             child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: _error != null
-                    ? SizedBox(
-                        height: 180,
-                        child: NetworkError(
-                            message: _error!,
-                            retry: _network.available ? _retry : null,
-                            withAppbar: false))
+                    ? Column(children: [
+                        SizedBox(
+                            height: _needsCloudflareVerification ? 132 : 180,
+                            child: NetworkError(
+                                message: _error!,
+                                retry: _network.available ? _retry : null,
+                                withAppbar: false)),
+                        if (_needsCloudflareVerification) _cloudflareButton(),
+                      ])
                     : _loading
                         ? const Center(child: Text('加载推荐中'))
                         : _more
@@ -1153,8 +1118,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
                       slivers: [
                         if (widget.header != null) widget.header!,
                         if (!_favorites)
-                          SliverToBoxAdapter(
-                              child: _localFilterBar(visibleVideos.length)),
+                          SliverToBoxAdapter(child: _localFilterBar()),
                         if (_favorites)
                           SliverToBoxAdapter(
                               child: Column(children: [
@@ -1239,13 +1203,17 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
                                 child: _error != null
                                     ? Column(children: [
                                         SizedBox(
-                                            height: 200,
+                                            height: _needsCloudflareVerification
+                                                ? 150
+                                                : 200,
                                             child: NetworkError(
                                                 message: _error!,
                                                 retry: _network.available
                                                     ? _retry
                                                     : null,
                                                 withAppbar: false)),
+                                        if (_needsCloudflareVerification)
+                                          _cloudflareButton(),
                                         if (_error!
                                             .toLowerCase()
                                             .contains('login'))
@@ -1440,96 +1408,84 @@ class _MissAvCategoryPageState extends State<MissAvCategoryPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-      appBar: AppBar(title: const Text('MissAV 分类'), actions: [
-        IconButton(
-            tooltip: '刷新当前分类',
-            onPressed: _loading ? null : () => unawaited(_load()),
-            icon: const Icon(Icons.refresh)),
-        MissAvLanguageButton(
-            network: _network,
-            onChanged: (value) => unawaited(_languageChanged(value))),
-      ]),
-      body: Column(children: [
-        Padding(
-            padding: const EdgeInsets.all(12),
-            child: SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(
-                      value: 'genres',
-                      icon: Icon(Icons.label_outline),
-                      label: Text('题材')),
-                  ButtonSegment(
-                      value: 'makers',
-                      icon: Icon(Icons.business_outlined),
-                      label: Text('制作商')),
-                  ButtonSegment(
-                      value: 'actresses',
-                      icon: Icon(Icons.person_outline),
-                      label: Text('演员')),
-                ],
-                selected: {
-                  _kind
-                },
-                onSelectionChanged: (values) {
-                  _kind = values.single;
-                  _showLocal();
-                })),
-        Expanded(
-            child: RefreshIndicator(
-                onRefresh: _load,
-                child: ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    children: [
-                      Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: LayoutBuilder(
-                              builder: (context, constraints) =>
-                                  Wrap(spacing: 8, runSpacing: 8, children: [
-                                    for (final link in _links)
-                                      ConstrainedBox(
-                                          constraints: BoxConstraints(
-                                              maxWidth: constraints.maxWidth),
-                                          child: OutlinedButton(
-                                              key: ValueKey(
-                                                  'missav-category-${MissAvSite.routeKey(link.url)}'),
-                                              style: OutlinedButton.styleFrom(
-                                                  minimumSize:
-                                                      const Size(48, 48),
-                                                  shape: RoundedRectangleBorder(
-                                                      borderRadius: BorderRadius.circular(
-                                                          8))),
-                                              onPressed: () => Navigator.of(context)
-                                                  .push(MaterialPageRoute<void>(
-                                                      builder: (_) => MissAvBrowsePage(
-                                                          path: link.url,
-                                                          title: link.bilingualName,
-                                                          rendered: true,
-                                                          network: _network))),
-                                              child: Text(link.bilingualName))),
-                                  ]))),
-                      Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: _error != null
-                              ? SizedBox(
-                                  height: 180,
-                                  child: NetworkError(
-                                      message: _error!,
-                                      retry: () => unawaited(_failedMore
-                                          ? _load(more: true)
-                                          : _load()),
-                                      withAppbar: false))
-                              : _loading
-                                  ? const Center(
-                                      child: CircularProgressIndicator())
-                                  : _next != null
-                                      ? IconButton(
-                                          tooltip: '下一页',
-                                          icon: const Icon(Icons.expand_more),
-                                          onPressed: () =>
-                                              unawaited(_load(more: true)))
-                                      : _links.isEmpty
-                                          ? const Center(child: Text('目录尚未缓存'))
-                                          : const SizedBox()),
-                    ]))),
-      ]));
+          body: SafeArea(
+        bottom: false,
+        child: RefreshIndicator(
+          onRefresh: _load,
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            children: [
+              VideoSourceHeader(
+                  title: 'MissAV 分类',
+                  actions: [
+                    IconButton(
+                        tooltip: '刷新当前分类',
+                        onPressed: _loading ? null : () => unawaited(_load()),
+                        icon: const Icon(Icons.refresh)),
+                    MissAvLanguageButton(
+                        network: _network,
+                        onChanged: (value) =>
+                            unawaited(_languageChanged(value))),
+                  ],
+                  navigation: WrappingSourceTabs<String>(
+                      labels: const {
+                        'genres': '题材',
+                        'makers': '制作商',
+                        'actresses': '演员',
+                      },
+                      selected: _kind,
+                      onSelected: (value) {
+                        _kind = value;
+                        _showLocal();
+                      })),
+              Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: LayoutBuilder(
+                      builder: (context, constraints) =>
+                          Wrap(spacing: 8, runSpacing: 8, children: [
+                            for (final link in _links)
+                              ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                      maxWidth: constraints.maxWidth),
+                                  child: OutlinedButton(
+                                      key: ValueKey(
+                                          'missav-category-${MissAvSite.routeKey(link.url)}'),
+                                      style: OutlinedButton.styleFrom(
+                                          minimumSize: const Size(48, 48),
+                                          shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(8))),
+                                      onPressed: () => Navigator.of(context)
+                                          .push(MaterialPageRoute<void>(
+                                              builder: (_) => MissAvBrowsePage(
+                                                  path: link.url,
+                                                  title: link.bilingualName,
+                                                  rendered: true,
+                                                  network: _network))),
+                                      child: Text(link.bilingualName))),
+                          ]))),
+              Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: _error != null
+                      ? SizedBox(
+                          height: 180,
+                          child: NetworkError(
+                              message: _error!,
+                              retry: () => unawaited(
+                                  _failedMore ? _load(more: true) : _load()),
+                              withAppbar: false))
+                      : _loading
+                          ? const Center(child: CircularProgressIndicator())
+                          : _next != null
+                              ? IconButton(
+                                  tooltip: '下一页',
+                                  icon: const Icon(Icons.expand_more),
+                                  onPressed: () => unawaited(_load(more: true)))
+                              : _links.isEmpty
+                                  ? const Center(child: Text('目录尚未缓存'))
+                                  : const SizedBox()),
+            ],
+          ),
+        ),
+      ));
 }

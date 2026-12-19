@@ -80,6 +80,8 @@ class MyLogInterceptor implements Interceptor {
                 "This indicates that the server is too busy to respond");
       case DioExceptionType.sendTimeout:
         err = err.copyWith(message: "Send Timeout");
+      case DioExceptionType.transformTimeout:
+        err = err.copyWith(message: "Transform Timeout");
       case DioExceptionType.connectionError:
         err = err.copyWith(message: describeNetworkError(err));
       case DioExceptionType.badCertificate:

@@ -18,6 +18,7 @@ import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/atomic_file.dart';
 import '../base.dart';
 import '../foundation/js_engine.dart';
+import '../foundation/source_ids.dart';
 import '../network/base_comic.dart';
 import '../network/res.dart';
 import 'built_in/ehentai.dart';
@@ -86,7 +87,7 @@ class ComicSource {
       sources.firstWhereOrNull((element) => element.key == key);
 
   static ComicSource? fromIntKey(int key) =>
-      sources.firstWhereOrNull((element) => element.key.hashCode == key);
+      sources.firstWhereOrNull((element) => sourceIdMatches(key, element.key));
 
   static Future<void> init() async {
     for (final source in {...sources, ...builtIn}) {
@@ -150,7 +151,7 @@ class ComicSource {
   final String key;
 
   int get intKey {
-    return key.hashCode;
+    return sourceIdForKey(key);
   }
 
   /// Account config.
@@ -716,7 +717,7 @@ class ComicInfoData with HistoryMixin {
         pages = parsePageCount(json);
 
   @override
-  HistoryType get historyType => HistoryType(sourceKey.hashCode);
+  HistoryType get historyType => HistoryType(sourceIdForKey(sourceKey));
 
   @override
   String get target => comicId;

@@ -461,9 +461,11 @@ class MissAvNetwork {
   Future<Res<MissAvVideo>> getDetail(String id,
       {CancelToken? cancelToken, bool alternateNames = false}) async {
     final selectedLanguage = language;
+    final videoId = missAvHistoryVideoId(id);
+    if (videoId == null) return const Res.error('Invalid MissAV ID');
     String url;
     try {
-      url = sitePath(MissAvVideoUrl.urlFor(id, language: language));
+      url = sitePath(MissAvVideoUrl.urlFor(videoId, language: language));
     } on ArgumentError {
       return const Res.error('Invalid MissAV ID');
     }

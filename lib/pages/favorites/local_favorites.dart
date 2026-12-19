@@ -15,8 +15,12 @@ import 'package:pica_comic/pages/download_page.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/hanime/hanime_network.dart';
 import 'package:pica_comic/network/hanime/models.dart';
+import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/pages/hanime/video_page.dart';
 import 'package:pica_comic/network/rule34video/rule34video_network.dart';
+import 'package:pica_comic/network/missav/missav_network.dart';
+import 'package:pica_comic/pages/missav/video_page.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/pages/rule34video/video_page.dart';
 import 'main_favorites_page.dart';
 import 'reading_mark_editor.dart';
@@ -35,7 +39,7 @@ import '../../network/picacg_network/methods.dart';
 import '../../tools/io_tools.dart';
 
 extension LocalFavoritesExt on FavoriteItem {
-  bool get canDownload => type.key != hanimeKey.hashCode;
+  bool get canDownload => !sourceIdMatches(type.key, hanimeKey);
 
   void addDownload() {
     if (!canDownload) {
@@ -54,7 +58,7 @@ extension LocalFavoritesExt on FavoriteItem {
   }
 
   Future<bool> updateInfo(String folder) async {
-    if (type.key == rule34videoKey.hashCode) {
+    if (sourceIdMatches(type.key, rule34videoKey)) {
       if (!available) return false;
       final res = await Rule34VideoNetwork().getVideo(target);
       if (res.error) return false;
@@ -64,7 +68,15 @@ extension LocalFavoritesExt on FavoriteItem {
           .map((link) => link.name)
           .toList();
       coverPath = res.data.cover;
-    } else if (type.key == hanimeKey.hashCode) {
+    } else if (sourceIdMatches(type.key, missavKey)) {
+      if (!available) return false;
+      final res = await MissAvNetwork().getDetail(target, alternateNames: true);
+      if (res.error) return false;
+      name = res.data.brief.title;
+      author = res.data.brief.info;
+      tags = res.data.links.map((link) => link.bilingualName).toList();
+      coverPath = res.data.brief.cover;
+    } else if (sourceIdMatches(type.key, hanimeKey)) {
       if (!available) return false;
       final res = await HanimeNetwork().getVideo(target);
       if (res.error) return false;
@@ -439,6 +451,8 @@ class LocalFavoriteTile extends ComicTile {
       {this.showFolderInfo = false, this.onLongPressed, this.onTap, super.key});
 
   final FavoriteItem comic;
+  @override
+  bool get videoTile => sourceKeyForId(comic.type.key) != null;
 
   @override
   WorkKey? get markKey => favoriteWorkKey(comic);
@@ -772,7 +786,7 @@ class LocalFavoriteTile extends ComicTile {
     bool cancel = false;
     LoadingDialogController? controller;
     try {
-      if (comic.type.key == hanimeKey.hashCode) {
+      if (sourceIdMatches(comic.type.key, hanimeKey)) {
         if (comic.available) {
           await App.globalContext!.to<void>(
               () => HanimeVideoPage(id: comic.target, cover: comic.coverPath));
@@ -781,13 +795,22 @@ class LocalFavoriteTile extends ComicTile {
         }
         return;
       }
-      if (comic.type.key == rule34videoKey.hashCode) {
+      if (sourceIdMatches(comic.type.key, rule34videoKey)) {
         final local = await findR34DownloadedVideo(comic.target);
         if (local != null) {
           await local.read();
         } else if (comic.available) {
           await App.globalContext!
               .to<void>(() => R34VideoPage(id: comic.target));
+        } else {
+          showToast(message: '无效的漫画'.tl);
+        }
+        return;
+      }
+      if (sourceIdMatches(comic.type.key, missavKey)) {
+        if (comic.available) {
+          await App.globalContext!.to<void>(
+              () => MissAvVideoPage(id: comic.target, cover: comic.coverPath));
         } else {
           showToast(message: '无效的漫画'.tl);
         }
@@ -1311,7 +1334,11 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
                   return GridView(
                     key: _key,
                     controller: _scrollController,
-                    gridDelegate: SliverGridDelegateWithComics(),
+                    gridDelegate: SliverGridDelegateWithComics.forVideos(
+                        comics.every(
+                            (item) => sourceKeyForId(item.type.key) != null),
+                        textScale:
+                            MediaQuery.textScalerOf(context).scale(14) / 14),
                     children: children,
                   );
                 },
@@ -1379,7 +1406,7 @@ Future<void> checkFolder(String name) async {
             available = false;
           }
         default:
-          final res = comic.type.key == hanimeKey.hashCode
+          final res = sourceIdMatches(comic.type.key, hanimeKey)
               ? await HanimeNetwork().getVideo(comic.target)
               : await comic.type.comicSource.loadComicInfo!(comic.target);
           if (res.error && !res.errorMessageWithoutNull.contains("404")) {

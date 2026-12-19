@@ -7,6 +7,7 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:video_player/video_player.dart';
@@ -31,6 +32,8 @@ class MissAvVideoTile extends ComicTile {
       {required this.video, this.addonMenuOptions, super.key});
   final MissAvVideoBrief video;
   @override
+  bool get videoTile => true;
+  @override
   final List<ComicTileMenuOption>? addonMenuOptions;
   @override
   String get title => video.title;
@@ -43,21 +46,28 @@ class MissAvVideoTile extends ComicTile {
   @override
   String get comicID => video.id;
   @override
-  Widget get image => AnimatedImage(
-      image: CachedImageProvider(video.cover, headers: missAvImageHeaders),
-      fit: BoxFit.cover);
+  Widget get image => video.cover.isEmpty
+      ? const ColoredBox(
+          color: Colors.black12,
+          child: Center(child: Icon(Icons.movie_outlined)))
+      : AnimatedImage(
+          image: CachedImageProvider(video.cover, headers: missAvImageHeaders),
+          fit: BoxFit.cover);
   @override
   FavoriteItem? get favoriteItem => FavoriteItem(
       target: video.id,
       name: video.title,
       coverPath: video.cover,
       author: '',
-      type: FavoriteType(missavKey.hashCode),
+      type: FavoriteType(missavSourceId),
       tags: const []);
   @override
   void onTap_() {
-    App.mainNavigatorKey?.currentContext
-        ?.to(() => MissAvVideoPage(id: video.url, cover: video.cover));
+    App.mainNavigatorKey?.currentContext?.to(() => MissAvVideoPage(
+        id: video.url,
+        cover: video.cover,
+        previewUrl: video.previewUrl,
+        previewMimeType: video.previewMimeType));
   }
 }
 
@@ -185,7 +195,11 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
     await stopMissAvPreview();
     if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => MissAvVideoPage(id: video.url, cover: video.cover)));
+        builder: (_) => MissAvVideoPage(
+            id: video.url,
+            cover: video.cover,
+            previewUrl: video.previewUrl,
+            previewMimeType: video.previewMimeType)));
     if (mounted) widget.onReturn?.call();
   }
 
@@ -210,7 +224,7 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
             : widget.videos;
         final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
         final columns =
-            (constraints.crossAxisExtent / (180 * scale)).floor().clamp(1, 6);
+            (constraints.crossAxisExtent / (180 * scale)).floor().clamp(2, 6);
         final width =
             (constraints.crossAxisExtent - 16 * (columns - 1)) / columns;
         return SliverGrid.builder(
@@ -297,7 +311,7 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
                                                             .secondaryContainer),
                                                     child: Icon(
                                                         previewing ? Icons.stop : Icons.play_arrow,
-                                                        size: 24))))),
+                                                        size: 20))))),
                                   if (video.duration.isNotEmpty)
                                     Positioned(
                                         right: 4,
@@ -319,6 +333,11 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
                                             key: ValueKey(
                                                 'missav-remove-${video.id}'),
                                             tooltip: '取消收藏',
+                                            iconSize: 20,
+                                            padding: EdgeInsets.zero,
+                                            constraints:
+                                                const BoxConstraints.tightFor(
+                                                    width: 40, height: 40),
                                             onPressed: widget.removingId != null
                                                 ? null
                                                 : () => widget.onRemove!(video),
@@ -335,7 +354,10 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
                         Text(video.title,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodyMedium),
+                            style: const TextStyle(
+                                fontSize: 14,
+                                height: 1.2,
+                                fontWeight: FontWeight.w500)),
                         Text(video.id,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,

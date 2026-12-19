@@ -77,6 +77,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
     active = this;
     WidgetsBinding.instance.addObserver(this);
     _playback.addListener(_changed);
+    _scheduleControlsHide();
     unawaited(_playback.load());
   }
 
@@ -174,18 +175,18 @@ class R34PlayerPageState extends State<R34PlayerPage>
       !_playback.value.hasError &&
       !_playback.loading;
 
-  void _showControls() {
+  void _scheduleControlsHide() {
     _hideControls?.cancel();
-    if (mounted) setState(() => _controlsVisible = true);
-    _hideControls = Timer(const Duration(seconds: 4), () {
-      if (mounted &&
-          !_departed &&
-          _playback.value.isPlaying &&
-          _preview == null &&
-          !_holdingSpeed) {
+    _hideControls = Timer(const Duration(seconds: 15), () {
+      if (mounted && !_departed && _preview == null && !_holdingSpeed) {
         setState(() => _controlsVisible = false);
       }
     });
+  }
+
+  void _showControls() {
+    if (mounted) setState(() => _controlsVisible = true);
+    _scheduleControlsHide();
   }
 
   void _togglePlaying() {
@@ -242,8 +243,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
               _seekBy(-10);
             } else if (zone > 1 - seekZoneWidth) {
               _seekBy(10);
-            } else if (_fullscreen &&
-                (point.dy - constraints.maxHeight / 2).abs() > 32) {
+            } else {
               setState(() {
                 _transform.value = _transform.value.getMaxScaleOnAxis() > 1
                     ? Matrix4.identity()
@@ -252,8 +252,6 @@ class R34PlayerPageState extends State<R34PlayerPage>
                       -constraints.maxHeight * 0.25, 0, 1)
                   ..scaleByDouble(1.5, 1.5, 1, 1);
               });
-            } else {
-              _togglePlaying();
             }
           },
           onDoubleTap: () {},
@@ -265,15 +263,12 @@ class R34PlayerPageState extends State<R34PlayerPage>
           onLongPressCancel: () => _holdSpeed(false),
           child: InteractiveViewer(
               transformationController: _transform,
-              minScale: 1.5,
+              minScale: 1,
               maxScale: 2.5,
-              scaleEnabled: _fullscreen,
-              panEnabled:
-                  _fullscreen && _transform.value.getMaxScaleOnAxis() > 1,
+              scaleEnabled: true,
+              panEnabled: _transform.value.getMaxScaleOnAxis() > 1,
               onInteractionUpdate: (_) {
-                if (_fullscreen &&
-                    _transform.value.getMaxScaleOnAxis() > 1 &&
-                    mounted) {
+                if (_transform.value.getMaxScaleOnAxis() > 1 && mounted) {
                   setState(() {});
                 }
               },
@@ -528,6 +523,30 @@ class R34PlayerPageState extends State<R34PlayerPage>
                 ]))));
   }
 
+  Widget _centerPlayPause() => Positioned.fill(
+      child: Align(
+          alignment: Alignment.center,
+          child: Semantics(
+              button: true,
+              label: (_playback.value.isPlaying ? '暂停' : '播放').tl,
+              child: Material(
+                  color: Colors.black.withValues(alpha: 0.62),
+                  shape: const CircleBorder(),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                      key: const Key('r34-center-play-pause'),
+                      onTap: _togglePlaying,
+                      onDoubleTap: _togglePlaying,
+                      customBorder: const CircleBorder(),
+                      child: SizedBox.square(
+                          dimension: 76,
+                          child: Icon(
+                              _playback.value.isPlaying
+                                  ? Icons.pause
+                                  : Icons.play_arrow,
+                              color: Colors.white,
+                              size: 38)))))));
+
   Widget _moreMenu() => PopupMenuButton<String>(
       key: const Key('r34-more'),
       tooltip: '更多'.tl,
@@ -625,9 +644,12 @@ class R34PlayerPageState extends State<R34PlayerPage>
                           child: Center(
                               child: Text('2.0x',
                                   style: TextStyle(color: Colors.white)))),
-                    if (_controlsVisible || !_playback.value.isPlaying)
+                    if (_controlsVisible)
                       Positioned(
                           left: 0, right: 0, bottom: 0, child: _controls()),
+                    if ((_controlsVisible || !_playback.value.isPlaying) &&
+                        _enabled)
+                      _centerPlayPause(),
                     if (_controlsVisible)
                       Positioned(
                           top: 0,
@@ -649,21 +671,22 @@ class R34PlayerPageState extends State<R34PlayerPage>
                                 _moreMenu(),
                               ]))),
                   ])
-                : Column(children: [
-                    Expanded(
-                        child: Stack(fit: StackFit.expand, children: [
-                      _scene(),
-                      if (_holdingSpeed)
-                        const Positioned(
-                            top: 64,
-                            left: 0,
-                            right: 0,
-                            child: Center(
-                                child: Text('2.0x',
-                                    style: TextStyle(color: Colors.white)))),
-                    ])),
-                    if (_controlsVisible || !_playback.value.isPlaying)
-                      _controls(),
+                : Stack(fit: StackFit.expand, children: [
+                    _scene(),
+                    if (_holdingSpeed)
+                      const Positioned(
+                          top: 64,
+                          left: 0,
+                          right: 0,
+                          child: Center(
+                              child: Text('2.0x',
+                                  style: TextStyle(color: Colors.white)))),
+                    if ((_controlsVisible || !_playback.value.isPlaying) &&
+                        _enabled)
+                      _centerPlayPause(),
+                    if (_controlsVisible)
+                      Positioned(
+                          left: 0, right: 0, bottom: 0, child: _controls()),
                   ]),
           )));
 

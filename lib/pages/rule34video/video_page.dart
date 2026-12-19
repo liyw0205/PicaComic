@@ -10,6 +10,7 @@ import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/rule34video_state.dart';
 import 'package:pica_comic/foundation/state_controller.dart';
@@ -45,6 +46,8 @@ class _R34DetailContent extends BaseComicPage<R34Video> {
       required this.online,
       required this.status,
       required this.actions,
+      required this.onPlay,
+      required this.playEnabled,
       required this.onRefresh,
       required this.onLink,
       this.fallbackCover,
@@ -57,6 +60,8 @@ class _R34DetailContent extends BaseComicPage<R34Video> {
   final bool online;
   final List<Widget> status;
   final Widget Function(BuildContext, bool) actions;
+  final Future<void> Function() onPlay;
+  final bool playEnabled;
   final Future<void> Function() onRefresh;
   final ValueChanged<R34Link> onLink;
   final String? fallbackCover;
@@ -64,6 +69,8 @@ class _R34DetailContent extends BaseComicPage<R34Video> {
 
   @override
   String get title => video.title;
+  @override
+  bool get videoDetailLayout => true;
   @override
   String get id => video.id;
   @override
@@ -108,7 +115,7 @@ class _R34DetailContent extends BaseComicPage<R34Video> {
   @override
   Future<bool> loadFavorite(R34Video data) async {
     final local = (await LocalFavoritesManager()
-            .find(data.id, FavoriteType(rule34videoKey.hashCode)))
+            .find(data.id, const FavoriteType(rule34videoSourceId)))
         .isNotEmpty;
     return ComicSource.find(rule34videoKey)?.isLogin == true
         ? favoriteOnPlatform || local
@@ -163,10 +170,21 @@ class _R34DetailContent extends BaseComicPage<R34Video> {
             width: width,
             height: height,
             child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Hero(
-                    tag: 'image$tag',
-                    child: AnimatedImage(image: image, fit: BoxFit.contain)))));
+                borderRadius: BorderRadius.circular(8),
+                child: Stack(fit: StackFit.expand, children: [
+                  Hero(
+                      tag: 'image$tag',
+                      child: AnimatedImage(image: image, fit: BoxFit.contain)),
+                  Positioned(
+                      left: 8,
+                      top: 8,
+                      child: IconButton.filledTonal(
+                          key: const Key('r34-detail-cover-play'),
+                          tooltip: '播放'.tl,
+                          onPressed:
+                              playEnabled ? () => unawaited(onPlay()) : null,
+                          icon: const Icon(Icons.play_arrow)))
+                ]))));
   }
 
   @override
@@ -374,7 +392,7 @@ class _R34VideoPageState extends State<R34VideoPage> {
         throw StateError('Video unavailable');
       }
       final favorite = await LocalFavoritesManager()
-          .find(video.id, FavoriteType(rule34videoKey.hashCode));
+          .find(video.id, const FavoriteType(rule34videoSourceId));
       if (!_current(run)) return;
       await HistoryManager()
           .addBrowsingHistory(History.fromModel(model: video, ep: 0, page: 0));
@@ -434,7 +452,7 @@ class _R34VideoPageState extends State<R34VideoPage> {
         name: video.title,
         coverPath: video.cover,
         author: video.subTitle ?? '',
-        type: FavoriteType(rule34videoKey.hashCode),
+        type: const FavoriteType(rule34videoSourceId),
         tags: [...video.artists, ...video.categories, ...video.tags]
             .map((link) => link.name)
             .toList());
@@ -458,7 +476,7 @@ class _R34VideoPageState extends State<R34VideoPage> {
                         await _network.setFavorite(video.id, add: false);
                     if (!result.error && mounted) {
                       final local = await LocalFavoritesManager().find(
-                          video.id, FavoriteType(rule34videoKey.hashCode));
+                          video.id, const FavoriteType(rule34videoSourceId));
                       setState(() {
                         _remoteFavorite = false;
                         _favorite = local.isNotEmpty;
@@ -582,6 +600,8 @@ class _R34VideoPageState extends State<R34VideoPage> {
         ],
         onRefresh: _load,
         onLink: _category,
+        onPlay: _play,
+        playEnabled: !_openingPlayer && (_online || _downloaded != null),
         actions: (context, center) => Column(
                 crossAxisAlignment: center
                     ? CrossAxisAlignment.center

@@ -24,6 +24,25 @@ class VideoStream {
         url = json['url'] as String;
 }
 
+extension VideoStreamSelection on Iterable<VideoStream> {
+  /// Orders streams from highest to lowest usable quality while preserving
+  /// the original order for streams with the same parsed height.
+  List<VideoStream> byQuality() {
+    final result = toList();
+    result.sort((a, b) => b.height.compareTo(a.height));
+    return result;
+  }
+
+  VideoStream? best({String? preferredLabel}) {
+    if (preferredLabel != null) {
+      for (final stream in this) {
+        if (stream.label == preferredLabel) return stream;
+      }
+    }
+    return isEmpty ? null : byQuality().first;
+  }
+}
+
 class VideoTimeline {
   const VideoTimeline(this.urlTemplate, this.interval, this.count);
 
@@ -55,4 +74,21 @@ abstract interface class VideoPlaybackSource {
   bool acceptsVideoId(String id);
   String playbackIdentity(String id);
   Future<Res<PlayableVideo>> getVideo(String id, {CancelToken? cancelToken});
+}
+
+extension VideoPlaybackSourceRetry on VideoPlaybackSource {
+  Future<Res<PlayableVideo>> getVideoWithRetry(String id,
+      {CancelToken? cancelToken, int retries = 1}) async {
+    if (retries < 0) throw ArgumentError.value(retries, 'retries');
+    var attempt = 0;
+    while (true) {
+      final result = await getVideo(id, cancelToken: cancelToken);
+      if (result.success ||
+          cancelToken?.isCancelled == true ||
+          attempt >= retries) {
+        return result;
+      }
+      attempt++;
+    }
+  }
 }

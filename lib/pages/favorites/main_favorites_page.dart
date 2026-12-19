@@ -9,6 +9,7 @@ import 'package:pica_comic/components/components.dart';
 import "package:pica_comic/foundation/app.dart";
 import "package:pica_comic/foundation/local_favorites.dart";
 import "package:pica_comic/foundation/log.dart";
+import 'package:pica_comic/foundation/source_ids.dart';
 import "package:pica_comic/network/network_logging.dart";
 import "package:pica_comic/tools/translations.dart";
 
@@ -889,7 +890,11 @@ class _ComicsPageViewState extends StateWithController<ComicsPageView> {
                     key: Key(folder),
                     primary: false,
                     controller: controller,
-                    gridDelegate: SliverGridDelegateWithComics(),
+                    gridDelegate: SliverGridDelegateWithComics.forVideos(
+                        visible.every(
+                            (item) => sourceKeyForId(item.type.key) != null),
+                        textScale:
+                            MediaQuery.textScalerOf(context).scale(14) / 14),
                     itemCount: visible.length,
                     padding: EdgeInsets.zero,
                     physics: physic,

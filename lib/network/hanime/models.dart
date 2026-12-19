@@ -1,5 +1,6 @@
 import 'package:pica_comic/foundation/def.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/video/playback_source.dart';
 
@@ -54,7 +55,7 @@ class HanimeVideoBrief extends CustomComic implements HistoryMixin {
   @override
   Object? get maxPage => null;
   @override
-  HistoryType get historyType => HistoryType(hanimeKey.hashCode);
+  HistoryType get historyType => const HistoryType(hanimeSourceId);
 }
 
 class HanimeVideo with HistoryMixin implements PlayableVideo {
@@ -64,6 +65,7 @@ class HanimeVideo with HistoryMixin implements PlayableVideo {
       this.isSaved = false,
       this.description = '',
       this.tags = const [],
+      this.tagCounts = const {},
       this.related = const [],
       this.series = const []});
 
@@ -73,6 +75,7 @@ class HanimeVideo with HistoryMixin implements PlayableVideo {
   final bool isSaved;
   final String description;
   final List<String> tags;
+  final Map<String, int> tagCounts;
   final List<HanimeVideoBrief> related;
   final List<HanimeVideoBrief> series;
 

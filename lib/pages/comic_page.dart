@@ -1112,6 +1112,10 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
   /// title
   String? get title;
 
+  bool get videoDetailLayout => false;
+
+  double get videoCoverAspectRatio => 16 / 9;
+
   /// tags
   Map<String, List<String>>? get tags;
 
@@ -1421,6 +1425,41 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
       [bool sliver = true]) {
     var body = LayoutBuilder(builder: (context, constrains) {
       var width = constrains.maxWidth;
+      if (videoDetailLayout) {
+        final coverWidth = (width - 32).clamp(0.0, double.infinity);
+        final coverHeight = coverWidth / videoCoverAspectRatio;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: buildCover(context, logic, coverHeight, coverWidth),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SelectableText(title?.trim() ?? "",
+                      style: const TextStyle(fontSize: 18)),
+                  if (subTitle != null) ...[
+                    const SizedBox(height: 6),
+                    SelectableText(subTitle!,
+                        style: const TextStyle(fontSize: 14)),
+                  ],
+                  const SizedBox(height: 6),
+                  Text(source, style: const TextStyle(fontSize: 12)),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+              child: buildActions(logic, context, width < 500),
+            ),
+          ],
+        );
+      }
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1537,7 +1576,7 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
   }
 
   Widget buildInfoCard(String text, BuildContext context,
-      {bool title = false, String key = "key"}) {
+      {bool title = false, String key = "key", String? displaySuffix}) {
     final colorScheme = Theme.of(context).colorScheme;
 
     if (text == "") {
@@ -1634,8 +1673,9 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
                   ? (title
                       ? label(text.translateTagsCategoryToCN)
                       : label(TagsTranslation.translationTagWithNamespace(
-                          text, key)))
-                  : label(text),
+                              text, key) +
+                          (displaySuffix ?? '')))
+                  : label(text + (displaySuffix ?? '')),
             ),
           ),
         ),
@@ -1902,7 +1942,9 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
         child: Wrap(
           children: [
             buildInfoCard(key, context, title: true),
-            for (var tag in tags![key]!) buildInfoCard(tag, context, key: key)
+            for (var tag in tags![key]!)
+              buildInfoCard(tag, context,
+                  key: key, displaySuffix: tagDisplaySuffix(tag, key))
           ],
         ),
       );
@@ -1923,6 +1965,8 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
       );
     }
   }
+
+  String? tagDisplaySuffix(String text, String key) => null;
 
   Iterable<Widget> buildEpisodeInfo(BuildContext context) sync* {
     final colorScheme = Theme.of(context).colorScheme;

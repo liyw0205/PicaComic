@@ -22,6 +22,12 @@ export 'cloudflare_session.dart';
 class CloudflareException implements DioException {
   final String url;
 
+  @override
+  DioExceptionReadableStringBuilder? get stringBuilder => null;
+
+  @override
+  set stringBuilder(DioExceptionReadableStringBuilder? value) {}
+
   const CloudflareException(this.url);
 
   @override

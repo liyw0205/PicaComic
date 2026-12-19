@@ -16,6 +16,7 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/missav/browser_session.dart';
+import 'package:pica_comic/network/missav/browser_scripts.dart';
 import 'package:pica_comic/network/missav/favorite_cache.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/media.dart';
@@ -272,19 +273,60 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('unparseable recommendation cards are not treated as empty',
+  testWidgets('recommendations retry an incomplete first card snapshot',
       (tester) async {
-    attachRecommendations((_, __) async => {
-          'cards': 1,
-          'html': '<article>Unrecognized card</article>',
-          'loading': false,
-          'hasListHost': true,
-          'more': false,
-        });
+    var reads = 0;
+    attachRecommendations((_, __) async {
+      reads++;
+      return reads == 1
+          ? {
+              'cards': 1,
+              'html': '<article>Unrecognized card</article>',
+              'loading': false,
+              'hasListHost': true,
+              'more': false,
+            }
+          : {'html': recommendationHtml, 'loading': false, 'more': false};
+    });
     await openRecommendations(tester);
-    expect(find.text('无法解析相关推荐，请重试'), findsOneWidget);
+    expect(find.text('相关推荐加载失败，请重试'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(reads, 2);
+    expect(find.text('Same detail recommendation'), findsOneWidget);
     expect(find.text('暂无推荐'), findsNothing);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('browse keeps reading after an incomplete first list snapshot',
+      (tester) async {
+    var reads = 0;
+    platform.controller.javascriptResult = (source) {
+      if (source != missAvBrowseSnapshot) {
+        return jsonEncode(platform.controller.snapshot);
+      }
+      reads++;
+      return jsonEncode({
+        'url': 'https://missav.ai/cn',
+        'ready': 'complete',
+        'cards': 1,
+        'html': reads < 5
+            ? '<article>Unrecognized card</article>'
+            : recommendationHtml,
+        'loading': false,
+        'hasListHost': true,
+        'more': false,
+      });
+    };
+    await open(tester);
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(seconds: 4)));
+    await poll(tester, 8);
+    expect(reads, greaterThanOrEqualTo(5));
+    expect(find.text('Same detail recommendation'), findsOneWidget);
+    expect(find.text('无法解析影片列表'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 16));
   });
 
   testWidgets('recommendations recover from a transient challenge snapshot',

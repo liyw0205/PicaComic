@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/components/components.dart';
@@ -164,7 +165,10 @@ class _LocalSearchPageState extends StateWithController<LocalSearchPage> {
           Expanded(
             child: GridView.builder(
               primary: false,
-              gridDelegate: SliverGridDelegateWithComics(),
+              gridDelegate: SliverGridDelegateWithComics.forVideos(
+                  comics.every(
+                      (item) => sourceKeyForId(item.comic.type.key) != null),
+                  textScale: MediaQuery.textScalerOf(context).scale(14) / 14),
               itemCount: comics.length,
               padding: EdgeInsets.zero,
               itemBuilder: (BuildContext context, int index) {

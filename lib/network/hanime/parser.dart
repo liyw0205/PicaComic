@@ -176,12 +176,11 @@ class HanimeParser {
       return value.length > 1 ? value.replaceFirst(RegExp(r'/+$'), '') : value;
     }
 
-    final savedPath = RegExp(r'^/user/([1-9][0-9]*)/saves/?$')
-        .firstMatch(target.path);
+    final savedPath =
+        RegExp(r'^/user/([1-9][0-9]*)/saves/?$').firstMatch(target.path);
     final canonicalPath = path(actual);
     final matchesTarget = canonicalPath == path(target) ||
-        savedPath != null &&
-            canonicalPath == '/user/${savedPath.group(1)}';
+        savedPath != null && canonicalPath == '/user/${savedPath.group(1)}';
     if (actual.origin != Uri.parse(hanimeBaseUrl).origin ||
         !matchesTarget ||
         target.path == '/watch' &&
@@ -286,17 +285,24 @@ class HanimeParser {
           '.video-details-wrapper img')),
     ].firstWhere((url) => url.isNotEmpty, orElse: () => '');
     final tags = <String>{};
+    final tagCounts = <String, int>{};
     for (final element in document.querySelectorAll('.video-tags a, '
         'a[href*="tags%5B"], a[href*="tags["]')) {
       if (element.querySelector('.material-icons, .material-icons-outlined') !=
           null) {
         continue;
       }
-      final label = text(element)
+      final rawLabel = text(element);
+      final countMatch = RegExp(r'\s*\((\d+)\)\s*$').firstMatch(rawLabel);
+      final label = rawLabel
           .replaceFirst(RegExp(r'\s*\(\d+\)\s*$'), '')
           .replaceFirst(RegExp(r'^#\s*'), '')
           .trim();
-      if (label.isNotEmpty && label.length <= 120) tags.add(label);
+      if (label.isNotEmpty && label.length <= 120) {
+        tags.add(label);
+        final count = int.tryParse(countMatch?.group(1) ?? '');
+        if (count != null) tagCounts[label] = count;
+      }
     }
     final seriesRoot = document.querySelector('#playlist-scroll, '
         '.hover-video-playlist, #video-playlist-wrapper');
@@ -317,6 +323,7 @@ class HanimeParser {
         sources: streams,
         isSaved: saveCheckbox?.attributes.containsKey('checked') ?? false,
         tags: tags.toList(),
+        tagCounts: tagCounts,
         description: text(document.querySelector(
             '.video-description-panel .video-caption-text, '
             '.video-details-wrapper .video-caption-text, #video-description')),

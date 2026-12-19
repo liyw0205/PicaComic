@@ -8,6 +8,7 @@ import '../../foundation/follow_updates/snapshot.dart';
 import '../../foundation/follow_updates/source_loader.dart';
 import '../../foundation/history.dart';
 import '../../foundation/history_widget.dart';
+import '../../foundation/source_ids.dart';
 import '../../foundation/local_library/library.dart';
 import '../../network/cookie_jar.dart';
 import '../../network/eh_network/eh_main_network.dart';
@@ -110,7 +111,7 @@ class HistoryWidgetReadSession {
         .where((source) =>
             source.key == identity.sourceKey ||
             (identity.type < -1 || identity.type > 5) &&
-                source.intKey == identity.type)
+                sourceIdMatches(identity.type, source.key))
         .take(2)
         .toList();
     return matches.length == 1 &&
@@ -205,7 +206,7 @@ class HistoryWidgetReader {
           .where((source) =>
               source.key == key ||
               (identity.type < -1 || identity.type > 5) &&
-                  source.intKey == identity.type)
+                  sourceIdMatches(identity.type, source.key))
           .take(2)
           .toList();
       final videoId = identity.videoId;

@@ -5,21 +5,22 @@ import 'dart:typed_data';
 
 import '../comic_source/comic_source.dart';
 import '../network/rule34video/models.dart';
+import 'source_ids.dart';
 import '../tools/atomic_file.dart';
 import 'history.dart';
 
-String? _builtinSourceKey(int type) => type == rule34videoKey.hashCode
-    ? rule34videoKey
-    : switch (type) {
-        -1 => 'local-folder',
-        0 => 'picacg',
-        1 => 'ehentai',
-        2 => 'jm',
-        3 => 'hitomi',
-        4 => 'htmanga',
-        5 => 'nhentai',
-        _ => null,
-      };
+String? _builtinSourceKey(int type) =>
+    sourceKeyForId(type) ??
+    switch (type) {
+      -1 => 'local-folder',
+      0 => 'picacg',
+      1 => 'ehentai',
+      2 => 'jm',
+      3 => 'hitomi',
+      4 => 'htmanga',
+      5 => 'nhentai',
+      _ => null,
+    };
 
 class HistoryWidgetIdentity {
   HistoryWidgetIdentity({
@@ -39,7 +40,7 @@ class HistoryWidgetIdentity {
       throw const FormatException('Widget source does not match history type');
     }
     if (sourceKey == rule34videoKey &&
-        (type != rule34videoKey.hashCode ||
+        (!sourceIdMatches(type, rule34videoKey) ||
             r34HistoryVideoId(target) == null)) {
       throw const FormatException('Invalid widget video identity');
     }
@@ -105,7 +106,7 @@ class HistoryWidgetEntry {
     final builtinKey = _builtinSourceKey(history.type.value);
     final matches = builtinKey == null
         ? ComicSource.sources
-            .where((source) => source.intKey == history.type.value)
+            .where((source) => sourceIdMatches(history.type.value, source.key))
             .take(2)
             .toList()
         : const <ComicSource>[];

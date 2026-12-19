@@ -100,17 +100,26 @@ class MissAvParser {
   }
 
   static String image(Element? e, {String? pageUrl}) {
-    final raw = e?.attributes['data-src'] ??
-        e?.attributes['data-original'] ??
-        e?.attributes['data-lazy-src'] ??
-        e?.attributes['src'] ??
-        '';
-    final uri = Uri.tryParse(pageUrl ?? baseUrl)?.resolve(raw.trim());
-    return raw.isNotEmpty &&
-            uri?.scheme == 'https' &&
-            uri?.userInfo.isEmpty == true
-        ? uri.toString()
-        : '';
+    if (e == null) return '';
+    for (final key in const [
+      'data-src',
+      'data-original',
+      'data-lazy-src',
+      'data-original-src',
+      'src',
+    ]) {
+      final url = imageUrl(e.attributes[key] ?? '', pageUrl: pageUrl);
+      if (url.isNotEmpty) return url;
+    }
+    for (final key in const ['data-srcset', 'srcset']) {
+      final candidates = e.attributes[key]?.split(',') ?? const <String>[];
+      for (final candidate in candidates.reversed) {
+        final raw = candidate.trim().split(RegExp(r'\s+')).firstOrNull ?? '';
+        final url = imageUrl(raw, pageUrl: pageUrl);
+        if (url.isNotEmpty) return url;
+      }
+    }
+    return '';
   }
 
   static String imageUrl(String raw, {String? pageUrl}) {
@@ -133,6 +142,27 @@ class MissAvParser {
     return hours > 0
         ? '$hours:${minutes.toString().padLeft(2, '0')}:${remainder.toString().padLeft(2, '0')}'
         : '$minutes:${remainder.toString().padLeft(2, '0')}';
+  }
+
+  static bool isPromotionalDescription(String value) {
+    final normalized = value.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+    if (normalized.isEmpty) return false;
+    return [
+      '免费高清日本av',
+      '日本av在线观看',
+      '无需下载',
+      '高速播放没有延迟',
+      '超过十万部影片',
+      '每日更新',
+      '开始播放后不会再有广告',
+      '支持任何装置',
+      '免费加入会员',
+      'free hd japanese av',
+      'watch online without downloading',
+      'over 100,000 videos',
+      'updated daily',
+      'join for free',
+    ].any(normalized.contains);
   }
 
   static (String?, String?) preview(Element? card, {String? pageUrl}) {
@@ -205,7 +235,11 @@ class MissAvParser {
       final anchor = videoAnchors.first;
       final id = idOf(anchor.attributes['href'])!;
       if (seen.contains(id)) continue;
-      final named = videoAnchors.where((a) => text(a).isNotEmpty).toList();
+      final named = videoAnchors
+          .where((a) => text(a).isNotEmpty)
+          // Duration badges are links too, but are not recommendation titles.
+          .where((a) => !RegExp(r'^(?:\d{1,2}:){1,2}\d{2}$').hasMatch(text(a)))
+          .toList();
       final heading =
           text(item.querySelector('.my-2, h2, h3, .title, .video-title'));
       final title = (anchor.attributes['title'] ??
@@ -216,8 +250,39 @@ class MissAvParser {
                       ? text(named.last)
                       : ''))
           .trim();
-      final cover = image(item.querySelector('img'), pageUrl: pageUrl);
-      if (title.isEmpty || cover.isEmpty) continue;
+      var resolvedTitle = title;
+      if (RegExp(r'^(?:\d{1,2}:){1,2}\d{2}$').hasMatch(resolvedTitle)) {
+        resolvedTitle = '';
+      }
+      // MissAV's detail recommendations put the title link beside the
+      // thumbnail. A browser snapshot may retain only the thumbnail as the
+      // selected card, so look at the nearest single-card ancestor for a
+      // named video link outside the thumbnail itself.
+      if (resolvedTitle.isEmpty) {
+        final nestedAnchors = item.querySelectorAll('a[href]').toSet();
+        for (var parent = item.parent;
+            parent != null &&
+                !{'main', 'body', 'html'}.contains(parent.localName);
+            parent = parent.parent) {
+          if (parent.querySelectorAll('.thumbnail.group').length != 1) {
+            continue;
+          }
+          final outside = parent.querySelectorAll('a[href]').where((a) =>
+              !nestedAnchors.contains(a) &&
+              idOf(a.attributes['href']) != null &&
+              text(a).isNotEmpty);
+          final candidate = outside.lastOrNull;
+          if (candidate != null) {
+            resolvedTitle = text(candidate);
+            break;
+          }
+        }
+      }
+      final cover = item
+          .querySelectorAll('img')
+          .map((element) => image(element, pageUrl: pageUrl))
+          .firstWhere((url) => url.isNotEmpty, orElse: () => '');
+      if (resolvedTitle.isEmpty) continue;
       seen.add(id);
       final durationText = text(item.querySelector('time,.duration'));
       final duration = durationText.isNotEmpty
@@ -228,7 +293,7 @@ class MissAvParser {
               '';
       final (previewUrl, previewMimeType) = preview(item, pageUrl: pageUrl);
       videos.add(MissAvVideoBrief(
-          title: title,
+          title: resolvedTitle,
           cover: cover,
           id: id,
           duration: duration,
@@ -399,7 +464,9 @@ class MissAvParser {
             duration: formatDuration(meta('og:video:duration'))),
         url: pageUrl,
         itemId: itemId,
-        description: meta('description'),
+        description: isPromotionalDescription(meta('description'))
+            ? ''
+            : meta('description'),
         originalTitle: originalTitle,
         releaseDate: visibleReleaseDate.isNotEmpty
             ? visibleReleaseDate

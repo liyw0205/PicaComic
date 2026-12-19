@@ -81,6 +81,8 @@ void main() {
         home: R34VideoListPage(network: network, onOpenVideo: (_, __) {})));
     await tester.pump();
     final oldToken = network.lists.single.$4!;
+    await tester.tap(find.byKey(const Key('r34-filters')));
+    await tester.pump();
     await tester.tap(find.byKey(const Key('r34-sort')));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('最高评分').last);
@@ -180,36 +182,27 @@ void main() {
     expect(find.text('Video 2'), findsOneWidget);
   });
 
-  testWidgets(
-      'search control rejects blank input and navigates with trimmed terms',
+  testWidgets('source browse omits duplicate search and category actions',
       (tester) async {
     await open(tester);
-    await tester.tap(find.byTooltip('搜索'));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('r34-search-input')), '   ');
-    await tester.tap(find.byKey(const Key('r34-search-submit')));
-    await tester.pumpAndSettle();
-    expect(network.searches, isEmpty);
-    expect(find.byKey(const Key('r34-search-input')), findsOneWidget);
-    await tester.enterText(
-        find.byKey(const Key('r34-search-input')), '  fixture terms  ');
-    final submit = tester
-        .widget<FilledButton>(find.byKey(const Key('r34-search-submit')))
-        .onPressed!;
-    await tester.tap(find.byKey(const Key('r34-search-submit')));
-    submit();
-    await tester.pumpAndSettle();
-    expect(network.searches.single.$1, 'fixture terms');
-    expect(find.text('Video 2'), findsOneWidget);
+    expect(find.byTooltip('搜索'), findsNothing);
+    expect(find.byTooltip('分类'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('popular menu uses its endpoint and initial view sort',
+  testWidgets('popular navigation menu uses its endpoint and initial sort',
       (tester) async {
     await open(tester);
-    await tester.tap(find.byTooltip('浏览'));
+    await tester.tap(find.byKey(const Key('r34-navigation-menu')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('热门').last);
+    final latest = tester.getTopLeft(find.text('最新'));
+    final popular = tester.getTopLeft(find.text('热门'));
+    final topRated = tester.getTopLeft(find.text('最高评分'));
+    expect(popular.dy, closeTo(latest.dy, 1));
+    expect(topRated.dy, closeTo(latest.dy, 1));
+    expect(popular.dx, greaterThan(latest.dx));
+    expect(topRated.dx, greaterThan(popular.dx));
+    await tester.tap(find.text('热门'));
     await tester.pumpAndSettle();
     expect(network.lists.last.$1, Rule34VideoNetwork.popularPath);
     expect(network.lists.last.$3, R34Sort.mostViewed);
@@ -220,11 +213,14 @@ void main() {
     final pending = Completer<Res<List<R34Category>>>();
     network.categoryLoader = (_) => pending.future;
     await open(tester);
-    await tester.tap(find.byTooltip('分类'));
+    final context = tester.element(find.byType(R34VideoListPage));
+    unawaited(Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) =>
+            R34CategoryPage(network: network, onOpenVideo: (_, __) {}))));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     final token = network.categories.single.$2!;
-    await tester.tap(find.byTooltip('Back'));
+    await tester.tap(find.byType(BackButton));
     await tester.pump();
     expect(token.isCancelled, isTrue);
     pending.complete(const Res(
@@ -287,6 +283,105 @@ void main() {
         home: R34VideoListPage(network: network, onOpenVideo: (_, __) {})));
     await tester.pumpAndSettle();
     expect(find.text('Second video'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('navigation is in an anchored menu beside refresh',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 740);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!),
+        home: R34VideoListPage(network: network, onOpenVideo: (_, __) {})));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChoiceChip), findsNothing);
+    expect(find.byKey(const Key('r34-navigation-menu')), findsOneWidget);
+    expect(tester.getCenter(find.byKey(const Key('r34-navigation-menu'))).dy,
+        closeTo(tester.getCenter(find.byKey(const Key('r34-refresh'))).dy, 2));
+    final gridTop = tester.getTopLeft(find.text('Video 1')).dy;
+    await tester.tap(find.byKey(const Key('r34-navigation-menu')));
+    await tester.pumpAndSettle();
+    expect(find.text('最高评分'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Video 1')).dy, gridTop);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final width in [320.0, 1280.0]) {
+    testWidgets(
+        'filters overlay the grid and dismiss correctly at width $width',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 740);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await open(tester);
+      expect(find.byKey(const Key('r34-sort')), findsNothing);
+      final gridTop = tester.getTopLeft(find.text('Video 1')).dy;
+      await tester.tap(find.byKey(const Key('r34-filters')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('r34-sort')), findsOneWidget);
+      expect(tester.getTopLeft(find.text('Video 1')).dy, gridTop);
+      final filters = find.byType(VideoSourceFilterWrap);
+      final panel = tester.getRect(filters);
+      expect(panel.left, greaterThanOrEqualTo(0));
+      expect(panel.right, lessThanOrEqualTo(width));
+      expect(
+          panel.top,
+          greaterThan(
+              tester.getBottomLeft(find.byKey(const Key('r34-filters'))).dy));
+      await tester.tap(find.byKey(const Key('r34-filters')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('r34-sort')), findsNothing);
+      await tester.tap(find.byKey(const Key('r34-filters')));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('r34-sort')), findsNothing);
+      expect(find.byType(R34VideoListPage), findsOneWidget);
+      await tester.tap(find.byKey(const Key('r34-filters')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('r34-sort')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('最高评分'));
+      await tester.pumpAndSettle();
+      expect(network.lists.last.$3, R34Sort.topRated);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+      'navigation scrolls without moving global tabs or repeating titles',
+      (tester) async {
+    network.listLoader = (_, __) async =>
+        Res(List.generate(30, (index) => _video(index + 1)), subData: 1);
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: Column(children: [
+          const Text('Global sources'),
+          Expanded(
+              child:
+                  R34VideoListPage(network: network, onOpenVideo: (_, __) {})),
+        ])));
+    await tester.pumpAndSettle();
+    final global = tester.getTopLeft(find.text('Global sources'));
+    expect(find.text('Rule34Video'), findsNothing);
+    expect(find.byKey(const Key('r34-navigation-menu')).hitTestable(),
+        findsOneWidget);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -650));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('Global sources')), global);
+    expect(find.byKey(const Key('r34-navigation-menu')).hitTestable(),
+        findsNothing);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 1000));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('r34-navigation-menu')).hitTestable(),
+        findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

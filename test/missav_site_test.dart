@@ -107,6 +107,43 @@ void main() {
       expect(videos.map((v) => v.title), ['First title', 'Second title']);
     });
 
+    test('keeps recommendation cards while cover URLs are still lazy', () {
+      const page = '''
+        <main>
+          <a class="thumbnail group" href="/cn/first-001" title="First">
+            <img src="data:image/gif;base64,placeholder">
+            <img data-src="" src="data:image/gif;base64,placeholder"
+              data-srcset="https://cdn.example/first-small.jpg 320w, https://cdn.example/first.jpg 720w">
+          </a>
+          <a class="thumbnail group" href="/cn/second-002" title="Second"></a>
+        </main>
+      ''';
+      final videos = MissAvParser.videoList(page,
+          pageUrl: 'https://missav.ai/cn/ssis-001');
+
+      expect(videos.map((video) => video.id), ['first-001', 'second-002']);
+      expect(videos.first.cover, 'https://cdn.example/first.jpg');
+      expect(videos.last.cover, isEmpty);
+    });
+
+    test('recovers a title beside a lazy detail recommendation thumbnail', () {
+      const page = '''
+        <div class="flex mb-6">
+          <div class="flex-none mr-4">
+            <div class="thumbnail group">
+              <a href="/cn/first-001"><img data-src="https://cdn.example/first.jpg"></a>
+              <a href="/cn/first-001"><time>1:23:45</time></a>
+            </div>
+          </div>
+          <div><a href="/cn/first-001">First recommendation title</a></div>
+        </div>
+      ''';
+      final videos = MissAvParser.videoList(page,
+          pageUrl: 'https://missav.ai/cn/detail-001');
+      expect(videos.single.title, 'First recommendation title');
+      expect(videos.single.cover, 'https://cdn.example/first.jpg');
+    });
+
     test('rejects non-video routes and off-site IDs', () {
       expect(MissAvParser.idOf('/dm26/en/genres/drama'), isNull);
       expect(MissAvParser.idOf('https://example.org/ja/ssis-001'), isNull);
@@ -119,6 +156,13 @@ void main() {
     test('builds canonical video URLs from slug IDs', () {
       expect(
           MissAvVideoUrl.urlFor('ssis-001'), 'https://missav.ai/cn/ssis-001');
+    });
+
+    test('legacy detail paths resolve to safe video IDs', () {
+      expect(missAvHistoryVideoId('/dm26/en/ssis-001/'), 'ssis-001');
+      expect(missAvHistoryVideoId('https://missav.ai/cn/ssis-001'), 'ssis-001');
+      expect(missAvHistoryVideoId('https://other.test/cn/ssis-001'), isNull);
+      expect(missAvHistoryVideoId('/dm26/en/genres/drama'), isNull);
     });
 
     test('normalizes bare and canonical MissAV download targets', () {
@@ -153,6 +197,24 @@ void main() {
       expect(
           video.links.single.url, 'https://missav.ai/dm26/en/genres/Creampie');
       expect(MissAvParser.csrf(page), 'fixture-csrf');
+    });
+
+    test('does not display site promotion as the video description', () {
+      const page = '''
+        <meta property="og:title" content="Sample title">
+        <meta name="description" content="免费高清日本 AV 在线观看，无需下载，高速播放没有延迟，超过十万部影片，每日更新，开始播放后不会再有广告，支持任何装置包括手机、电脑及智能电视。免费加入会员后可任意收藏影片供日后观赏。">
+      ''';
+      final video = MissAvParser.detail(page, 'https://missav.ai/cn/ssis-001');
+      expect(video.description, isEmpty);
+
+      const genuine = '''
+        <meta property="og:title" content="Sample title">
+        <meta name="description" content="A short scene description.">
+      ''';
+      expect(
+          MissAvParser.detail(genuine, 'https://missav.ai/cn/ssis-001')
+              .description,
+          'A short scene description.');
     });
 
     test('prefers visible detail information and parses tags', () {

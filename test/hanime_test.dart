@@ -18,6 +18,7 @@ import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/rule34video_state.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/foundation/settings_schema.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
@@ -169,7 +170,8 @@ void main() {
     final video = HanimeParser.video(_detail(), '42');
     final favorite = FavoriteItem.fromBaseComic(video.brief);
     expect(favorite.target, '42');
-    expect(favorite.type, FavoriteType(hanimeKey.hashCode));
+    expect(favorite.type, const FavoriteType(hanimeSourceId));
+    expect(FavoriteType(hanimeKey.hashCode), favorite.type);
     expect(video.target, 'hanime:42');
     expect(video.historyType.name, 'Hanime');
   });
@@ -294,6 +296,11 @@ void main() {
     expect(video.sources.last.url, contains('token=private'));
     expect(video.description, 'Description');
     expect(video.tags, ['Tag']);
+    expect(video.tagCounts, {'Tag': 42});
+    final withoutCount = HanimeParser.video(
+        _detail().replaceFirst(' <span>(42)</span>', ''), '42');
+    expect(withoutCount.tags, ['Tag']);
+    expect(withoutCount.tagCounts, isEmpty);
     expect(video.series.map((v) => v.id), ['43']);
     expect(video.related.map((v) => v.id), ['44']);
     expect(HanimeParser.video(_detail(streams: false), '42').sources, isEmpty);
@@ -871,19 +878,34 @@ void main() {
 
   testWidgets('detail uses shared comic layout and disables missing streams',
       (tester) async {
+    final requests = <Uri>[];
+    final network = HanimeNetwork(loader: (uri, _) async {
+      requests.add(uri);
+      return Res(uri.path == '/watch'
+          ? _detail(streams: false).replaceAll(RegExp(r'<img[^>]*>'), '')
+          : _list().replaceAll(RegExp(r'<img[^>]*>'), ''));
+    });
     await tester.pumpWidget(MaterialApp(
-        home: HanimeVideoPage(
-            id: '42',
-            network: HanimeNetwork(
-                loader: (_, __) async => Res(_detail(streams: false)
-                    .replaceAll(RegExp(r'<img[^>]*>'), ''))))));
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: HanimeVideoPage(id: '42', network: network)));
     await tester.pumpAndSettle();
     expect(find.text('Test video'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Tag(42)'), 200,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('Tag(42)'), findsOneWidget);
     expect(find.byTooltip('收藏'), findsOneWidget);
     expect(find.byTooltip('分享'), findsOneWidget);
     final button = tester
         .widget<FilledButton>(find.widgetWithText(FilledButton, '暂无可用视频源'));
     expect(button.onPressed, isNull);
+    await tester.ensureVisible(find.text('Tag(42)'));
+    await tester.tap(find.text('Tag(42)'));
+    await tester.pumpAndSettle();
+    expect(
+        requests
+            .lastWhere((uri) => uri.path == '/search')
+            .queryParametersAll['tags[]'],
+        ['Tag']);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
@@ -899,6 +921,71 @@ void main() {
           isA<HanimeVideoPage>());
       return const SizedBox();
     })));
+  });
+
+  testWidgets('genre navigation is a popup and sends the selected filter',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 900);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final requests = <Uri>[];
+    final network = HanimeNetwork(loader: (uri, _) async {
+      requests.add(uri);
+      return Res(_list().replaceAll(RegExp(r'<img[^>]*>'), ''));
+    });
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(1.5)),
+            child: child!),
+        home: HanimeBrowsePage(network: network)));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChoiceChip), findsNothing);
+    expect(find.byKey(const Key('hanime-navigation-menu')), findsOneWidget);
+    final gridTop = tester.getTopLeft(find.text('First')).dy;
+    expect(find.byKey(const Key('hanime-sort')), findsNothing);
+    await tester.tap(find.byKey(const Key('hanime-filters')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('hanime-sort')), findsOneWidget);
+    expect(tester.getTopLeft(find.text('First')).dy, gridTop);
+    expect(tester.takeException(), isNull);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('hanime-navigation-menu')));
+    await tester.pumpAndSettle();
+    expect(find.text('全部'), findsOneWidget);
+    final genre = find.text('Motion Anime');
+    await tester.ensureVisible(genre);
+    await tester.tap(genre);
+    await tester.pumpAndSettle();
+    expect(requests.last.queryParameters['genre'], 'Motion Anime');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Hanime navigation scrolls away without a duplicate title',
+      (tester) async {
+    final network = HanimeNetwork(
+        loader: (_, __) async => Res(
+            '<main>${List.generate(30, (index) => _card('${index + 1}', 'Video $index')).join().replaceAll(RegExp(r'<img[^>]*>'), '')}</main>'));
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: HanimeBrowsePage(network: network)));
+    await tester.pumpAndSettle();
+    expect(find.text('Hanime'), findsNothing);
+    expect(find.byKey(const Key('hanime-navigation-menu')).hitTestable(),
+        findsOneWidget);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -650));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('hanime-navigation-menu')).hitTestable(),
+        findsNothing);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 1000));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('hanime-navigation-menu')).hitTestable(),
+        findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, '里番').hitTestable(), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('favorite read opens Hanime detail instead of comic chapters',

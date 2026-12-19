@@ -42,20 +42,6 @@ class _R34VideoListPageState extends State<R34VideoListPage> {
   late R34Sort _sort = widget.initialSort;
   late final _defaultNetwork = Rule34VideoNetwork();
 
-  Future<void> _search() async {
-    final keyword = await showDialog<String>(
-        context: context, builder: (_) => const _SearchDialog());
-    if (!mounted ||
-        ModalRoute.of(context)?.isActive == false ||
-        keyword == null) return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => R34VideoListPage(
-              network: widget.network ?? _defaultNetwork,
-              keyword: keyword,
-              onOpenVideo: widget.onOpenVideo,
-            )));
-  }
-
   void _openList(String path) {
     final (title, sort) = switch (path) {
       Rule34VideoNetwork.popularPath => ('热门', R34Sort.mostViewed),
@@ -84,134 +70,65 @@ class _R34VideoListPageState extends State<R34VideoListPage> {
   Widget build(BuildContext context) {
     final network = widget.network ?? _defaultNetwork;
     final sort = _sort;
+    const header = SliverToBoxAdapter(child: SizedBox.shrink());
     return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.keyword ?? widget.title),
-        actions: [
-          IconButton(
-            tooltip: '搜索'.tl,
-            icon: const Icon(Icons.search),
-            onPressed: () => unawaited(_search()),
-          ),
-          IconButton(
-            tooltip: '分类'.tl,
-            icon: const Icon(Icons.category_outlined),
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                builder: (_) => R34CategoryPage(
-                    network: network, onOpenVideo: widget.onOpenVideo))),
-          ),
-          PopupMenuButton<String>(
-            tooltip: '浏览'.tl,
-            icon: const Icon(Icons.more_horiz),
-            onSelected: _openList,
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                  value: Rule34VideoNetwork.latestPath, child: Text('最新'.tl)),
-              PopupMenuItem(
-                  value: Rule34VideoNetwork.popularPath, child: Text('热门'.tl)),
-              PopupMenuItem(
-                  value: Rule34VideoNetwork.topRatedPath,
-                  child: Text('最高评分'.tl)),
-            ],
-          ),
-        ],
-      ),
-      body: R34NetworkScope(
+      body: SafeArea(
+        bottom: false,
+        child: R34NetworkScope(
           network: network,
-          child: Column(children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(children: [
-                const Icon(Icons.sort),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<R34Sort>(
-                      key: const Key('r34-sort'),
-                      value: sort,
-                      isExpanded: true,
-                      items: [
-                        for (final option in R34Sort.values)
-                          DropdownMenuItem(
-                              value: option, child: Text(option.label.tl)),
-                      ],
-                      onChanged: (value) {
-                        if (value != null && value != _sort) {
-                          setState(() => _sort = value);
-                        }
-                      },
-                    ),
-                  ),
+          header: header,
+          child: VideoPagedGrid<R34VideoBrief>(
+            key: ValueKey((network, widget.path, widget.keyword, sort)),
+            header: header,
+            toolbarLeading: Row(mainAxisSize: MainAxisSize.min, children: [
+              if (ModalRoute.of(context)?.canPop == true) const BackButton(),
+              if (widget.keyword == null)
+                VideoSourceExpandMenu<String>(
+                  key: const Key('r34-navigation-menu'),
+                  label: '浏览'.tl,
+                  options: {
+                    Rule34VideoNetwork.latestPath: '最新'.tl,
+                    Rule34VideoNetwork.popularPath: '热门'.tl,
+                    Rule34VideoNetwork.topRatedPath: '最高评分'.tl,
+                  },
+                  selected: widget.path,
+                  onSelected: _openList,
                 ),
-              ]),
+            ]),
+            toolbarActions: VideoSourceFiltersMenu(
+              key: const Key('r34-filters'),
+              label: '筛选'.tl,
+              children: [
+                VideoSourceFilterButton<R34Sort>(
+                    key: const Key('r34-sort'),
+                    label: '排序'.tl,
+                    icon: Icons.sort,
+                    value: sort,
+                    options: {
+                      for (final option in R34Sort.values)
+                        option: option.label.tl
+                    },
+                    onSelected: (value) {
+                      if (value != _sort) setState(() => _sort = value);
+                    }),
+              ],
             ),
-            Expanded(
-              child: VideoPagedGrid<R34VideoBrief>(
-                key: ValueKey((network, widget.path, widget.keyword, sort)),
-                load: (page, token) => widget.keyword == null
-                    ? network.getList(widget.path, page,
-                        sort: sort, cancelToken: token)
-                    : network.search(widget.keyword!, page,
-                        sort: sort, cancelToken: token),
-                identity: (video) => video.id.split('/').first,
-                visible: _visibleVideo,
-                tile: (context, video) => R34VideoTile(
-                    video: video,
-                    network: network,
-                    onOpen: () => widget.onOpenVideo(context, video)),
-              ),
-            ),
-          ])),
+            load: (page, token) => widget.keyword == null
+                ? network.getList(widget.path, page,
+                    sort: sort, cancelToken: token)
+                : network.search(widget.keyword!, page,
+                    sort: sort, cancelToken: token),
+            identity: (video) => video.id.split('/').first,
+            visible: _visibleVideo,
+            tile: (context, video) => R34VideoTile(
+                video: video,
+                network: network,
+                onOpen: () => widget.onOpenVideo(context, video)),
+          ),
+        ),
+      ),
     );
   }
-}
-
-class _SearchDialog extends StatefulWidget {
-  const _SearchDialog();
-
-  @override
-  State<_SearchDialog> createState() => _SearchDialogState();
-}
-
-class _SearchDialogState extends State<_SearchDialog> {
-  final _controller = TextEditingController();
-  bool _submitted = false;
-
-  void _submit() {
-    final keyword = _controller.text.trim();
-    if (_submitted || keyword.isEmpty) return;
-    _submitted = true;
-    Navigator.of(context).pop(keyword);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: Text('搜索'.tl),
-        content: TextField(
-          key: const Key('r34-search-input'),
-          controller: _controller,
-          autofocus: true,
-          textInputAction: TextInputAction.search,
-          onSubmitted: (_) => _submit(),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: Text('取消'.tl)),
-          FilledButton.icon(
-            key: const Key('r34-search-submit'),
-            icon: const Icon(Icons.search),
-            onPressed: _submit,
-            label: Text('搜索'.tl),
-          ),
-        ],
-      );
 }
 
 class R34CategoryPage extends StatefulWidget {
@@ -230,42 +147,56 @@ class _R34CategoryPageState extends State<R34CategoryPage> {
   @override
   Widget build(BuildContext context) {
     final client = widget.network ?? _defaultNetwork;
+    final header = SliverToBoxAdapter(child: VideoSourceHeader(title: '分类'.tl));
     return Scaffold(
-      appBar: AppBar(title: Text('分类'.tl)),
-      body: R34NetworkScope(
-          network: client,
-          child: VideoPagedGrid<R34Category>(
-            key: ValueKey(client),
-            load: (page, token) =>
-                client.getCategories(page, cancelToken: token),
-            identity: (category) => category.path,
-            tile: (context, category) => _MediaTile(
-              title: category.name,
-              image: category.image,
-              subtitle: category.count,
-              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                  builder: (_) => R34VideoListPage(
-                        network: client,
-                        path: category.path,
-                        title: category.name,
-                        onOpenVideo: widget.onOpenVideo,
-                      ))),
-            ),
-          )),
+      body: SafeArea(
+        bottom: false,
+        child: R34NetworkScope(
+            network: client,
+            header: header,
+            child: VideoPagedGrid<R34Category>(
+              key: ValueKey(client),
+              header: header,
+              load: (page, token) =>
+                  client.getCategories(page, cancelToken: token),
+              identity: (category) => category.path,
+              tile: (context, category) => _MediaTile(
+                title: category.name,
+                image: category.image,
+                subtitle: category.count,
+                onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => R34VideoListPage(
+                          network: client,
+                          path: category.path,
+                          title: category.name,
+                          onOpenVideo: widget.onOpenVideo,
+                        ))),
+              ),
+            )),
+      ),
     );
   }
 }
 
 class R34NetworkScope extends StatelessWidget {
   const R34NetworkScope(
-      {required this.network, required this.child, super.key});
+      {required this.network, required this.child, this.header, super.key});
 
   final Rule34VideoNetwork network;
   final Widget child;
+  final Widget? header;
 
-  Widget _body() => network.isAvailable
-      ? child
-      : Center(child: Text(Rule34VideoNetwork.unavailableMessage.tl));
+  Widget _body() {
+    if (network.isAvailable) return child;
+    final message =
+        Center(child: Text(Rule34VideoNetwork.unavailableMessage.tl));
+    return header == null
+        ? message
+        : CustomScrollView(slivers: [
+            header!,
+            SliverFillRemaining(hasScrollBody: false, child: message),
+          ]);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -424,10 +355,14 @@ class _MediaTile extends StatelessWidget {
             child: Text(title,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w500)),
+                style: const TextStyle(
+                    fontWeight: FontWeight.w500, fontSize: 14, height: 1.2)),
           ),
-          const SizedBox(height: 4),
-          Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+          const SizedBox(height: 3),
+          Text(subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall),
         ]),
       );
 }
@@ -439,6 +374,8 @@ class VideoPagedGrid<T> extends StatefulWidget {
       required this.tile,
       this.visible,
       this.header,
+      this.toolbarLeading,
+      this.toolbarActions,
       super.key});
 
   final Future<Res<List<T>>> Function(int, CancelToken) load;
@@ -446,6 +383,8 @@ class VideoPagedGrid<T> extends StatefulWidget {
   final Widget Function(BuildContext, T) tile;
   final bool Function(T)? visible;
   final Widget? header;
+  final Widget? toolbarLeading;
+  final Widget? toolbarActions;
 
   @override
   State<VideoPagedGrid<T>> createState() => _R34PagedGridState<T>();
@@ -600,7 +539,7 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
       final items = (_items ?? [])
           .where((item) => widget.visible?.call(item) ?? true)
           .toList();
-      final columns = (constraints.maxWidth / 260).floor().clamp(1, 5);
+      final columns = (constraints.maxWidth / 260).floor().clamp(2, 5);
       final tileWidth =
           (constraints.maxWidth - 32 - (columns - 1) * 16) / columns;
       final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
@@ -613,14 +552,19 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
           slivers: [
             if (widget.header != null) widget.header!,
             SliverToBoxAdapter(
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: IconButton(
-                  key: const Key('r34-refresh'),
-                  tooltip: '刷新'.tl,
-                  icon: const Icon(Icons.refresh),
-                  onPressed: () => unawaited(_refresh()),
-                ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Row(children: [
+                  if (widget.toolbarLeading != null) widget.toolbarLeading!,
+                  const Spacer(),
+                  if (widget.toolbarActions != null) widget.toolbarActions!,
+                  IconButton(
+                    key: const Key('r34-refresh'),
+                    tooltip: '刷新'.tl,
+                    icon: const Icon(Icons.refresh),
+                    onPressed: () => unawaited(_refresh()),
+                  ),
+                ]),
               ),
             ),
             SliverPadding(

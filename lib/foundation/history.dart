@@ -11,6 +11,7 @@ import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/network/hanime/models.dart';
+import 'source_ids.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'image_favorite_metadata.dart';
 import 'local_library/library.dart';
@@ -54,9 +55,10 @@ final class HistoryType {
   final int value;
 
   String get name {
-    if (value == rule34videoKey.hashCode) return 'Rule34Video';
-    if (value == missavKey.hashCode) return 'MissAV';
-    if (value == hanimeKey.hashCode) return 'Hanime';
+    final videoKey = sourceKeyForId(value);
+    if (videoKey == rule34videoKey) return 'Rule34Video';
+    if (videoKey == missavKey) return 'MissAV';
+    if (videoKey == hanimeKey) return 'Hanime';
     if (this == localFolder) return '本地漫画';
     if (value >= 0 && value <= 5) {
       return ["picacg", "ehentai", "jm", "hitomi", "htmanga", "nhentai"][value];
@@ -78,9 +80,8 @@ final class HistoryType {
     if (this == localFolder) return null;
     if (value >= 0 && value <= 5) {
       return ComicSource.find(name);
-    } else {
-      return ComicSource.fromIntKey(value);
     }
+    return ComicSource.fromIntKey(value);
   }
 }
 
@@ -474,6 +475,50 @@ class HistoryManager {
         create index if not exists browsing_time_target_type
           on browsing_history(time DESC, target, type);
       ''');
+      for (final sourceKey in videoSourceKeys) {
+        final legacy = legacySourceId(sourceKey);
+        final stable = sourceIdForKey(sourceKey);
+        if (legacy == stable) continue;
+        _db.execute(
+            'update history set type = ? where type = ?', [stable, legacy]);
+        final legacyRows = _db.select(
+            'select * from browsing_history where type = ?', [legacy]);
+        for (final row in legacyRows) {
+          final target = row['target'];
+          final stableRows = _db.select(
+              'select time from browsing_history where type = ? and target = ?',
+              [stable, target]);
+          if (stableRows.isEmpty) {
+            _db.execute(
+                'update browsing_history set type = ? where type = ? and target = ?',
+                [stable, legacy, target]);
+            continue;
+          }
+          final oldTime = (row['time'] as int?) ?? 0;
+          final currentTime = (stableRows.single['time'] as int?) ?? 0;
+          if (oldTime > currentTime) {
+            _db.execute('''
+              update browsing_history set title = ?, subtitle = ?, cover = ?,
+                time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
+              where type = ? and target = ?
+            ''', [
+              row['title'],
+              row['subtitle'],
+              row['cover'],
+              row['time'],
+              row['ep'],
+              row['page'],
+              row['readEpisode'],
+              row['max_page'],
+              stable,
+              target
+            ]);
+          }
+          _db.execute(
+              'delete from browsing_history where type = ? and target = ?',
+              [legacy, target]);
+        }
+      }
       ImageFavoriteManager._init(_db);
       if ((_db.select('PRAGMA user_version;').single[0] as int) < 2) {
         // Existing reading entries are the only known visits before this feature.

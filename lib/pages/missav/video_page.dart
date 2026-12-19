@@ -28,11 +28,23 @@ import 'tile.dart';
 import 'rendered_detail.dart';
 import 'offline_player.dart';
 
+bool _isMissAvGifPreview(String? url, String? mimeType) {
+  final mime = mimeType?.split(';').first.trim().toLowerCase();
+  final path = Uri.tryParse(url ?? '')?.path.toLowerCase() ?? '';
+  return mime == 'image/gif' || path.endsWith('.gif');
+}
+
 class MissAvVideoPage extends StatefulWidget {
   const MissAvVideoPage(
-      {required this.id, this.cover, this.network, this.downloaded, super.key});
+      {required this.id,
+      this.cover,
+      this.previewUrl,
+      this.previewMimeType,
+      this.network,
+      this.downloaded,
+      super.key});
   final String id;
-  final String? cover;
+  final String? cover, previewUrl, previewMimeType;
   final MissAvNetwork? network;
   final MissAvDownloadedVideo? downloaded;
 
@@ -46,10 +58,12 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
   MissAvVideo? _video;
   String? _error, _favoriteError;
   bool _loading = true, _saving = false, _favoriteAdded = false;
+  bool _verifyingCloudflare = false;
   int _generation = 0;
   CancelToken? _request;
   bool _rendered = false;
   MissAvDownloadedVideo? _downloaded;
+  bool _previewing = false;
   CancelToken? _downloadRequest;
   bool _preparingDownload = false;
   String? _downloadError;
@@ -111,6 +125,7 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
     setState(() {
       _loading = true;
       _rendered = false;
+      _previewing = false;
       _error = null;
       _favoriteAdded = false;
       _favoriteError = null;
@@ -154,6 +169,19 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
   Future<void> _login() async {
     await loginMissAv(context, _network);
     if (mounted && _network.available) await _load();
+  }
+
+  Future<void> _verifyCloudflare() async {
+    final challenge = CloudflareException.fromString(_error ?? '');
+    if (challenge == null || _verifyingCloudflare) return;
+    setState(() => _verifyingCloudflare = true);
+    var verified = false;
+    try {
+      await passCloudflare(challenge, () => verified = true);
+    } finally {
+      if (mounted) setState(() => _verifyingCloudflare = false);
+    }
+    if (mounted && verified) await _load();
   }
 
   Future<void> _save() async {
@@ -267,6 +295,15 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
                               onPressed: _login,
                               icon: const Icon(Icons.login),
                               label: const Text('登录')),
+                        if (CloudflareException.fromString(_error!) != null)
+                          TextButton.icon(
+                              onPressed: _verifyingCloudflare
+                                  ? null
+                                  : () => unawaited(_verifyCloudflare()),
+                              icon: const Icon(Icons.verified_user_outlined),
+                              label: Text(_verifyingCloudflare
+                                  ? '正在验证'
+                                  : '网页验证')),
                       ])
                     : _video == null
                         ? const SizedBox()
@@ -276,7 +313,13 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
                                 ValueKey((_video!.url, _generation)),
                             video: _video!,
                             fallbackCover: widget.cover,
+                            previewUrl: widget.previewUrl,
+                            previewMimeType: widget.previewMimeType,
+                            previewing: _previewing,
+                            onTogglePreview: () =>
+                                setState(() => _previewing = !_previewing),
                             network: _network,
+                            onCloudflareVerified: _load,
                             favoriteAdded: _favoriteAdded,
                             favoriteError: _favoriteError,
                             saving: _saving,
@@ -332,6 +375,8 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
       required this.recommendationKey,
       required this.video,
       required this.network,
+      required this.onCloudflareVerified,
+      required this.onTogglePreview,
       required this.favoriteAdded,
       required this.favoriteError,
       required this.saving,
@@ -343,6 +388,9 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
       required this.onLanguage,
       required this.onLink,
       this.fallbackCover,
+      this.previewUrl,
+      this.previewMimeType,
+      this.previewing = false,
       this.localCover,
       this.preparingDownload = false,
       this.downloadError,
@@ -353,7 +401,10 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   final MissAvVideo video;
   final Key recommendationKey;
   final MissAvNetwork network;
+  final Future<void> Function() onCloudflareVerified;
   final String? fallbackCover, favoriteError;
+  final String? previewUrl, previewMimeType;
+  final bool previewing;
   final bool favoriteAdded;
   final bool saving;
   final bool preparingDownload;
@@ -361,11 +412,16 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   final bool offline;
   final File? localCover;
   final Future<void> Function() onRefresh, onPlay, onSave, onLogin, onDownload;
+  final VoidCallback onTogglePreview;
   final ValueChanged<String> onLanguage;
   final ValueChanged<MissAvLink> onLink;
 
   @override
   String get title => video.brief.title;
+  @override
+  bool get videoDetailLayout => true;
+  @override
+  double get videoCoverAspectRatio => 3 / 4;
   @override
   String get id => video.brief.id;
   @override
@@ -473,28 +529,60 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   Widget buildCover(
       BuildContext context, ComicPageLogic logic, double height, double width) {
     if (localCover?.existsSync() == true)
-      return SizedBox(
-          width: width,
-          height: height,
-          child: Image.file(localCover!, fit: BoxFit.contain));
+      return GestureDetector(
+          key: const Key('missav-cover'),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => Scaffold(
+                  appBar: AppBar(title: const Text('图片')),
+                  body: Center(
+                      child:
+                          InteractiveViewer(child: Image.file(localCover!)))))),
+          child: SizedBox(
+              width: width,
+              height: height,
+              child: Stack(fit: StackFit.expand, children: [
+                Image.file(localCover!, fit: BoxFit.contain),
+              ])));
     if (offline) return SizedBox(width: width, height: height);
     if (cover == null) return super.buildCover(context, logic, height, width);
+    final hasGifPreview = _isMissAvGifPreview(previewUrl, previewMimeType);
     return GestureDetector(
         key: const Key('missav-cover'),
         onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
             builder: (_) => ShowImagePageWithHero(cover!, 'image$tag',
                 headers: missAvImageHeaders))),
-        child: ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: SizedBox(
-                width: width,
-                height: height,
-                child: Hero(
-                    tag: 'image$tag',
-                    child: AnimatedImage(
-                        image: CachedImageProvider(cover!,
+        child: SizedBox(
+            width: width,
+            height: height,
+            child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Stack(fit: StackFit.expand, children: [
+                  if (previewing && hasGifPreview)
+                    AnimatedImage(
+                        key: const Key('missav-cover-gif-preview'),
+                        image: CachedImageProvider(previewUrl!,
                             headers: missAvImageHeaders),
-                        fit: BoxFit.contain)))));
+                        fit: BoxFit.contain)
+                  else
+                    Hero(
+                        tag: 'image$tag',
+                        child: AnimatedImage(
+                            image: CachedImageProvider(cover!,
+                                headers: missAvImageHeaders),
+                            fit: BoxFit.contain)),
+                  if (hasGifPreview)
+                    Positioned(
+                        left: 4,
+                        top: 4,
+                        child: IconButton.filledTonal(
+                            key: const Key('missav-cover-preview'),
+                            tooltip: previewing ? '停止预览' : '播放预览',
+                            onPressed: offline || !network.available
+                                ? null
+                                : onTogglePreview,
+                            icon: Icon(
+                                previewing ? Icons.stop : Icons.play_arrow)))
+                ]))));
   }
 
   @override
@@ -595,5 +683,6 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
           rendered: true,
           asSliver: true,
           excludeVideoId: video.brief.id,
+          onCloudflareVerified: onCloudflareVerified,
           initialVideos: video.recommendations);
 }

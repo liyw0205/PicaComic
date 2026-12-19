@@ -1,5 +1,6 @@
 // Adapted from Et3rW/PicaComic at 06ff90f6 (MIT; see LICENSE).
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/foundation/def.dart';
 import 'package:pica_comic/network/video/playback_source.dart';
@@ -106,7 +107,7 @@ class R34Video with HistoryMixin implements PlayableVideo {
   String get target => '$rule34videoKey:$id';
 
   @override
-  HistoryType get historyType => HistoryType(rule34videoKey.hashCode);
+  HistoryType get historyType => const HistoryType(rule34videoSourceId);
 
   R34VideoBrief toBrief() => R34VideoBrief(
         title: title,

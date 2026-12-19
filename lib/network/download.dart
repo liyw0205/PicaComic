@@ -30,6 +30,7 @@ import 'package:pica_comic/network/rule34video/download.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/missav/download.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/pages/download_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
@@ -1403,7 +1404,7 @@ extension AddDownloadExt on DownloadManager {
   }
 
   void addFavoriteDownload(FavoriteItem comic) {
-    if (comic.type.key == missavKey.hashCode) {
+    if (sourceIdMatches(comic.type.key, missavKey)) {
       final id = missAvHistoryVideoId(comic.target);
       if (id == null) throw StateError('Invalid MissAV target');
       addMissAvDownload(MissAvVideo(
@@ -1412,7 +1413,7 @@ extension AddDownloadExt on DownloadManager {
           url: MissAvVideoUrl.urlFor(id)));
       return;
     }
-    if (comic.type.key == rule34videoKey.hashCode) {
+    if (sourceIdMatches(comic.type.key, rule34videoKey)) {
       addRule34VideoDownload(
           R34Video(
               id: comic.target,

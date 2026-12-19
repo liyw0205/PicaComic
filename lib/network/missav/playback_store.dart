@@ -1,5 +1,6 @@
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 
 import 'models.dart';
 
@@ -63,7 +64,8 @@ class MissAvPlaybackStore {
     if (!_current || !_validId(id)) return false;
     final item =
         history?.isOpen == true ? history!.findSync('missav:$id') : null;
-    if (item?.type.value == missavKey.hashCode) return true;
+    if (item != null && sourceIdMatches(item.type.value, missavKey))
+      return true;
     return (history?.isOpen != true || source.data[historyMigrationKey] != 1) &&
         readCheckpoint(id)?.played == true;
   }
@@ -110,7 +112,7 @@ class MissAvPlaybackStore {
             position > duration ||
             history.findSync('missav:$id') != null) continue;
         migrated.add(History(
-            HistoryType(missavKey.hashCode),
+            const HistoryType(missavSourceId),
             DateTime.fromMillisecondsSinceEpoch(savedAt),
             id,
             '',

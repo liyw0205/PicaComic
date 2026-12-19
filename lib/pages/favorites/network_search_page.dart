@@ -154,7 +154,10 @@ class _NetworkFavoriteSearchState extends State<NetworkFavoriteSearchPage> {
               ? Center(child: Text('没有找到'.tl))
               : GridView.builder(
                   key: ValueKey(siteSearch ? keyword : widget.folderId),
-                  gridDelegate: SliverGridDelegateWithComics(),
+                  gridDelegate: SliverGridDelegateWithComics.forSource(
+                      widget.sourceKey,
+                      textScale:
+                          MediaQuery.textScalerOf(context).scale(14) / 14),
                   itemCount: visible.length,
                   itemBuilder: (context, i) =>
                       buildComicTile(context, visible[i], widget.sourceKey),

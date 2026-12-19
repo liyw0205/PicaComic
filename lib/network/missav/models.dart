@@ -1,5 +1,6 @@
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 
 import 'site.dart';
 
@@ -51,11 +52,31 @@ class MissAvVideoBrief extends CustomComic implements HistoryMixin {
   Object? get maxPage => null;
 
   @override
-  HistoryType get historyType => HistoryType(missavKey.hashCode);
+  HistoryType get historyType => const HistoryType(missavSourceId);
 }
 
 String? missAvHistoryVideoId(String target) {
-  final id = target.startsWith('missav:') ? target.substring(7) : target;
+  final raw = target.trim();
+  var id = raw.startsWith('missav:') ? raw.substring(7) : raw;
+  final uri = Uri.tryParse(id);
+  if (uri != null && (id.startsWith('/') || uri.hasAuthority)) {
+    if (uri.hasAuthority &&
+        (uri.scheme != 'https' ||
+            uri.host != MissAvVideoUrl.baseUrl.replaceFirst('https://', '') ||
+            uri.userInfo.isNotEmpty ||
+            (uri.port != 443 && uri.port != 0))) {
+      return null;
+    }
+    final parts = uri.pathSegments.where((part) => part.isNotEmpty).toList();
+    if (parts.isNotEmpty && RegExp(r'^dm\d+$').hasMatch(parts.first)) {
+      parts.removeAt(0);
+    }
+    if (parts.isNotEmpty && MissAvSite.languages.containsKey(parts.first)) {
+      parts.removeAt(0);
+    }
+    if (parts.length != 1) return null;
+    id = Uri.decodeComponent(parts.single);
+  }
   return RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$').hasMatch(id) ? id : null;
 }
 

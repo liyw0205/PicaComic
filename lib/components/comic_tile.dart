@@ -48,6 +48,8 @@ abstract class ComicTile extends StatelessWidget {
 
   bool get showFavorite => true;
 
+  bool get videoTile => false;
+
   void showBlockPane() {
     showDialog(
       context: App.globalContext!,
@@ -66,7 +68,8 @@ abstract class ComicTile extends StatelessWidget {
             child = Dialog(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 400),
-                child: SingleChildScrollView(child: Column(
+                child: SingleChildScrollView(
+                    child: Column(
                   key: const Key("1"),
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -289,7 +292,10 @@ abstract class ComicTile extends StatelessWidget {
     var type = appdata.settings[44].split(',').first;
     Widget child;
     bool detailedMode;
-    if (type == "0" || type == "3") {
+    if (videoTile) {
+      detailedMode = false;
+      child = _buildVideoMode(context);
+    } else if (type == "0" || type == "3") {
       detailedMode = true;
       child = _buildDetailedMode(context);
     } else {
@@ -402,6 +408,28 @@ abstract class ComicTile extends StatelessWidget {
           ));
     });
   }
+
+  Widget _buildVideoMode(BuildContext context) => InkWell(
+      borderRadius: BorderRadius.circular(4),
+      onTap: onTap_,
+      onLongPress: enableLongPressed ? onLongTap_ : null,
+      onSecondaryTapDown: onSecondaryTap_,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        AspectRatio(
+            aspectRatio: 16 / 9,
+            child: ClipRRect(
+                borderRadius: BorderRadius.circular(4), child: image)),
+        const SizedBox(height: 6),
+        Text(title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+                fontSize: 14, height: 1.2, fontWeight: FontWeight.w500)),
+        Text(subTitle.isEmpty ? description : subTitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodySmall),
+      ]));
 
   Widget _buildBriefMode(BuildContext context) {
     return Padding(

@@ -344,7 +344,10 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                       }
                       return buildItem(context, comics[i]);
                     }),
-                    gridDelegate: SliverGridDelegateWithComics(),
+                    gridDelegate: SliverGridDelegateWithComics.forSource(
+                        sourceKey,
+                        textScale:
+                            MediaQuery.textScalerOf(context).scale(14) / 14),
                   ),
                   if (logic.current < (logic.maxPage ?? 114514) &&
                       logic.loadingData)
@@ -407,7 +410,10 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                           childCount: comics.length, (context, i) {
                         return buildItem(context, comics[i]);
                       }),
-                      gridDelegate: SliverGridDelegateWithComics(),
+                      gridDelegate: SliverGridDelegateWithComics.forSource(
+                          sourceKey,
+                          textScale:
+                              MediaQuery.textScalerOf(context).scale(14) / 14),
                     ),
                   if (showPageIndicator &&
                       appdata.settings[64] == "0" &&
@@ -779,7 +785,8 @@ class _SliverGridComics extends StatelessWidget {
         },
         childCount: comics.length,
       ),
-      gridDelegate: SliverGridDelegateWithComics(),
+      gridDelegate: SliverGridDelegateWithComics.forSource(sourceKey,
+          textScale: MediaQuery.textScalerOf(context).scale(14) / 14),
     );
   }
 }
