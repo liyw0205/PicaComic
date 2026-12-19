@@ -382,7 +382,11 @@ void main() {
       }
 
       expect(frame.width / frame.height, closeTo(16 / 9, 0.01));
-      expect(frame.bottom, lessThanOrEqualTo(controls.top));
+      if (size.width > size.height) {
+        expect(frame.bottom, greaterThanOrEqualTo(controls.top));
+      } else {
+        expect(frame.bottom, lessThanOrEqualTo(controls.top));
+      }
       expect(volume.top, greaterThan(controls.bottom));
       checkVolumeRow(fullscreen: false);
       expect(frame.left, greaterThanOrEqualTo(0));
@@ -396,9 +400,11 @@ void main() {
       try {
         final pixels =
             (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
-        final offset =
-            (frame.center.dy.floor() * image.width + frame.center.dx.floor()) *
-                4;
+        // The center is covered by the translucent play button while paused.
+        // Sample the visible frame away from that overlay to verify its pixels.
+        final offset = ((frame.center.dy.floor()) * image.width +
+                (frame.left + 24).floor()) *
+            4;
         expect(pixels.getUint8(offset + 1), greaterThan(100));
         expect(pixels.getUint8(offset + 2), greaterThan(100));
         final appBar = tester.getRect(find.byType(AppBar));

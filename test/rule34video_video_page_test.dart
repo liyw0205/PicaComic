@@ -461,12 +461,15 @@ video_url_text: '720p', preview_url: '' };</script>'''));
         tester.getRect(find.byKey(const Key('r34-video-gestures')));
     final videoTap = Offset(gestureRect.left + 8, gestureRect.top + 8);
     await tester.tapAt(videoTap);
+    // The gesture arena waits for the double-tap timeout before accepting a single tap.
+    await Future<void>.delayed(const Duration(milliseconds: 350));
     await tester.pump();
     expect(find.byKey(const Key('r34-seek')), findsNothing);
     expect(tester.getRect(find.byKey(const ValueKey('native-player-1'))),
         videoRect,
         reason: 'hiding the overlay must not resize the video');
     await tester.tapAt(videoTap);
+    await Future<void>.delayed(const Duration(milliseconds: 350));
     await tester.pump();
     expect(find.byKey(const Key('r34-seek')), findsOneWidget);
     expect(tester.getRect(find.byKey(const ValueKey('native-player-1'))),

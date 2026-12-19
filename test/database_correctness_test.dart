@@ -10,6 +10,44 @@ import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+final class _CleanupFailureOverrides extends IOOverrides {
+  _CleanupFailureOverrides(this.input, this.onDelete);
+
+  final File input;
+  final void Function() onDelete;
+
+  @override
+  File createFile(String path) => path == input.path
+      ? _CleanupFailureFile(input, onDelete)
+      : super.createFile(path);
+}
+
+class _CleanupFailureFile implements File {
+  _CleanupFailureFile(this.file, this.onDelete);
+
+  final File file;
+  final void Function() onDelete;
+
+  @override
+  String get path => file.path;
+
+  @override
+  bool existsSync() => file.existsSync();
+
+  @override
+  String readAsStringSync({Encoding encoding = utf8}) =>
+      file.readAsStringSync(encoding: encoding);
+
+  @override
+  void deleteSync({bool recursive = false}) {
+    onDelete();
+    throw FileSystemException('Injected cleanup permission failure', path);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final runPerformance = Platform.environment['PICA_RUN_PERF_TESTS'] == '1';
@@ -651,8 +689,6 @@ void main() {
   });
 
   test('legacy import keeps source when cleanup cannot delete it', () async {
-    if (Platform.isWindows) return;
-
     final manager = LocalFavoritesManager.create();
     await manager.init(
         databasePath: '${directory.path}/cleanup-failure.db',
@@ -662,14 +698,17 @@ void main() {
       'cleanup': [favorite('imported', 0).toJson()]
     }));
 
+    var cleanupAttempted = false;
     try {
-      final chmod = await Process.run('chmod', ['0555', directory.path]);
-      expect(chmod.exitCode, 0, reason: 'chmod failed: ${chmod.stderr}');
-      await expectLater(manager.readData(), completes);
+      // Permission bits do not prevent deletion under root/proot. Keep real
+      // parsing and database I/O, but fail this source's cleanup deterministically.
+      await IOOverrides.runWithIOOverrides(() async {
+        await expectLater(manager.readData(), completes);
+      }, _CleanupFailureOverrides(input, () => cleanupAttempted = true));
+      expect(cleanupAttempted, isTrue);
       expect(manager.count('cleanup'), 1);
       expect(input.existsSync(), isTrue);
     } finally {
-      await Process.run('chmod', ['0755', directory.path]);
       if (input.existsSync()) await input.delete();
       manager.close();
     }
@@ -750,8 +789,6 @@ void main() {
   });
 
   test('history import keeps source when cleanup cannot delete it', () async {
-    if (Platform.isWindows) return;
-
     final manager = HistoryManager.create();
     final destinationPath = '${directory.path}/history-cleanup-failure.db';
     await manager.init(databasePath: destinationPath, importLegacy: false);
@@ -775,15 +812,17 @@ void main() {
         "insert into history values('imported','Title','', '', 1000, 0, 0, 0, '', null);");
     source.dispose();
 
+    final input = File(sourcePath);
+    var cleanupAttempted = false;
     try {
-      final chmod = await Process.run('chmod', ['0555', directory.path]);
-      expect(chmod.exitCode, 0, reason: 'chmod failed: ${chmod.stderr}');
-      await expectLater(manager.tryUpdateDb(), completes);
+      await IOOverrides.runWithIOOverrides(() async {
+        await expectLater(manager.tryUpdateDb(), completes);
+      }, _CleanupFailureOverrides(input, () => cleanupAttempted = true));
+      expect(cleanupAttempted, isTrue);
       expect(manager.findSync('imported'), isNotNull);
-      expect(File(sourcePath).existsSync(), isTrue);
+      expect(input.existsSync(), isTrue);
     } finally {
-      await Process.run('chmod', ['0755', directory.path]);
-      if (File(sourcePath).existsSync()) await File(sourcePath).delete();
+      if (input.existsSync()) await input.delete();
       manager.close();
     }
   });

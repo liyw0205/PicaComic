@@ -22,6 +22,7 @@ import 'package:pica_comic/foundation/local_library/library.dart';
 import 'package:pica_comic/foundation/local_library/location.dart';
 import 'package:pica_comic/foundation/local_library/scan.dart';
 import 'package:pica_comic/foundation/rule34video_state.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
@@ -48,7 +49,7 @@ class _History extends HistoryManager {
   bool failVideo = false;
   @override
   Future<void> addHistory(History history) =>
-      failVideo && history.type.value == rule34videoKey.hashCode
+      failVideo && history.type.value == rule34videoSourceId
           ? Future.error(StateError('fixture video save failure'))
           : super.addHistory(history);
   @override
@@ -87,7 +88,7 @@ class _Platform extends HistoryWidgetPlatform {
     pending = HistoryWidgetLaunch(
         eventId: '12345678-1234-1234-1234-123456789abc/$sequence',
         identity: HistoryWidgetIdentity(
-            type: rule34videoKey.hashCode,
+            type: rule34videoSourceId,
             sourceKey: rule34videoKey,
             target: 'rule34video:$id'));
     listener?.call();
