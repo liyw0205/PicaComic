@@ -9,8 +9,71 @@ import 'package:pica_comic/pages/category_comics_page.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/tools/translations.dart';
 
-class AllCategoryPage extends StatelessWidget {
-  const AllCategoryPage({super.key});
+class AllCategoryPage extends StatefulWidget {
+  const AllCategoryPage({this.initialPageKey, super.key});
+
+  final String? initialPageKey;
+
+  @override
+  State<AllCategoryPage> createState() => AllCategoryPageState();
+}
+
+class AllCategoryPageState extends State<AllCategoryPage>
+    with SingleTickerProviderStateMixin {
+  TabController? _tabs;
+  String? _initializedCategories;
+
+  @override
+  void dispose() {
+    _tabs?.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant AllCategoryPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialPageKey != widget.initialPageKey) {
+      selectPageKey(widget.initialPageKey);
+    }
+    _syncTabs();
+  }
+
+  void _syncTabs() {
+    final next = _resolvedCategories();
+    final nextKey = next.join('\u0000');
+    if (nextKey == _initializedCategories) return;
+    final previous = _tabs;
+    final initialIndex = _initialTabIndex(next, widget.initialPageKey);
+    _tabs = TabController(
+        length: next.length, vsync: this, initialIndex: initialIndex);
+    _initializedCategories = nextKey;
+    WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
+  }
+
+  int _initialTabIndex(List<String> categories, String? key) {
+    final requested = key == null ? -1 : categories.indexOf(key);
+    if (requested >= 0) return requested;
+    final selected = _tabs?.index;
+    return selected != null && selected < categories.length ? selected : 0;
+  }
+
+  void selectPageKey(String? key) {
+    if (key == null) return;
+    final categories = _resolvedCategories();
+    final index = categories.indexOf(key);
+    if (index < 0 || _tabs == null) return;
+    if (index == _tabs!.index) return;
+    _tabs!.animateTo(index);
+  }
+
+  List<String> _resolvedCategories() {
+    final categories = appdata.appSettings.categoryPages;
+    final available = ComicSource.sources
+        .map((source) => source.categoryData?.key)
+        .whereType<String>()
+        .toList();
+    return categories.where(available.contains).toList();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -18,43 +81,29 @@ class AllCategoryPage extends StatelessWidget {
       tag: "category",
       init: SimpleController(),
       builder: (controller) {
-        var categories = appdata.appSettings.categoryPages;
-        var allCategories = ComicSource.sources
-            .map((e) => e.categoryData?.key)
-            .where((element) => element != null)
-            .map((e) => e!)
-            .toList();
-        categories = categories
-            .where((element) => allCategories.contains(element))
-            .toList();
+        final categories = _resolvedCategories();
+        _syncTabs();
 
         return Material(
-          child: DefaultTabController(
-            length: categories.length,
-            key: Key(categories.toString()),
-            child: Column(
-              children: [
-                FilledTabBar(
-                  tabs: categories.map((e) {
-                    String title = e;
-                    try {
-                      title = getCategoryDataWithKey(e).title;
-                    } catch (e) {
-                      //
-                    }
-                    return Tab(
-                      text: title.tl,
-                      key: Key(e),
-                    );
-                  }).toList(),
+          child: Column(
+            children: [
+              FilledTabBar(
+                controller: _tabs,
+                tabs: categories.map((e) {
+                  String title = e;
+                  try {
+                    title = getCategoryDataWithKey(e).title;
+                  } catch (_) {}
+                  return Tab(text: title.tl, key: Key(e));
+                }).toList(),
+              ),
+              Expanded(
+                child: TabBarView(
+                  controller: _tabs,
+                  children: categories.map((e) => CategoryPage(e)).toList(),
                 ),
-                Expanded(
-                  child: TabBarView(
-                      children:
-                          categories.map((e) => CategoryPage(e)).toList()),
-                )
-              ],
-            ),
+              ),
+            ],
           ),
         );
       },

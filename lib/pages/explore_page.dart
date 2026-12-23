@@ -14,13 +14,15 @@ import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 class ExplorePage extends StatefulWidget {
-  const ExplorePage({super.key});
+  const ExplorePage({this.initialPageKey, super.key});
+
+  final String? initialPageKey;
 
   @override
-  State<ExplorePage> createState() => _ExplorePageState();
+  State<ExplorePage> createState() => ExplorePageState();
 }
 
-class _ExplorePageState extends State<ExplorePage>
+class ExplorePageState extends State<ExplorePage>
     with TickerProviderStateMixin {
   bool showFB = true;
 
@@ -29,6 +31,13 @@ class _ExplorePageState extends State<ExplorePage>
   late List<String> pages;
 
   late TabController controller;
+
+  void selectPageKey(String? key) {
+    if (key == null || !mounted || pages.isEmpty) return;
+    final index = pages.indexOf(key);
+    if (index < 0 || index == controller.index) return;
+    controller.animateTo(index);
+  }
 
   List<String> _resolvePages() {
     var all = ComicSource.sources
@@ -52,15 +61,20 @@ class _ExplorePageState extends State<ExplorePage>
   void initState() {
     super.initState();
     pages = _resolvePages();
+    final initial = pages.indexOf(widget.initialPageKey ?? '');
     controller = TabController(
       length: pages.length,
       vsync: this,
+      initialIndex: initial < 0 ? 0 : initial,
     );
   }
 
   @override
   void didUpdateWidget(covariant ExplorePage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialPageKey != widget.initialPageKey) {
+      selectPageKey(widget.initialPageKey);
+    }
     final nextPages = _resolvePages();
     if (listEquals(pages, nextPages)) return;
 

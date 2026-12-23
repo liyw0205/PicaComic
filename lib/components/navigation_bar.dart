@@ -7,8 +7,20 @@ class PaneItemEntry {
 
   IconData activeIcon;
 
+  final List<PaneItemShortcut> shortcuts;
+
   PaneItemEntry(
-      {required this.label, required this.icon, required this.activeIcon});
+      {required this.label,
+      required this.icon,
+      required this.activeIcon,
+      this.shortcuts = const []});
+}
+
+class PaneItemShortcut {
+  const PaneItemShortcut({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
 }
 
 class PaneActionEntry {
@@ -45,10 +57,10 @@ class NaviPane extends StatefulWidget {
   final NaviObserver observer;
 
   @override
-  State<NaviPane> createState() => _NaviPaneState();
+  State<NaviPane> createState() => NaviPaneState();
 }
 
-class _NaviPaneState extends State<NaviPane>
+class NaviPaneState extends State<NaviPane>
     with SingleTickerProviderStateMixin {
   late int _currentPage = widget.initialPage;
 
@@ -77,6 +89,64 @@ class _NaviPaneState extends State<NaviPane>
     onRebuild(context);
   }
 
+  void selectPage(int index) {
+    if (index < 0 || index >= widget.paneItems.length || index == currentPage) {
+      return;
+    }
+    setState(() => currentPage = index);
+  }
+
+  Future<void> _showShortcuts(int index, BuildContext anchorContext) async {
+    final entry = widget.paneItems[index];
+    if (entry.shortcuts.isEmpty) return;
+    if (!anchorContext.mounted) return;
+    final trigger = anchorContext.findRenderObject();
+    final overlayState = Overlay.of(anchorContext);
+    final overlay = overlayState.context.findRenderObject();
+    if (trigger is! RenderBox || overlay is! RenderBox) return;
+    if (!trigger.hasSize || !overlay.hasSize) return;
+    final origin =
+        trigger.localToGlobal(Offset.zero, ancestor: overlay) & trigger.size;
+    final menuWidth = math.min(360.0, overlay.size.width - 16);
+    final rows = (entry.shortcuts.length / 3).ceil();
+    final menuHeight =
+        math.min(overlay.size.height - 16, rows * 40.0 + (rows - 1) * 4.0 + 16);
+    final left = (origin.left + (origin.width - menuWidth) / 2)
+        .clamp(8.0, math.max(8.0, overlay.size.width - menuWidth - 8.0))
+        .toDouble();
+    final top = (origin.top - menuHeight - 8)
+        .clamp(8.0, math.max(8.0, overlay.size.height - menuHeight - 8.0))
+        .toDouble();
+    _shortcutOverlay?.remove();
+    late final OverlayEntry overlayEntry;
+    void close() {
+      if (identical(_shortcutOverlay, overlayEntry)) _shortcutOverlay = null;
+      if (overlayEntry.mounted) overlayEntry.remove();
+    }
+
+    overlayEntry = _shortcutOverlay = OverlayEntry(
+      builder: (overlayContext) => _PaneShortcutOverlay(
+        label: entry.label,
+        shortcuts: entry.shortcuts,
+        left: left,
+        top: top,
+        width: menuWidth,
+        height: menuHeight,
+        onClose: close,
+        onSelect: (shortcut) {
+          close();
+          shortcut.onTap();
+          if (mounted && currentPage != index) {
+            setState(() => currentPage = index);
+          }
+        },
+      ),
+    );
+    overlayState.insert(overlayEntry);
+  }
+
+  OverlayEntry? _shortcutOverlay;
+
   @override
   void initState() {
     controller = AnimationController(
@@ -97,6 +167,8 @@ class _NaviPaneState extends State<NaviPane>
 
   @override
   void dispose() {
+    _shortcutOverlay?.remove();
+    _shortcutOverlay = null;
     StateController.remove<NaviPaddingWidgetController>();
     controller.dispose();
     widget.observer.removeListener(onNavigatorStateChange);
@@ -250,15 +322,20 @@ class _NaviPaneState extends State<NaviPane>
             children: List<Widget>.generate(
                 widget.paneItems.length,
                 (index) => Expanded(
-                        child: _SingleBottomNaviWidget(
-                      enabled: currentPage == index,
-                      entry: widget.paneItems[index],
-                      onTap: () {
-                        setState(() {
-                          currentPage = index;
-                        });
-                      },
-                      key: ValueKey(index),
+                        child: KeyedSubtree(
+                      key: Key('bottom-pane-$index'),
+                      child: _SingleBottomNaviWidget(
+                        enabled: currentPage == index,
+                        entry: widget.paneItems[index],
+                        onLongPress: (anchorContext) =>
+                            _showShortcuts(index, anchorContext),
+                        onTap: () {
+                          setState(() {
+                            currentPage = index;
+                          });
+                        },
+                        key: ValueKey(index),
+                      ),
                     ))),
           ),
         ),
@@ -322,6 +399,81 @@ class _NaviPaneState extends State<NaviPane>
           ],
         ),
       ),
+    );
+  }
+}
+
+class _PaneShortcutOverlay extends StatelessWidget {
+  const _PaneShortcutOverlay({
+    required this.label,
+    required this.shortcuts,
+    required this.left,
+    required this.top,
+    required this.width,
+    required this.height,
+    required this.onClose,
+    required this.onSelect,
+  });
+
+  final String label;
+  final List<PaneItemShortcut> shortcuts;
+  final double left;
+  final double top;
+  final double width;
+  final double height;
+  final VoidCallback onClose;
+  final ValueChanged<PaneItemShortcut> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: ModalBarrier(
+            dismissible: true,
+            onDismiss: onClose,
+            color: Colors.black26,
+            semanticsLabel:
+                MaterialLocalizations.of(context).modalBarrierDismissLabel,
+          ),
+        ),
+        Positioned(
+          left: left,
+          top: top,
+          width: width,
+          height: height,
+          child: Material(
+            elevation: 8,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: GridView.builder(
+              padding: const EdgeInsets.all(8),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                mainAxisExtent: 40,
+                crossAxisSpacing: 4,
+                mainAxisSpacing: 4,
+              ),
+              itemCount: shortcuts.length,
+              itemBuilder: (context, index) {
+                final shortcut = shortcuts[index];
+                return OutlinedButton(
+                  key: Key('pane-shortcut-$label-${shortcut.label}'),
+                  style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 4)),
+                  onPressed: () => onSelect(shortcut),
+                  child: Text(
+                    shortcut.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -450,6 +602,7 @@ class _SingleBottomNaviWidget extends StatefulWidget {
       {required this.enabled,
       required this.entry,
       required this.onTap,
+      this.onLongPress,
       super.key});
 
   final bool enabled;
@@ -457,6 +610,7 @@ class _SingleBottomNaviWidget extends StatefulWidget {
   final PaneItemEntry entry;
 
   final VoidCallback onTap;
+  final ValueChanged<BuildContext>? onLongPress;
 
   @override
   State<_SingleBottomNaviWidget> createState() =>
@@ -509,6 +663,9 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
           child: GestureDetector(
             behavior: HitTestBehavior.translucent,
             onTap: widget.onTap,
+            onLongPress: widget.entry.shortcuts.isEmpty
+                ? null
+                : () => widget.onLongPress?.call(context),
             child: buildContent(),
           ),
         );
@@ -659,10 +816,13 @@ class NaviPaddingWidget extends StatelessWidget {
     return StateBuilder<NaviPaddingWidgetController>(
       builder: (controller) {
         return Padding(
-          padding: controller._withPadding ? EdgeInsets.only(
-            top: _NaviPaneState._kTopBarHeight + context.padding.top,
-            bottom: _NaviPaneState._kBottomBarHeight + context.padding.bottom,
-          ) : EdgeInsets.zero,
+          padding: controller._withPadding
+              ? EdgeInsets.only(
+                  top: NaviPaneState._kTopBarHeight + context.padding.top,
+                  bottom:
+                      NaviPaneState._kBottomBarHeight + context.padding.bottom,
+                )
+              : EdgeInsets.zero,
           child: child,
         );
       },

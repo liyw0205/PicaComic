@@ -38,9 +38,10 @@ void main() {
     });
   }
 
-  Widget host() => MaterialApp(
+  Widget host({String? initialPageKey}) => MaterialApp(
         theme: ThemeData(splashFactory: NoSplash.splashFactory),
-        home: Scaffold(body: ExplorePage(key: exploreKey)),
+        home: Scaffold(
+            body: ExplorePage(key: exploreKey, initialPageKey: initialPageKey)),
       );
 
   testWidgets('refresh ignores stale multipart results', (tester) async {
@@ -123,6 +124,30 @@ void main() {
     expect(tester.widget<TabBarView>(find.byType(TabBarView)).controller!.index,
         0);
     expect(find.text('Content Page B'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('initial explore key opens the matching source tab',
+      (tester) async {
+    configure(['Page A', 'Page B']);
+    await tester.pumpWidget(host(initialPageKey: 'Page B'));
+    await tester.pumpAndSettle();
+    expect(find.text('Content Page B'), findsOneWidget);
+    expect(tester.widget<TabBarView>(find.byType(TabBarView)).controller!.index,
+        1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('changing the requested page selects the matching explore tab',
+      (tester) async {
+    configure(['Page A', 'Page B']);
+    await tester.pumpWidget(host(initialPageKey: 'Page A'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(host(initialPageKey: 'Page B'));
+    await tester.pumpAndSettle();
+    expect(find.text('Content Page B'), findsOneWidget);
+    expect(tester.widget<TabBarView>(find.byType(TabBarView)).controller!.index,
+        1);
     expect(tester.takeException(), isNull);
   });
 

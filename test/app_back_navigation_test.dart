@@ -61,6 +61,116 @@ void main() {
 
   tearDown(() => App.mainNavigatorKey = previousNavigator);
 
+  Future<void> openShortcutPane(
+      WidgetTester tester, List<PaneItemEntry> items) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final observer = NaviObserver();
+    final selected = ValueNotifier<int>(0);
+    addTearDown(selected.dispose);
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
+      home: NaviPane(
+        observer: observer,
+        paneItems: items,
+        paneActions: const [],
+        onPageChange: (index) => selected.value = index,
+        pageBuilder: (index) => Center(child: Text('页面$index')),
+      ),
+    ));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('long-press source tabs opens a three-column shortcut popup',
+      (tester) async {
+    var selected = '';
+    final items = [
+      PaneItemEntry(
+        label: '探索',
+        icon: Icons.explore_outlined,
+        activeIcon: Icons.explore,
+        shortcuts: [
+          for (final title in ['源一', '源二', '源三', '源四'])
+            PaneItemShortcut(label: title, onTap: () => selected = title),
+        ],
+      ),
+      PaneItemEntry(
+        label: '分类',
+        icon: Icons.account_tree_outlined,
+        activeIcon: Icons.account_tree,
+      ),
+    ];
+    await openShortcutPane(tester, items);
+    await tester.longPress(find.byKey(const Key('bottom-pane-0')));
+    await tester.pumpAndSettle();
+    final positions = [
+      tester.getCenter(find.text('源一')),
+      tester.getCenter(find.text('源二')),
+      tester.getCenter(find.text('源三')),
+      tester.getCenter(find.text('源四')),
+    ];
+    expect(positions[0].dy, closeTo(positions[1].dy, 1));
+    expect(positions[1].dy, closeTo(positions[2].dy, 1));
+    expect(positions[3].dy, greaterThan(positions[0].dy));
+    expect(positions[0].dx, lessThan(positions[1].dx));
+    expect(positions[1].dx, lessThan(positions[2].dx));
+    await tester.tap(find.text('源四'));
+    await tester.pumpAndSettle();
+    expect(selected, '源四');
+    expect(find.text('源四'), findsNothing);
+  });
+
+  testWidgets('shortcut selection switches from one destination to another',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var selected = '';
+    final selectedPage = ValueNotifier<int>(0);
+    addTearDown(selectedPage.dispose);
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
+      home: NaviPane(
+        observer: NaviObserver(),
+        paneItems: [
+          PaneItemEntry(label: '收藏', icon: Icons.star, activeIcon: Icons.star),
+          PaneItemEntry(
+              label: '探索',
+              icon: Icons.explore,
+              activeIcon: Icons.explore,
+              shortcuts: [
+                PaneItemShortcut(label: '源一', onTap: () => selected = '源一'),
+              ]),
+        ],
+        paneActions: const [],
+        onPageChange: (index) => selectedPage.value = index,
+        pageBuilder: (index) => Center(child: Text('页面$index')),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.byKey(const Key('bottom-pane-1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('源一'));
+    await tester.pumpAndSettle();
+    expect(selected, '源一');
+    expect(selectedPage.value, 1);
+    expect(find.text('页面1'), findsOneWidget);
+  });
+
+  testWidgets('destination without shortcuts does not open a popup',
+      (tester) async {
+    await openShortcutPane(tester, [
+      PaneItemEntry(label: '收藏', icon: Icons.star, activeIcon: Icons.star),
+    ]);
+    await tester.longPress(find.byKey(const Key('bottom-pane-0')));
+    await tester.pumpAndSettle();
+    expect(find.byType(OutlinedButton), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   Future<void> open(WidgetTester tester) async {
     await tester.pumpWidget(MaterialApp(
       navigatorKey: App.navigatorKey,

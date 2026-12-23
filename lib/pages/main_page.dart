@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/log.dart';
@@ -77,6 +78,12 @@ class MainPage extends StatefulWidget {
 
 class MainPageState extends State<MainPage> {
   GlobalKey<NavigatorState>? _navigatorKey;
+  final GlobalKey<NaviPaneState> _naviKey = GlobalKey();
+  final GlobalKey<ExplorePageState> _exploreKey = GlobalKey<ExplorePageState>();
+  final GlobalKey<AllCategoryPageState> _categoryKey =
+      GlobalKey<AllCategoryPageState>();
+  String? _explorePageKey;
+  String? _categoryPageKey;
 
   late final NaviObserver _observer;
 
@@ -98,10 +105,86 @@ class MainPageState extends State<MainPage> {
         const MePage(),
         FavoritesPage(),
         ExplorePage(
-          key: Key(appdata.appSettings.explorePages.length.toString()),
+          key: _exploreKey,
+          initialPageKey: _explorePageKey,
         ),
-        const AllCategoryPage(),
+        AllCategoryPage(
+          key: _categoryKey,
+          initialPageKey: _categoryPageKey,
+        ),
       ];
+
+  List<PaneItemShortcut> _exploreShortcuts() {
+    final enabled = appdata.appSettings.explorePages
+        .where((title) => ComicSource.sources.any(
+            (source) => source.explorePages.any((page) => page.title == title)))
+        .toList();
+    return [
+      for (final title in enabled)
+        PaneItemShortcut(
+            label: title.tl,
+            onTap: () {
+              _selectExplorePage(title);
+            }),
+    ];
+  }
+
+  List<PaneItemShortcut> _categoryShortcuts() {
+    final enabled = appdata.appSettings.categoryPages
+        .where((key) => ComicSource.sources
+            .any((source) => source.categoryData?.key == key))
+        .toList();
+    return [
+      for (final key in enabled)
+        PaneItemShortcut(
+            label: _categoryTitle(key).tl,
+            onTap: () {
+              _selectCategoryPage(key);
+            }),
+    ];
+  }
+
+  String _categoryTitle(String key) {
+    for (final source in ComicSource.sources) {
+      if (source.categoryData?.key == key) return source.categoryData!.title;
+    }
+    return key;
+  }
+
+  void _openPage(int index) {
+    _naviKey.currentState?.selectPage(index);
+  }
+
+  void _selectExplorePage(String key) {
+    _explorePageKey = key;
+    final pane = _naviKey.currentState;
+    if (pane?.currentPage == 2) {
+      _exploreKey.currentState?.selectPageKey(key);
+    } else {
+      _openPage(2);
+      _exploreKey.currentState?.selectPageKey(key);
+    }
+  }
+
+  void _selectCategoryPage(String key) {
+    _categoryPageKey = key;
+    final pane = _naviKey.currentState;
+    if (pane?.currentPage == 3) {
+      _categoryKey.currentState?.selectPageKey(key);
+    } else {
+      _openPage(3);
+      _categoryKey.currentState?.selectPageKey(key);
+    }
+  }
+
+  void _rebuildRootPage(int index) {
+    _navigatorKey!.currentState?.pushAndRemoveUntil(
+        AppPageRoute(
+            preventRebuild: false,
+            isRootRoute: true,
+            builder: (context) => NaviPaddingWidget(child: _pages[index])),
+        (route) => false);
+  }
 
   void _login() {
     network.updateProfile().then((res) {
@@ -220,6 +303,7 @@ class MainPageState extends State<MainPage> {
   @override
   Widget build(BuildContext context) {
     return NaviPane(
+      key: _naviKey,
       initialPage: int.parse(appdata.settings[23]),
       observer: _observer,
       paneItems: [
@@ -234,11 +318,13 @@ class MainPageState extends State<MainPage> {
         PaneItemEntry(
             label: '探索'.tl,
             icon: Icons.explore_outlined,
-            activeIcon: Icons.explore),
+            activeIcon: Icons.explore,
+            shortcuts: _exploreShortcuts()),
         PaneItemEntry(
             label: '分类'.tl,
             icon: Icons.account_tree_outlined,
-            activeIcon: Icons.account_tree),
+            activeIcon: Icons.account_tree,
+            shortcuts: _categoryShortcuts()),
       ],
       paneActions: [
         PaneActionEntry(
@@ -265,14 +351,7 @@ class MainPageState extends State<MainPage> {
       },
       onPageChange: (index) {
         HapticFeedback.selectionClick();
-        _navigatorKey!.currentState?.pushAndRemoveUntil(
-            AppPageRoute(
-                preventRebuild: false,
-                isRootRoute: true,
-                builder: (context) {
-                  return NaviPaddingWidget(child: _pages[index]);
-                }),
-            (route) => false);
+        _rebuildRootPage(index);
       },
     );
   }
