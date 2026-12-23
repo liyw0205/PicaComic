@@ -20,6 +20,10 @@ import 'package:pica_comic/pages/hanime/video_page.dart';
 import 'package:pica_comic/network/rule34video/rule34video_network.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/pages/missav/video_page.dart';
+import 'package:pica_comic/network/jable/models.dart';
+import 'package:pica_comic/pages/jable/video_page.dart';
+import 'package:pica_comic/network/iwara/models.dart';
+import 'package:pica_comic/pages/iwara/video_page.dart';
 import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/pages/rule34video/video_page.dart';
 import 'main_favorites_page.dart';
@@ -39,7 +43,10 @@ import '../../network/picacg_network/methods.dart';
 import '../../tools/io_tools.dart';
 
 extension LocalFavoritesExt on FavoriteItem {
-  bool get canDownload => !sourceIdMatches(type.key, hanimeKey);
+  bool get canDownload =>
+      !sourceIdMatches(type.key, hanimeKey) &&
+      !sourceIdMatches(type.key, jableKey) &&
+      !sourceIdMatches(type.key, iwaraKey);
 
   void addDownload() {
     if (!canDownload) {
@@ -804,6 +811,26 @@ class LocalFavoriteTile extends ComicTile {
               .to<void>(() => R34VideoPage(id: comic.target));
         } else {
           showToast(message: '无效的漫画'.tl);
+        }
+        return;
+      }
+      if (sourceIdMatches(comic.type.key, jableKey)) {
+        final id = jableHistoryId(comic.target);
+        if (id == null || !comic.available) {
+          showToast(message: '无效的漫画'.tl);
+        } else {
+          await App.globalContext!
+              .to<void>(() => JableVideoPage(id: id, cover: comic.coverPath));
+        }
+        return;
+      }
+      if (sourceIdMatches(comic.type.key, iwaraKey)) {
+        final id = iwaraHistoryId(comic.target);
+        if (id == null || !comic.available) {
+          showToast(message: '无效的漫画'.tl);
+        } else {
+          await App.globalContext!
+              .to<void>(() => IwaraVideoPage(id: id, cover: comic.coverPath));
         }
         return;
       }

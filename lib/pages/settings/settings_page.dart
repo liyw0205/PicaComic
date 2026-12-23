@@ -59,6 +59,7 @@ import '../../network/update.dart';
 import '../update_dialog.dart';
 import 'translation_library_page.dart';
 import 'history_display_style_setting.dart';
+import 'mcp_debug_setting.dart';
 import 'comment_snapshot_setting.dart';
 import 'read_progress_filter_setting.dart';
 import 'interface_font_page.dart';
@@ -598,6 +599,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           trailing: const Icon(Icons.arrow_right),
           onTap: () => context.to(() => const LogsPage()),
         ),
+        const McpDebugSetting(),
         ListTile(
           title: Text("更新".tl),
         ),

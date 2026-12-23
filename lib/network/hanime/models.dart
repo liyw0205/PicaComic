@@ -67,7 +67,8 @@ class HanimeVideo with HistoryMixin implements PlayableVideo {
       this.tags = const [],
       this.tagCounts = const {},
       this.related = const [],
-      this.series = const []});
+      this.series = const [],
+      this.playlist = const []});
 
   final HanimeVideoBrief brief;
   @override
@@ -78,6 +79,10 @@ class HanimeVideo with HistoryMixin implements PlayableVideo {
   final Map<String, int> tagCounts;
   final List<HanimeVideoBrief> related;
   final List<HanimeVideoBrief> series;
+
+  /// Includes the current episode in the site's playlist order. [series]
+  /// remains the other episodes shown on the detail page.
+  final List<HanimeVideoBrief> playlist;
 
   @override
   String get id => brief.id;

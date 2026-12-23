@@ -13,6 +13,10 @@ import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/pages/missav/video_page.dart';
 import 'package:pica_comic/network/hanime/models.dart';
 import 'package:pica_comic/pages/hanime/video_page.dart';
+import 'package:pica_comic/network/jable/models.dart';
+import 'package:pica_comic/pages/jable/video_page.dart';
+import 'package:pica_comic/network/iwara/models.dart';
+import 'package:pica_comic/pages/iwara/video_page.dart';
 import 'package:pica_comic/tools/time.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/source_ids.dart';
@@ -214,7 +218,9 @@ class _HistoryPageState extends State<HistoryPage> {
               ? history.cover
               : sourceIdMatches(history.type.value, missavKey) ||
                       sourceIdMatches(history.type.value, hanimeKey) ||
-                      sourceIdMatches(history.type.value, rule34videoKey)
+                      sourceIdMatches(history.type.value, rule34videoKey) ||
+                      sourceIdMatches(history.type.value, jableKey) ||
+                      sourceIdMatches(history.type.value, iwaraKey)
                   ? ''
                   : getJmCoverUrl(history.target),
           history.target,
@@ -385,6 +391,26 @@ Future<void> toComicPageWithHistory(
       return;
     }
     await context.to<void>(() => MissAvVideoPage(id: id, cover: history.cover));
+    return;
+  }
+  if (sourceIdMatches(history.type.value, jableKey)) {
+    final id = jableHistoryId(history.target);
+    if (id == null) return;
+    if (ComicSource.find(jableKey) == null) {
+      showToast(message: 'Comic Source Not Found');
+      return;
+    }
+    await context.to<void>(() => JableVideoPage(id: id, cover: history.cover));
+    return;
+  }
+  if (sourceIdMatches(history.type.value, iwaraKey)) {
+    final id = iwaraHistoryId(history.target);
+    if (id == null) return;
+    if (ComicSource.find(iwaraKey) == null) {
+      showToast(message: 'Comic Source Not Found');
+      return;
+    }
+    await context.to<void>(() => IwaraVideoPage(id: id, cover: history.cover));
     return;
   }
   if (sourceIdMatches(history.type.value, hanimeKey)) {

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mcp_debug_notification_channel">MCP 调试</string>
+    <string name="mcp_debug_notification_description">显示本地 MCP 调试服务地址</string>
+    <string name="mcp_debug_notification_title">Pica MCP 调试已开启</string>
+    <string name="mcp_debug_copy_action">复制地址</string>
+    <string name="mcp_debug_close_action">关闭</string>
+</resources>

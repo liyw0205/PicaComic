@@ -90,7 +90,7 @@ android {
     }
 
     defaultConfig {
-        applicationId "com.github.pacalini.pica_comic"
+        applicationId "com.github.liyw0205.pica_comic"
         // You can update the following values to match your application needs.
         // For more information, see: https://docs.flutter.dev/deployment/android#reviewing-the-gradle-build-configuration.
         minSdkVersion flutter.minSdkVersion
@@ -122,7 +122,7 @@ android {
             signingConfig hasKeystoreProperties ? signingConfigs.release : signingConfigs.debug
         }
     }
-    namespace 'com.github.pacalini.pica_comic'
+    namespace 'com.github.liyw0205.pica_comic'
 }
 
 def cxxRuntimeAbis = [

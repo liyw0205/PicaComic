@@ -77,6 +77,10 @@ class SettingsSchema {
       rule34videoEnabledSettingIndex,
       missavEnabledSettingIndex,
       hanimeEnabledSettingIndex,
+      jableEnabledSettingIndex,
+      iwaraEnabledSettingIndex,
+      mcpDebugSettingIndex,
+      mcpDebugLanSettingIndex,
       ReaderSettingsData.statusIndex,
     ]) {
       range(i, 0, 1);

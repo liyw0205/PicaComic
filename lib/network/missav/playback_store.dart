@@ -17,10 +17,9 @@ class MissAvPlaybackCheckpoint {
     final age = (now ?? DateTime.now()).millisecondsSinceEpoch - savedAt;
     return age >= 0 &&
         age <= MissAvPlaybackStore.retention.inMilliseconds &&
-        positionMs > MissAvPlaybackStore.resumeThreshold.inMilliseconds &&
+        positionMs > 0 &&
         durationMs > 0 &&
-        positionMs <
-            durationMs - MissAvPlaybackStore.endThreshold.inMilliseconds;
+        positionMs < durationMs;
   }
 }
 
@@ -50,8 +49,6 @@ class MissAvPlaybackStore {
   static const historyMigrationKey = 'missavPlaybackHistoryMigrated';
   static final _migrations = <ComicSource, Future<void>>{};
   static const retention = Duration(days: 30);
-  static const resumeThreshold = Duration(seconds: 15);
-  static const endThreshold = Duration(seconds: 30);
   static const maxEntries = 100;
   static const speeds = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
   static const orientations = ['landscape', 'portrait', 'system'];

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:pica_comic/comic_source/comic_source.dart';
+import 'comic_source/video_source_entries.dart';
 import 'foundation/page_translation/page_translation.dart';
 import 'foundation/page_translation/translation_provider.dart';
 import 'pages/reader/comic_reading_page.dart' show ReaderTranslationTasks;
@@ -159,6 +160,10 @@ class Appdata {
     "0", //104 Rule34Video 启用状态，默认关闭
     "0", //105 MissAV 启用状态，默认关闭
     "0", //106 Hanime 启用状态，默认关闭
+    "0", //107 Jable 启用状态，默认关闭
+    "0", //108 Iwara 启用状态，默认关闭
+    "0", //109 本地 MCP 调试服务器，默认关闭
+    "0", //110 MCP 调试局域网访问，默认仅监听 127.0.0.1
   ];
 
   /// 隐式数据, 用于存储一些不需要用户设置的数据, 此数据通常为某些组件的状态, 此设置不应当被同步
@@ -650,6 +655,12 @@ class _Settings {
     if (key == 'rule34video') {
       return appdata.settings[rule34videoEnabledSettingIndex] == '1';
     }
+    if (key == 'jable') {
+      return appdata.settings[jableEnabledSettingIndex] == '1';
+    }
+    if (key == 'iwara') {
+      return appdata.settings[iwaraEnabledSettingIndex] == '1';
+    }
     var index = builtInSourceSettingsOrder.indexOf(key);
     if (index == -1) {
       throw "Not Found";
@@ -659,27 +670,28 @@ class _Settings {
 
   void setComicSourceEnabled(String key, bool enabled) {
     if (isComicSourceEnabled(key) == enabled) return;
-    ComicSource.builtIn
-        .firstWhere((source) => source.key == key)
-        .invalidateRequests();
+    final source =
+        ComicSource.builtIn.firstWhere((source) => source.key == key);
+    source.invalidateRequests();
     if (key == 'hanime') {
       appdata.settings[hanimeEnabledSettingIndex] = enabled ? '1' : '0';
-      return;
-    }
-    if (key == 'missav') {
+    } else if (key == 'missav') {
       appdata.settings[missavEnabledSettingIndex] = enabled ? '1' : '0';
-      return;
-    }
-    if (key == 'rule34video') {
+    } else if (key == 'rule34video') {
       appdata.settings[rule34videoEnabledSettingIndex] = enabled ? '1' : '0';
-      return;
+    } else if (key == 'jable') {
+      appdata.settings[jableEnabledSettingIndex] = enabled ? '1' : '0';
+    } else if (key == 'iwara') {
+      appdata.settings[iwaraEnabledSettingIndex] = enabled ? '1' : '0';
+    } else {
+      var index = builtInSourceSettingsOrder.indexOf(key);
+      if (index == -1) {
+        throw "Not Found";
+      }
+      appdata.settings[82] =
+          appdata.settings[82].setValueAt(enabled ? '1' : '0', index);
     }
-    var index = builtInSourceSettingsOrder.indexOf(key);
-    if (index == -1) {
-      throw "Not Found";
-    }
-    appdata.settings[82] =
-        appdata.settings[82].setValueAt(enabled ? '1' : '0', index);
+    if (enabled) addVideoSourcePageEntries(source);
   }
 
   List<String> get jmApiDomains => appdata.settings[85]

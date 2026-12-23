@@ -24,8 +24,11 @@ import 'package:pica_comic/network/jm_network/jm_models.dart';
 import 'package:pica_comic/network/nhentai_network/models.dart';
 import 'package:pica_comic/network/picacg_network/models.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
+import 'package:pica_comic/network/video_extra_download.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/hanime/models.dart';
+import 'package:pica_comic/network/jable/models.dart';
+import 'package:pica_comic/network/iwara/models.dart';
 import 'package:pica_comic/network/missav/models.dart';
 import 'source_ids.dart';
 import 'package:pica_comic/pages/favorites/main_favorites_page.dart';
@@ -140,6 +143,8 @@ final class FavoriteType {
     if (sourceIdMatches(key, hanimeKey)) return 'Hanime';
     if (sourceIdMatches(key, rule34videoKey)) return 'Rule34Video';
     if (sourceIdMatches(key, missavKey)) return 'MissAV';
+    if (sourceIdMatches(key, jableKey)) return 'Jable';
+    if (sourceIdMatches(key, iwaraKey)) return 'Iwara';
     if (comicType != ComicType.other) {
       return comicType.name;
     } else {
@@ -184,6 +189,18 @@ class FavoriteItem {
     try {
       if (sourceIdMatches(type.key, rule34videoKey) && isR34VideoId(target)) {
         return r34DownloadId(target.split('/').first);
+      }
+      if (sourceIdMatches(type.key, hanimeKey)) {
+        final id = hanimeIdOf(target) ?? hanimeHistoryId(target);
+        if (id != null) return extraVideoDownloadId(hanimeKey, id);
+      }
+      if (sourceIdMatches(type.key, iwaraKey)) {
+        final id = iwaraIdOf(target) ?? iwaraHistoryId(target);
+        if (id != null) return extraVideoDownloadId(iwaraKey, id);
+      }
+      if (sourceIdMatches(type.key, jableKey)) {
+        final id = jableIdOf(target) ?? jableHistoryId(target);
+        if (id != null) return extraVideoDownloadId(jableKey, id);
       }
       return switch (type.comicType) {
         ComicType.picacg => target,

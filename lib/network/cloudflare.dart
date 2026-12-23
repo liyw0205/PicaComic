@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' as io;
 
 import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart'
     show InAppWebViewController;
 import 'package:pica_comic/base.dart';
@@ -333,6 +334,25 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
     if (navigator == null) return false;
     late final AppPageRoute<void> route;
     InAppWebViewController? activeController;
+    Future<String?> requestUserAgent() async {
+      // Match the UA used to make the failed request whenever the caller has
+      // one, so the verification page and Dio share the same fingerprint.
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        final saved = preferences.getString(_userAgentKey(uri));
+        if (saved != null && saved.trim().isNotEmpty) return saved.trim();
+      } catch (_) {
+        // Fall through to the WebView's own UA.
+      }
+      try {
+        final value = await InAppWebViewController.getDefaultUserAgent();
+        if (value.trim().isNotEmpty) return value.trim();
+      } catch (_) {
+        // The controller may not exist yet.
+      }
+      return null;
+    }
+
     void probe(InAppWebViewController controller) => unawaited(syncSession(
           readCookies: () => controller.getHttpCookies(url),
           isVerifiedPage: () async =>
@@ -346,9 +366,16 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
               route.isActive && identical(activeController, controller),
         ));
     route = AppPageRoute<void>(
-        builder: (_) => AppWebview(
+        builder: (_) => FutureBuilder<String?>(
+          future: requestUserAgent(),
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            return AppWebview(
               initialUrl: url,
               singlePage: true,
+              userAgent: snapshot.data,
               pageTitle: "Cloudflare 验证".tl,
               showBrowserActions: false,
               onStarted: (controller) {
@@ -362,7 +389,9 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
               onTitleChange: (_, controller) => probe(controller),
               onLoadStop: probe,
               onClose: cancelSession,
-            ));
+            );
+          },
+        ));
     try {
       await navigator.push(route);
     } finally {

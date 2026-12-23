@@ -308,9 +308,9 @@ class HanimeParser {
         '.hover-video-playlist, #video-playlist-wrapper');
     final saveCheckbox =
         document.querySelector('#playlist-save-checkbox input, input#save');
-    final series = seriesRoot == null
-        ? <HanimeVideoBrief>[]
-        : _videos(seriesRoot).where((video) => video.id != id).toList();
+    final playlist =
+        seriesRoot == null ? <HanimeVideoBrief>[] : _videos(seriesRoot);
+    final series = playlist.where((video) => video.id != id).toList();
     final seriesIds = series.map((v) => v.id).toSet();
     final relatedRoot = document.querySelector('#related-tabcontent');
     return HanimeVideo(
@@ -328,6 +328,7 @@ class HanimeParser {
             '.video-description-panel .video-caption-text, '
             '.video-details-wrapper .video-caption-text, #video-description')),
         series: series,
+        playlist: playlist,
         related: relatedRoot == null
             ? const []
             : _videos(relatedRoot)

@@ -542,40 +542,8 @@ const press = (x, overrides = {}) => gestureHandlers.get('pointerdown')(event(x,
 const release = (x, overrides = {}) => gestureHandlers.get('pointerup')(event(x, overrides));
 const tap = (x) => { press(x); advance(25); release(x); advance(100); };
 const resetGestures = () => context.window.__picaMissAvPlayer.restoreSpeed();
-const playbackButton = host.querySelector('[data-pica-playback-toggle]');
-assert.ok(playbackButton, 'the web player adds a centered playback state button');
-assert.equal(playbackButton.textContent, 'Ⅱ');
-video.paused = false;
-advance(15000);
-assert.equal(playbackButton.hidden, true, 'controls hide the button while video plays');
-tap(810);
-assert.equal(playbackButton.hidden, false, 'a single tap shows the controls and button');
-tap(100);
-assert.equal(playbackButton.hidden, true, 'a tap outside the button hides the controls');
-tap(810);
-tap(810);
-assert.equal(playbackButton.hidden, true,
-  'a second quick tap hides controls even when the pair is also a seek gesture');
-tap(810);
-advance(14000);
-assert.equal(playbackButton.hidden, false, 'controls stay visible for 15 seconds');
-advance(1000);
-assert.equal(playbackButton.hidden, true, 'controls auto-hide after 15 seconds');
-video.paused = false;
-const playbackTarget = {
-  closest: selector => selector.includes('data-pica-playback-toggle') ? playbackButton : null,
-};
-const tapPlaybackButton = () => {
-  press(460, {target: playbackTarget});
-  advance(25);
-  release(460, {target: playbackTarget});
-  advance(100);
-};
-const pausesBeforeButtonDoubleTap = video.pauseCalls;
-tapPlaybackButton(); tapPlaybackButton();
-assert.equal(video.paused, true, 'double tapping the playback button pauses once');
-assert.equal(video.pauseCalls, pausesBeforeButtonDoubleTap + 1);
-advance(4000);
+assert.equal(host.querySelector('[data-pica-playback-toggle]'), null,
+  'the page must not add a playback icon beside Plyr controls');
 video.currentTime = 30;
 resetGestures();
 tap(810);

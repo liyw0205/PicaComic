@@ -11,6 +11,8 @@ import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/network/hanime/models.dart';
+import 'package:pica_comic/network/jable/models.dart';
+import 'package:pica_comic/network/iwara/models.dart';
 import 'source_ids.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'image_favorite_metadata.dart';
@@ -59,6 +61,8 @@ final class HistoryType {
     if (videoKey == rule34videoKey) return 'Rule34Video';
     if (videoKey == missavKey) return 'MissAV';
     if (videoKey == hanimeKey) return 'Hanime';
+    if (videoKey == jableKey) return 'Jable';
+    if (videoKey == iwaraKey) return 'Iwara';
     if (this == localFolder) return '本地漫画';
     if (value >= 0 && value <= 5) {
       return ["picacg", "ehentai", "jm", "hitomi", "htmanga", "nhentai"][value];

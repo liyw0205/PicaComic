@@ -130,10 +130,11 @@ class VideoSourceFilterButton<T> extends StatelessWidget {
               border: Border.all(color: colors.outlineVariant),
               borderRadius: BorderRadius.circular(6),
             ),
-            child: Row(children: [
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
               Icon(icon, size: 16, color: colors.onSurfaceVariant),
               const SizedBox(width: 4),
-              Expanded(
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 120),
                 child: Text(options[value] ?? label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -348,6 +349,9 @@ class _VideoSourceFiltersMenuState extends State<VideoSourceFiltersMenu> {
 
   @override
   Widget build(BuildContext context) {
+    // A single filter has its own overlay. Rendering the filter button directly
+    // removes the extra "open menu, then open the real picker" step.
+    if (widget.children.length == 1) return widget.children.single;
     return PopScope(
       canPop: !_controller.isShowing,
       onPopInvokedWithResult: (didPop, _) {

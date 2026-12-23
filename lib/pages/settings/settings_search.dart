@@ -341,6 +341,12 @@ final _settingsSearchIndex = <SettingsSearchEntry>[
   // App
   const SettingsSearchEntry(
       title: "Logs", category: 5, keywords: ["日志", "log"]),
+  const SettingsSearchEntry(
+    title: "MCP 调试",
+    category: 5,
+    keywords: ["mcp", "webview", "调试", "开发者"],
+    targetKey: Key("mcp-debug-setting"),
+  ),
   const SettingsSearchEntry(title: "检查更新", category: 5, keywords: ["版本"]),
   const SettingsSearchEntry(title: "版本历史", category: 5, keywords: ["更新日志"]),
   const SettingsSearchEntry(title: "启动时检查更新", category: 5),

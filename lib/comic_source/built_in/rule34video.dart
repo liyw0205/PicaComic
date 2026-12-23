@@ -7,6 +7,7 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
+import 'package:pica_comic/comic_source/video_source_entries.dart';
 import 'package:pica_comic/network/rule34video/parser.dart';
 import 'package:pica_comic/network/rule34video/rule34video_network.dart';
 import 'package:pica_comic/pages/rule34video/browse_page.dart';
@@ -104,19 +105,7 @@ final rule34video = ComicSource.named(
 );
 
 Future<void> _rule34videoInit(ComicSource source) async {
-  if (source.data['pageEntriesVersion'] == 1) return;
-  final favorites = appdata.appSettings.networkFavorites
-      .where((key) => key.isNotEmpty)
-      .toList();
-  final categories =
-      appdata.appSettings.categoryPages.where((key) => key.isNotEmpty).toList();
-  if (!favorites.contains(rule34videoKey)) favorites.add(rule34videoKey);
-  if (!categories.contains(rule34videoKey)) categories.add(rule34videoKey);
-  appdata.appSettings.networkFavorites = favorites;
-  appdata.appSettings.categoryPages = categories;
-  await appdata.updateSettings(false);
-  source.data['pageEntriesVersion'] = 1;
-  await source.saveData();
+  await ensureVideoSourcePageEntries(source);
 }
 
 SearchFunction _search(Rule34VideoNetwork client) =>

@@ -18,6 +18,7 @@ import 'package:pica_comic/network/htmanga_network/ht_download_model.dart';
 import 'package:pica_comic/network/nhentai_network/download.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
+import 'package:pica_comic/network/video_extra_download.dart';
 import 'package:pica_comic/network/missav/download.dart';
 import 'package:pica_comic/pages/missav/offline_player.dart';
 import 'package:pica_comic/pages/missav/video_page.dart';
@@ -63,6 +64,12 @@ extension ReadComic on DownloadedItem {
     } else if (comic is R34DownloadedVideo) {
       await openR34VideoPlayer(App.globalContext!, comic.video,
           downloaded: comic, allowNetwork: false);
+    } else if (comic is ExtraVideoDownloadedItem) {
+      final root = DownloadManager().path;
+      if (root == null) return;
+      await Navigator.of(App.globalContext!).push(MaterialPageRoute<void>(
+          builder: (_) => MissAvOfflinePlayer(
+              path: comic.filePath(root), title: comic.name)));
     } else if (comic.type == DownloadType.picacg) {
       var history =
           await History.findOrCreate((comic as DownloadedComic).comicItem);
@@ -1067,6 +1074,18 @@ class DownloadPage extends StatelessWidget {
                                             (comic as MissAvDownloadedVideo)
                                                 .video
                                                 .brief),
+                                      DownloadType.hanime ||
+                                      DownloadType.iwara ||
+                                      DownloadType.jable =>
+                                        FavoriteItem.custom(CustomComic(
+                                            comic.name,
+                                            comic.subTitle,
+                                            (comic as ExtraVideoDownloadedItem)
+                                                .poster,
+                                            comic.videoId,
+                                            comic.tags,
+                                            '',
+                                            comic.sourceKey)),
                                     });
                               }
                             }
@@ -1428,6 +1447,11 @@ void _toComicInfoPage(DownloadedItem comic) {
   } else if (comic is R34DownloadedVideo) {
     context.to(() => R34VideoPage(
         id: comic.video.id, downloaded: comic, allowNetwork: false));
+  } else if (comic is ExtraVideoDownloadedItem) {
+    final root = DownloadManager().path;
+    if (root == null) return;
+    context.to(() =>
+        MissAvOfflinePlayer(path: comic.filePath(root), title: comic.name));
   } else if (comic is DownloadedComic) {
     context.to(() => PicacgComicPage((comic).comicItem.id, null));
   } else if (comic is DownloadedGallery) {

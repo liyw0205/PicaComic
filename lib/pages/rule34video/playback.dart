@@ -3,8 +3,10 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/widgets.dart';
+import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
 import 'package:pica_comic/network/video/playback_source.dart';
 import 'package:pica_comic/network/rule34video/rule34video_network.dart';
@@ -27,12 +29,16 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
     Duration initialPosition = Duration.zero,
     double initialSpeed = 1,
     VideoPlaybackSource? network,
+    PlayableVideo? initialVideo,
     vp.VideoPlayerPlatform? platform,
     R34RelayFactory? relayFactory,
+    this.directStream = false,
+    this.streamHeaders = const {},
     this.timeout = const Duration(seconds: 30),
   })  : _quality = initialQuality,
         _speed = speeds.contains(initialSpeed) ? initialSpeed : 1,
         _network = network ?? Rule34VideoNetwork(),
+        _initialVideo = initialVideo,
         _platform = platform ?? vp.VideoPlayerPlatform.instance,
         _relayFactory = relayFactory,
         super(VideoPlayerValue(
@@ -52,7 +58,17 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
   final String localQuality;
   final bool allowNetwork;
   final Duration timeout;
+
+  /// Play the stream URL as-is instead of relaying a single file through the
+  /// local proxy. HLS playlists request relative segment URLs, which a
+  /// single-file relay cannot serve.
+  final bool directStream;
+
+  /// Headers sent by the native player when [directStream] is enabled.
+  final Map<String, String> streamHeaders;
+
   final VideoPlaybackSource _network;
+  PlayableVideo? _initialVideo;
   final vp.VideoPlayerPlatform _platform;
   final R34RelayFactory? _relayFactory;
   PlayableVideo? video;
@@ -116,6 +132,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
     value = value.copyWith(
         isInitialized: false,
         isPlaying: false,
+        isCompleted: false,
         isBuffering: false,
         errorDescription: null);
     _PlayerHandle? handle;
@@ -140,8 +157,16 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
       } else {
         isLocal = false;
         if (!allowNetwork) throw StateError('Local video unavailable');
-        final fresh =
-            await _network.getVideo(id, cancelToken: requests).timeout(timeout);
+        if (!_network.isAvailable) {
+          throw StateError(Rule34VideoNetwork.unavailableMessage);
+        }
+        final initial = _initialVideo;
+        _initialVideo = null;
+        final fresh = initial != null && quality == null
+            ? Res<PlayableVideo>(initial)
+            : await _network
+                .getVideo(id, cancelToken: requests)
+                .timeout(timeout);
         if (!_current(run)) return;
         if (fresh.error) {
           final verification =
@@ -163,20 +188,38 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
             _quality.isEmpty ? defaultR34Quality(video!.sources) : _quality);
         if (source == null) throw const FormatException('Missing stream');
         _quality = source.label;
-        // Keep ownership of a relay even if opening it completes after timeout.
         final target = Uri.parse(source.url);
-        relay = await (_relayFactory?.call(target) ??
-                R34StreamRelay.start(target, referer: _network.referer))
-            .then((opened) async {
-          if (!_current(run) || requests.isCancelled) await opened.close();
-          return opened;
-        }).timeout(timeout);
-        if (!_current(run)) return;
-        if (!_network.isAvailable) {
-          throw StateError(Rule34VideoNetwork.unavailableMessage);
+        if (directStream) {
+          if (!{'http', 'https'}.contains(target.scheme) ||
+              target.host.isEmpty ||
+              target.userInfo.isNotEmpty) {
+            throw const FormatException('Invalid stream URL');
+          }
+          dataSource = vp.DataSource(
+              sourceType: vp.DataSourceType.network,
+              uri: target.toString(),
+              httpHeaders: streamHeaders);
+        } else {
+          // Keep ownership of a relay even if opening it completes after
+          // timeout.
+          relay = await (_relayFactory?.call(target) ??
+                  R34StreamRelay.start(target,
+                      referer: _network.referer,
+                      // Mobile's process-wide temp directory is not guaranteed
+                      // writable. Keep media under the app's OS-managed cache.
+                      cacheParentDirectory:
+                          App.isMobile ? Directory(App.cachePath) : null))
+              .then((opened) async {
+            if (!_current(run) || requests.isCancelled) await opened.close();
+            return opened;
+          }).timeout(timeout);
+          if (!_current(run)) return;
+          if (!_network.isAvailable) {
+            throw StateError(Rule34VideoNetwork.unavailableMessage);
+          }
+          dataSource = vp.DataSource(
+              sourceType: vp.DataSourceType.network, uri: relay.uri.toString());
         }
-        dataSource = vp.DataSource(
-            sourceType: vp.DataSourceType.network, uri: relay.uri.toString());
       }
       handle = _PlayerHandle(_platform, relay, timeout);
       relay = null;
@@ -194,7 +237,13 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
       await setPlaying(_wantsPlaying);
       if (!_current(run)) return;
       handle.startPolling(() => value.isPlaying, (position) {
-        if (!_current(run) || !value.isInitialized || value.hasError) return;
+        if (!_current(run) ||
+            !value.isInitialized ||
+            value.hasError ||
+            !value.isPlaying ||
+            value.isCompleted) {
+          return;
+        }
         if (position > resume && value.isPlaying) hasPlayed = true;
         value = value.copyWith(position: _clamp(position));
       });
@@ -237,7 +286,10 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
       case vp.VideoEventType.completed:
         _wantsPlaying = false;
         value = value.copyWith(
-            isPlaying: false, isCompleted: true, position: value.duration);
+            isPlaying: false,
+            isCompleted: true,
+            isBuffering: false,
+            position: value.duration);
       case vp.VideoEventType.bufferingUpdate:
         value = value.copyWith(buffered: event.buffered ?? const []);
       case vp.VideoEventType.bufferingStart:
@@ -282,7 +334,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
       if (_current(run) && !handle.closed && !value.hasError) {
         value = value.copyWith(
             isPlaying: playing,
-            isCompleted: false,
+            isCompleted: playing ? false : value.isCompleted,
             position:
                 playing && value.isCompleted ? Duration.zero : value.position);
       }

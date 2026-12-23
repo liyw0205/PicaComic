@@ -9,6 +9,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/app_shortcuts.dart';
 import 'package:pica_comic/components/window_frame.dart';
+import 'package:pica_comic/debug/mcp_route_observer.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/image_loader/base_image_provider.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
@@ -353,7 +354,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           title: 'Pica Comic',
           debugShowCheckedModeBanner: false,
           navigatorKey: App.navigatorKey,
-          navigatorObservers: [_historyWidgetNavigation.observer],
+          navigatorObservers: [
+            _historyWidgetNavigation.observer,
+            McpDebugRouteObserver.instance,
+          ],
           theme: ThemeData(
             colorScheme: lightColor,
             useMaterial3: true,

@@ -1,4 +1,4 @@
-package com.github.pacalini.pica_comic
+package com.github.liyw0205.pica_comic
 
 import android.os.Build
 import android.view.KeyEvent
@@ -172,7 +172,7 @@ class MainActivity: FlutterFragmentActivity() {
             if(call.method == "link") {
                 val intent = Intent(
                     android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS,
-                    Uri.parse("package:com.github.pacalini.pica_comic"),
+                    Uri.parse("package:$packageName"),
                 )
                 startActivity(intent)
                 res.success(null)
@@ -182,7 +182,7 @@ class MainActivity: FlutterFragmentActivity() {
                 } else {
                     Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                 }
-                intent.data = Uri.parse("package:com.github.pacalini.pica_comic")
+                intent.data = Uri.parse("package:$packageName")
                 startActivity(intent)
                 res.success(null)
             } else if(call.method == "files_check") {
@@ -195,6 +195,39 @@ class MainActivity: FlutterFragmentActivity() {
                 }
             }
 
+        }
+
+        val mcpChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "pica_comic/mcp_debug",
+        )
+        McpDebugBridge.attach(mcpChannel)
+        mcpChannel.setMethodCallHandler { call, result ->
+            val address = (call.arguments as? Map<*, *>)?.get("address") as? String
+            when (call.method) {
+                "init" -> result.success(true)
+                "start" -> {
+                    if (address.isNullOrBlank()) {
+                        result.error("invalid_address", "Missing MCP address", null)
+                    } else {
+                        McpDebugService.start(applicationContext, address)
+                        result.success(true)
+                    }
+                }
+                "update" -> {
+                    if (address.isNullOrBlank()) {
+                        result.error("invalid_address", "Missing MCP address", null)
+                    } else {
+                        McpDebugService.update(applicationContext, address)
+                        result.success(true)
+                    }
+                }
+                "stop" -> {
+                    McpDebugService.stop(applicationContext)
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
         }
     }
 

@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
@@ -693,12 +694,12 @@ void main() {
     });
   }
 
-  for (final resume in [true, false]) {
-    testWidgets('resume choice $resume uses an absolute local seek command',
+  for (final checkpoint in [0, 5000, 120000, 970000, 980000, 1000000]) {
+    testWidgets('checkpoint $checkpoint restores playback without a prompt',
         (tester) async {
       await MissAvPlaybackStore(network.source!)
-          .saveCheckpoint('ssis-001', 120000, 1000000);
-      platform.controller.snapshot = {
+          .saveCheckpoint('ssis-001', checkpoint.toDouble(), 1000000);
+      final snapshot = platform.controller.snapshot = {
         'url': 'https://missav.ai/cn/ssis-001',
         'initialized': true,
         'ready': true,
@@ -708,6 +709,20 @@ void main() {
         'qualities': [480, 720],
         'width': 1280,
         'height': 720,
+      };
+      final seeks = <double>[];
+      platform.controller.javascriptResult = (source) {
+        final command =
+            RegExp(r'\)\("(seekTo|play|pause)",(.*)\)$').firstMatch(source);
+        if (command == null) return null;
+        if (command[1] == 'seekTo') {
+          final position = (jsonDecode(command[2]!) as num).toDouble();
+          seeks.add(position);
+          snapshot['currentTime'] = position;
+        } else {
+          snapshot['paused'] = command[1] == 'pause';
+        }
+        return true;
       };
       const video = MissAvVideo(
           brief: MissAvVideoBrief(
@@ -722,23 +737,135 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await tester.pump();
 
-      expect(find.text('继续播放？'), findsOneWidget);
-      expect(
-          platform.controller.evaluations
-              .any((source) => source.contains('("pause",null)')),
-          isTrue);
-      await tester.tap(find.text(resume ? '继续播放' : '从头播放'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 20));
-      expect(
-          platform.controller.evaluations.any((source) =>
-              source.contains(resume ? '("seekTo",120.0)' : '("seekTo",0.0)')),
-          isTrue);
+      final expected = switch (checkpoint) {
+        5000 => 5.0,
+        120000 => 120.0,
+        970000 => 970.0,
+        980000 => 980.0,
+        _ => 0.0,
+      };
       expect(find.text('继续播放？'), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(snapshot['currentTime'], expected);
+      expect(snapshot['paused'], isFalse);
+      expect(
+          MissAvPlaybackStore(network.source!)
+              .readCheckpoint('ssis-001')!
+              .positionMs,
+          expected * 1000);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(seeks, [expected], reason: 'do not restore again on each poll');
       await tester.pumpWidget(const SizedBox());
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('player episode controls and buffering follow real media intent',
+      (tester) async {
+    platform.controller.snapshot = {
+      'url': 'https://missav.ai/cn/ssis-001',
+      'initialized': true,
+      'ready': true,
+      'paused': false,
+      'duration': 1000,
+    };
+    String? pageUi;
+    platform.controller.javascriptResult = (source) {
+      if (source.startsWith('(() => {\n  const gate=')) pageUi = source;
+      return null;
+    };
+    const video = MissAvVideo(
+        brief: MissAvVideoBrief(id: 'ssis-001', title: 'Player', cover: ''),
+        url: 'https://missav.ai/cn/ssis-001',
+        links: [
+          MissAvLink('Series', '/cn/series/series', kind: 'series')
+        ],
+        recommendations: [
+          MissAvVideoBrief(id: 'ssis-002', title: 'Unordered', cover: '')
+        ]);
+    await tester.pumpWidget(
+        MaterialApp(home: MissAvPlayerPage(video: video, network: network)));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(pageUi, isNotNull);
+    final engine = FlutterQjs();
+    try {
+      final result = jsonDecode(engine.evaluate('''(() => {
+        const listeners={};
+        const element=()=>({attrs:{},styles:{},disabled:false,
+          setAttribute(key,value){this.attrs[key]=value;},
+          getAttribute(key){return this.attrs[key]||null;},
+          style:{setProperty(key,value){this.owner.styles[key]=value;},
+            removeProperty(key){delete this.owner.styles[key];}}});
+        const node=()=>{const value=element();value.style.owner=value;return value;};
+        const children=[];
+        for(const offset of ['-10','10']){
+          const value=node();value.attrs['data-pica-seek']=offset;
+          value.replaceWith=next=>{children[children.indexOf(value)]=next;};children.push(value);
+        }
+        const play=node(),overlay=node(),volume=node(),classes=new Set();
+        const bar={querySelector(selector){
+          if(selector==='.plyr__volume')return volume;
+          return children.find(child=>selector.includes('data-pica-seek="'+child.attrs['data-pica-seek']+'"') ||
+            selector.includes('data-plyr="'+child.attrs['data-plyr']+'"'))||null;
+        }};
+        const host={querySelector:()=>bar,
+          querySelectorAll:selector=>selector==='.plyr__control--overlaid'?[overlay]:[play],
+          classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);}}};
+        const video={readyState:4,paused:false,closest:()=>host,
+          addEventListener(event,fn){(listeners[event]??=[]).push(fn);}};
+        const state={video,controlsVisible:true,
+          renderControls(){}};
+        const window={__picaMissAvPlayer:state,__picaMissAvDocumentState:()=>({})};
+        const document={createElement:()=>node()};
+        const emit=event=>{for(const fn of listeners[event]||[])fn();};
+        $pageUi;
+        const episodes=children.map(child=>({name:child.attrs['data-pica-episode'],
+          disabled:child.disabled,label:child.attrs['aria-label'],seek:child.attrs['data-pica-seek']||null}));
+        const initial={label:play.attrs['aria-label']};
+        video.readyState=2;emit('waiting');
+        const waiting={label:play.attrs['aria-label'],pressed:play.attrs['aria-pressed']};
+        const overlayWaiting=overlay.styles.display;
+        emit('stalled');
+        const stalled=true;
+        video.paused=true;emit('pause');
+        const paused={label:play.attrs['aria-label'],pressed:play.attrs['aria-pressed']};
+        video.readyState=4;emit('canplay');
+        const readyPaused={label:play.attrs['aria-label']};
+        video.paused=false;emit('playing');emit('play');
+        const playing={label:play.attrs['aria-label'],playing:classes.has('plyr--playing')};
+        $pageUi;
+        return JSON.stringify({episodes,initial,waiting,stalled,paused,readyPaused,playing,
+          overlayWaiting,overlayPlaying:overlay.styles.display||null,
+          volume:volume.styles,count:children.length});
+      })()''') as String) as Map;
+      expect(result['episodes'], [
+        {'name': 'previous', 'disabled': true, 'label': '上一集', 'seek': null},
+        {'name': 'next', 'disabled': true, 'label': '下一集', 'seek': null},
+      ]);
+      expect(result['initial'], {'label': '暂停'});
+      expect(result['waiting'], {'label': '暂停', 'pressed': 'true'});
+      expect(result['stalled'], isTrue);
+      expect(result['overlayWaiting'], 'none');
+      expect(result['overlayPlaying'], isNull);
+      expect(result['paused'], {'label': '播放', 'pressed': 'false'});
+      expect(result['readyPaused'], {'label': '播放'});
+      expect(result['playing'], {'label': '暂停', 'playing': true});
+      expect(result['volume']['max-width'], '76px');
+      expect(result['volume']['margin-left'], '0');
+      expect(result['count'], 2,
+          reason: 'repeated probes must not add controls');
+    } finally {
+      engine.close();
+      engine.port.close();
+    }
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
       'fullscreen restores normal orientation after using a saved preference',

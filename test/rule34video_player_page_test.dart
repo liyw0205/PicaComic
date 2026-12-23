@@ -13,10 +13,12 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/http_client.dart';
+import 'package:pica_comic/network/video/playback_source.dart';
 import 'package:pica_comic/network/rule34video/stream_relay.dart';
 import 'package:pica_comic/pages/rule34video/playback.dart';
 import 'package:pica_comic/pages/rule34video/player_page.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
 import 'support/rule34video_player_fakes.dart';
 
@@ -99,12 +101,19 @@ void main() {
       {Future<bool> Function()? opener,
       R34Video? video,
       ValueChanged<R34Playback>? onProgress,
+      List<VideoEpisode> episodes = const [],
+      Future<void> Function(VideoEpisode)? onEpisodeSelected,
+      double textScale = 1,
       bool wait = true}) async {
     await tester.pumpWidget(RepaintBoundary(
         key: const Key('capture'),
         child: MaterialApp(
             debugShowCheckedModeBanner: false,
             theme: ThemeData(splashFactory: NoSplash.splashFactory),
+            builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: TextScaler.linear(textScale)),
+                child: child!),
             home: Builder(
                 builder: (context) => Scaffold(
                     body: TextButton(
@@ -115,6 +124,8 @@ void main() {
                                 builder: (_) => R34PlayerPage(
                                     video: video ?? fixtureVideo(),
                                     playback: playback,
+                                    episodes: episodes,
+                                    onEpisodeSelected: onEpisodeSelected,
                                     externalOpener: opener,
                                     onProgress: onProgress)))))))));
     await tester.tap(find.byKey(const Key('open-player')));
@@ -174,7 +185,10 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     await tester.pump();
     expect(playback.value.isPlaying, isFalse);
-    await tester.tap(find.byTooltip('快进10秒'));
+    final surface = tester.getRect(find.byKey(const Key('r34-video-gestures')));
+    await tester.tapAt(Offset(surface.right - 24, surface.center.dy));
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    await tester.tapAt(Offset(surface.right - 24, surface.center.dy));
     await Future<void>.delayed(Duration.zero);
     await tester.pump();
     expect(playback.value.position.inSeconds, 10);
@@ -190,6 +204,150 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     await tester.pump();
     expect(playback.value.position.inSeconds, 30);
+  });
+
+  playerTest('buffering hides the center toggle without changing play intent',
+      (tester) async {
+    await open(tester);
+    platform.events[1]!
+        .add(VideoEvent(eventType: VideoEventType.bufferingStart));
+    platform.events[1]!.add(VideoEvent(
+        eventType: VideoEventType.isPlayingStateUpdate, isPlaying: false));
+    await waitFor(
+        () => playback.value.isBuffering && !playback.value.isPlaying);
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byKey(const Key('r34-center-play-pause')), findsNothing);
+    expect(playback.wantsPlaying, isTrue);
+    expect(
+        tester
+            .widget<Icon>(find.descendant(
+                of: find.byKey(const Key('r34-play-pause')),
+                matching: find.byType(Icon)))
+            .icon,
+        Icons.pause);
+    await tester.tap(find.byKey(const Key('r34-play-pause')));
+    await Future<void>.delayed(Duration.zero);
+    expect(playback.wantsPlaying, isFalse);
+    expect(platform.paused, [1]);
+  });
+
+  playerTest('ordered episodes open upwards and completion advances once',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final selected = <String>[];
+    await open(tester, episodes: const [
+      VideoEpisode(id: '41/first', title: 'Episode one'),
+      VideoEpisode(id: '42/fixture', title: 'Episode two'),
+      VideoEpisode(id: '43/next', title: 'Episode three'),
+    ], onEpisodeSelected: (episode) async {
+      selected.add(episode.id);
+    });
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const Key('r34-previous-episode')));
+    await tester.pump();
+    expect(selected, ['41/first']);
+    selected.clear();
+    final button = tester.getRect(find.byTooltip('选集'));
+    await tester.tap(find.byTooltip('选集'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byKey(const Key('r34-episode-43/next'))).bottom,
+        lessThanOrEqualTo(button.top + 1));
+    expect(
+        tester
+            .widget<PopupMenuItem<VideoEpisode>>(
+                find.byKey(const Key('r34-episode-42/fixture')))
+            .enabled,
+        isFalse);
+    await tester.tap(find.byKey(const Key('r34-episode-43/next')));
+    await tester.pumpAndSettle();
+    expect(selected, ['43/next']);
+    selected.clear();
+    platform.events[1]!.add(VideoEvent(eventType: VideoEventType.completed));
+    await waitFor(() => selected.isNotEmpty);
+    platform.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingEnd));
+    await Future<void>.delayed(Duration.zero);
+    await tester.pump();
+    expect(selected, ['43/next']);
+  });
+
+  playerTest('sources without a series cannot navigate recommendations',
+      (tester) async {
+    await open(tester);
+    expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('r34-previous-episode')))
+            .onPressed,
+        isNull);
+    expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('r34-next-episode')))
+            .onPressed,
+        isNull);
+    expect(find.byTooltip('选集'), findsNothing);
+  });
+
+  for (final size in [const Size(320, 740), const Size(844, 390)]) {
+    playerTest('episode popup stays above controls with enlarged text at $size',
+        (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await open(tester,
+          textScale: 2,
+          episodes: const [
+            VideoEpisode(
+                id: '42/fixture',
+                title:
+                    'Episode two with a long title wrapping over several lines of text'),
+            VideoEpisode(
+                id: '43/next',
+                title:
+                    'Episode three with a long title wrapping over several lines of text'),
+          ],
+          onEpisodeSelected: (_) async {});
+      final button = tester.getRect(find.byTooltip('选集'));
+      await tester.tap(find.byTooltip('选集'));
+      await tester.pumpAndSettle();
+      final last = tester.getRect(find.byKey(const Key('r34-episode-43/next')));
+      expect(last.bottom, lessThanOrEqualTo(button.top + 1));
+      expect(last.right, lessThanOrEqualTo(size.width));
+      expect(last.left, greaterThanOrEqualTo(0));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  playerTest(
+      'failed episode request resumes original intent only in foreground',
+      (tester) async {
+    final result = Completer<void>();
+    await open(tester, episodes: const [
+      VideoEpisode(id: '42/fixture', title: 'One'),
+      VideoEpisode(id: '43/next', title: 'Two'),
+    ], onEpisodeSelected: (_) async {
+      await playback.setPlaying(false);
+      await result.future;
+    });
+    await tester.tap(find.byKey(const Key('r34-next-episode')));
+    await Future<void>.delayed(Duration.zero);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    result.completeError(StateError('Temporary error'));
+    await Future<void>.delayed(Duration.zero);
+    expect(playback.value.isPlaying, isFalse);
+    expect(platform.played, [1]);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    await tester.pump();
+    expect(playback.value.isPlaying, isTrue);
+    expect(platform.played, [1, 1]);
   });
 
   playerTest('fullscreen back exits fullscreen first and restores system UI',
@@ -366,7 +524,7 @@ void main() {
       final controls = tester.getRect(find.byKey(const Key('r34-seek')));
       final volume = tester.getRect(find.byKey(const Key('r34-volume-slider')));
       void checkVolumeRow({required bool fullscreen}) {
-        final forward = tester.getRect(find.byIcon(Icons.forward_10));
+        final forward = tester.getRect(find.byIcon(Icons.skip_next));
         final mute = tester.getRect(find.byKey(const Key('r34-volume')));
         final slider =
             tester.getRect(find.byKey(const Key('r34-volume-slider')));

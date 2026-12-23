@@ -302,7 +302,7 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
                                             icon: SizedBox.square(
                                                 key: ValueKey(
                                                     'missav-preview-visual-${video.id}'),
-                                                dimension: 48,
+                                                dimension: 24,
                                                 child: DecoratedBox(
                                                     decoration: BoxDecoration(
                                                         shape: BoxShape.circle,

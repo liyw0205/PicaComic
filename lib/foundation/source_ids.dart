@@ -3,13 +3,23 @@
 const hanimeSourceId = 101;
 const missavSourceId = 102;
 const rule34videoSourceId = 103;
+const jableSourceId = 104;
+const iwaraSourceId = 105;
 
-const videoSourceKeys = <String>{'hanime', 'missav', 'rule34video'};
+const videoSourceKeys = <String>{
+  'hanime',
+  'missav',
+  'rule34video',
+  'jable',
+  'iwara',
+};
 
 int? stableSourceId(String sourceKey) => switch (sourceKey) {
       'hanime' => hanimeSourceId,
       'missav' => missavSourceId,
       'rule34video' => rule34videoSourceId,
+      'jable' => jableSourceId,
+      'iwara' => iwaraSourceId,
       _ => null,
     };
 

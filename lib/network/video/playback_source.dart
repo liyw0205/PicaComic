@@ -57,6 +57,14 @@ class VideoTimeline {
   }
 }
 
+/// A real, source-ordered episode. Recommendations are not episodes.
+class VideoEpisode {
+  const VideoEpisode({required this.id, required this.title});
+
+  final String id;
+  final String title;
+}
+
 abstract interface class PlayableVideo implements HistoryMixin {
   String get id;
   String get sourceKey;

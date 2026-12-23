@@ -1,4 +1,4 @@
-package com.github.pacalini.pica_comic
+package com.github.liyw0205.pica_comic
 
 import android.app.Activity
 import android.content.Intent

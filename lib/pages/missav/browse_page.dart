@@ -1447,22 +1447,17 @@ class _MissAvCategoryPageState extends State<MissAvCategoryPage> {
                               ConstrainedBox(
                                   constraints: BoxConstraints(
                                       maxWidth: constraints.maxWidth),
-                                  child: OutlinedButton(
+                                  child: VideoSourceTagChip(
                                       key: ValueKey(
                                           'missav-category-${MissAvSite.routeKey(link.url)}'),
-                                      style: OutlinedButton.styleFrom(
-                                          minimumSize: const Size(48, 48),
-                                          shape: RoundedRectangleBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(8))),
-                                      onPressed: () => Navigator.of(context)
+                                      label: link.bilingualName,
+                                      onTap: () => Navigator.of(context)
                                           .push(MaterialPageRoute<void>(
                                               builder: (_) => MissAvBrowsePage(
                                                   path: link.url,
                                                   title: link.bilingualName,
                                                   rendered: true,
-                                                  network: _network))),
-                                      child: Text(link.bilingualName))),
+                                                  network: _network))))),
                           ]))),
               Padding(
                   padding: const EdgeInsets.all(16),

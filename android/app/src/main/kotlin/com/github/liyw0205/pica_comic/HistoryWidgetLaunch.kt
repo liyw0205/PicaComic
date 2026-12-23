@@ -1,4 +1,4 @@
-package com.github.pacalini.pica_comic
+package com.github.liyw0205.pica_comic
 
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -14,7 +14,7 @@ data class HistoryWidgetLaunch(
 }
 
 object HistoryWidgetLaunchProtocol {
-    const val ACTION = "com.github.pacalini.pica_comic.HISTORY_WIDGET_OPEN"
+    const val ACTION = "com.github.liyw0205.pica_comic.HISTORY_WIDGET_OPEN"
     const val EXTRA_IDENTITY = "pica_comic.history_widget.identity"
     const val MAX_JSON_BYTES = 8 * 1024
 

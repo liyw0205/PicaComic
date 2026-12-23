@@ -260,25 +260,9 @@ class CategoryPage extends StatelessWidget {
       return tag;
     }
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-      child: InkWell(
-        borderRadius: const BorderRadius.all(Radius.circular(16)),
-        onTap: () => onClick(tag, param),
-        child: Builder(
-          builder: (context) {
-            return Material(
-              elevation: 1,
-              borderRadius: const BorderRadius.all(Radius.circular(12)),
-              color: context.colorScheme.surfaceContainerLow,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: Text(translateTag(tag)),
-              ),
-            );
-          },
-        ),
-      ),
+    return VideoSourceTagChip(
+      label: translateTag(tag),
+      onTap: () => onClick(tag, param),
     );
   }
 

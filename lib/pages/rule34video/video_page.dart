@@ -232,7 +232,7 @@ Future<void> openR34VideoPlayer(BuildContext context, R34Video video,
               ? downloaded!.filePath(path)
               : null,
           localQuality: downloaded?.quality ?? '',
-          initialPosition: saved?.position ?? Duration.zero,
+          initialPosition: saved?.resumePosition ?? Duration.zero,
           initialQuality: saved?.quality ?? '',
           initialSpeed: saved?.speed ?? 1);
   if (playback.id != video.id) {

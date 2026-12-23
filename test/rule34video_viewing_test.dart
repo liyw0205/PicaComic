@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:convert';
+import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
@@ -7,8 +8,12 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/rule34video_state.dart';
+import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/rule34video/models.dart';
+import 'package:pica_comic/network/video/playback_source.dart';
 import 'package:pica_comic/pages/rule34video/playback.dart';
 import 'package:pica_comic/pages/rule34video/viewing_session.dart';
+import 'package:pica_comic/pages/rule34video/series_session.dart';
 import 'package:video_player/video_player.dart';
 
 import 'support/rule34video_player_fakes.dart';
@@ -109,6 +114,166 @@ void main() {
     final reopened = R34WatchStore(store.path);
     expect((await reopened.read('42/fixture'))!.position.inSeconds, 30);
     expect((await reopened.read('43/next'))!.position.inSeconds, 20);
+  });
+
+  test('persisted completed playback restarts while partial playback resumes',
+      () async {
+    final file = '${root.path}/video.mp4';
+    for (final seconds in [120, 20]) {
+      await store.save(state(seconds: seconds), store.claim('42/fixture'));
+      final saved = await R34WatchStore(store.path).read('42/fixture');
+      final engine = R34Playback(
+          id: '42/fixture',
+          localFile: file,
+          allowNetwork: false,
+          initialPosition: saved!.resumePosition,
+          platform: platform);
+      try {
+        await engine.load();
+        expect(engine.value.position.inSeconds, seconds == 120 ? 0 : 20);
+        expect(engine.value.isPlaying, isTrue);
+        expect(engine.value.isCompleted, isFalse);
+      } finally {
+        await engine.close();
+        engine.dispose();
+      }
+    }
+  });
+
+  group('ordered series session', () {
+    const episodes = [
+      VideoEpisode(id: '42/fixture', title: 'One'),
+      VideoEpisode(id: '43/next', title: 'Two'),
+    ];
+    late FakeR34Network network;
+    late R34SeriesSession series;
+
+    setUp(() {
+      network = FakeR34Network();
+      series = R34SeriesSession(
+          video: fixtureVideo(),
+          playback: playback,
+          episodes: episodes,
+          network: network,
+          store: store,
+          history: history,
+          buildPlayback: (video, saved) => R34Playback(
+              id: video.id,
+              initialVideo: video,
+              network: network,
+              localFile: '${root.path}/video.mp4',
+              allowNetwork: false,
+              initialPosition: saved?.resumePosition ?? Duration.zero,
+              platform: platform));
+    });
+
+    tearDown(() async {
+      await series.close();
+      series.dispose();
+    });
+
+    test('switch saves each episode and restarts a previously completed next',
+        () async {
+      await playback.load();
+      await playback.seekTo(const Duration(seconds: 20));
+      series.observe(playback);
+      await store.save(
+          state(id: '43/next', seconds: 120), store.claim('43/next'));
+      network.loader = () async => Res(
+          R34Video(id: '43/next', title: 'Two', poster: '', sources: const []));
+      var changes = 0;
+      series.addListener(() => changes++);
+      await series.select(episodes.last);
+      expect(series.video.id, '43/next');
+      expect(network.requests, 1);
+      expect(changes, 1);
+      expect(platform.disposed, [1]);
+      expect((await store.read('42/fixture'))!.position.inSeconds, 20);
+      await series.playback.load();
+      expect(series.playback.value.position, Duration.zero);
+      await series.playback.seekTo(const Duration(seconds: 5));
+      series.observe(series.playback);
+      await series.close();
+      expect((await store.read('43/next'))!.position.inSeconds, 5);
+    });
+
+    test('closing cancels an in-flight switch and ignores its late response',
+        () async {
+      await playback.load();
+      final result = Completer<Res<R34Video>>();
+      network.loader = () => result.future;
+      final pending = series.select(episodes.last);
+      await waitFor(() => network.tokens.isNotEmpty);
+      final closing = series.close();
+      expect(network.tokens.single.isCancelled, isTrue);
+      result.complete(Res(R34Video(
+          id: '43/next', title: 'Two', poster: '', sources: const [])));
+      await pending;
+      await closing;
+      expect(series.video.id, '42/fixture');
+      expect(platform.sources, hasLength(1));
+      expect(platform.disposed, [1]);
+    });
+
+    test('failed episode keeps current player usable and rejects unrelated IDs',
+        () async {
+      await playback.load();
+      await playback.seekTo(const Duration(seconds: 20));
+      network.loader = () async => const Res.error('Temporary error');
+      await expectLater(series.select(episodes.last), throwsStateError);
+      expect(series.video.id, '42/fixture');
+      expect(playback.value.isPlaying, isTrue);
+      expect(playback.value.position.inSeconds, 20);
+      await expectLater(
+          series.select(const VideoEpisode(
+              id: '44/recommendation', title: 'Not in series')),
+          throwsArgumentError);
+      expect(network.requests, 1);
+    });
+
+    test('failed retirement reclaims old watch state for later saves',
+        () async {
+      await series.close();
+      series.dispose();
+      playback = R34Playback(
+          id: '42/fixture',
+          localFile: '${root.path}/video.mp4',
+          platform: platform,
+          allowNetwork: false);
+      series = R34SeriesSession(
+          video: fixtureVideo(),
+          playback: playback,
+          episodes: episodes,
+          network: network,
+          store: store,
+          history: history,
+          buildPlayback: (video, saved) {
+            File(store.path).deleteSync();
+            Directory(store.path).createSync();
+            return R34Playback(
+                id: video.id,
+                localFile: '${root.path}/video.mp4',
+                allowNetwork: false,
+                platform: platform);
+          });
+      await playback.load();
+      await playback.seekTo(const Duration(seconds: 20));
+      network.loader = () async => Res(
+          R34Video(id: '43/next', title: 'Two', poster: '', sources: const []));
+      await expectLater(
+          series.select(episodes.last), throwsA(isA<FileSystemException>()));
+      expect(series.video.id, '42/fixture');
+      expect(playback.value.isPlaying, isTrue);
+      await Directory(store.path).delete();
+      await playback.seekTo(const Duration(seconds: 30));
+      series.observe(playback);
+      await series.saveForSwitch();
+      expect(
+          (await R34WatchStore(store.path).read('42/fixture'))!
+              .position
+              .inSeconds,
+          30);
+    });
   });
 
   test('bounded storage evicts the least recently saved item after reopen',

@@ -103,6 +103,7 @@ void main() {
         .pumpWidget(const MaterialApp(home: SettingsPage(initialPage: 5)));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('应用文件'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('应用文件'));
     await tester.runAsync(() async {
       for (var i = 0; i < 100; i++) {

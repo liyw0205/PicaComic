@@ -1,13 +1,13 @@
 import 'dart:collection';
 
 import 'package:flutter/material.dart';
-import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/hanime/hanime_network.dart';
 import 'package:pica_comic/network/hanime/favorite_action.dart';
 import 'package:pica_comic/network/hanime/models.dart';
+import 'package:pica_comic/comic_source/video_source_entries.dart';
 import 'package:pica_comic/pages/hanime/login.dart';
 import 'package:pica_comic/pages/hanime/browse_page.dart';
 import 'package:pica_comic/pages/hanime/browser_host.dart';
@@ -78,19 +78,7 @@ final hanime = ComicSource.named(
 );
 
 Future<void> _hanimeInit(ComicSource source) async {
-  if (source.data['pageEntriesVersion'] == 1) return;
-  final favorites = appdata.appSettings.networkFavorites
-      .where((key) => key.isNotEmpty)
-      .toList();
-  final categories =
-      appdata.appSettings.categoryPages.where((key) => key.isNotEmpty).toList();
-  if (!favorites.contains(hanimeKey)) favorites.add(hanimeKey);
-  if (!categories.contains(hanimeKey)) categories.add(hanimeKey);
-  appdata.appSettings.networkFavorites = favorites;
-  appdata.appSettings.categoryPages = categories;
-  await appdata.updateSettings(false);
-  source.data['pageEntriesVersion'] = 1;
-  await source.saveData();
+  await ensureVideoSourcePageEntries(source);
 }
 
 Widget _hanimeFavoritePage(BuildContext context) => HanimeBrowserHost(

@@ -4,6 +4,7 @@ import 'dart:io' as io;
 import 'package:app_links/app_links.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/debug/mcp_debug_server.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/interface_font_manager.dart';
@@ -104,6 +105,8 @@ final _startup = StartupCoordinator([
   const StartupStep('cache cleanup', startClearCache,
       essential: false, deferUntilReady: true),
   StartupStep('translation tasks', () async => ReaderTranslationTasks.restore(),
+      essential: false, deferUntilReady: true),
+  const StartupStep('MCP debug', McpDebugManager.initialize,
       essential: false, deferUntilReady: true),
 ], onStepFinished: (stage, elapsed, failure) {
   RuntimeMetrics.record(

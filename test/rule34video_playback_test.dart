@@ -130,6 +130,36 @@ void main() {
     expect(platform.paused.last, 2);
   });
 
+  test('direct HLS preserves site headers without using a single-file relay',
+      () async {
+    await playback.close();
+    playback.dispose();
+    network.loader = () async => Res(R34Video(
+            id: '42/fixture',
+            title: 'HLS',
+            poster: '',
+            sources: const [
+              R34VideoSource('720p', 'https://media.test/master.m3u8'),
+            ]));
+    playback = R34Playback(
+        id: '42/fixture',
+        network: network,
+        platform: platform,
+        directStream: true,
+        streamHeaders: const {
+          'Referer': 'https://source.test/',
+          'User-Agent': 'Fixture'
+        },
+        relayFactory: (_) async =>
+            throw StateError('HLS must not use file relay'));
+    await playback.load();
+    expect(playback.value.isPlaying, isTrue);
+    expect(platform.sources.single.uri, 'https://media.test/master.m3u8');
+    expect(platform.sources.single.httpHeaders,
+        {'Referer': 'https://source.test/', 'User-Agent': 'Fixture'});
+    expect(network.requests, 1);
+  });
+
   test('failed native creation can close and retry without waiting forever',
       () async {
     await useLocal(timeout: const Duration(milliseconds: 80));
@@ -287,6 +317,24 @@ void main() {
     await expectLater(playback.setSpeed(double.nan), throwsArgumentError);
   });
 
+  test('completed network playback reuses its native engine and relay',
+      () async {
+    await playback.load();
+    platform.events[1]!.add(VideoEvent(eventType: VideoEventType.completed));
+    await waitFor(() => playback.value.isCompleted);
+    await playback.setPlaying(false);
+    expect(playback.value.isCompleted, isTrue,
+        reason: 'pausing for an episode switch must not forget completion');
+    await playback.setPlaying(true);
+    expect(playback.value.position, Duration.zero);
+    expect(playback.value.isCompleted, isFalse);
+    expect(network.requests, 1);
+    expect(targets, hasLength(1));
+    expect(platform.sources, hasLength(1));
+    expect(platform.disposed, isEmpty);
+    expect(platform.played, [1, 1]);
+  });
+
   test('stale position polling cannot undo a later seek', () async {
     await useLocal();
     await playback.load();
@@ -297,6 +345,23 @@ void main() {
     position.complete(const Duration(seconds: 1));
     await Future<void>.delayed(const Duration(milliseconds: 10));
     expect(playback.value.position, const Duration(seconds: 30));
+  });
+
+  test('late position polling cannot turn completion into partial playback',
+      () async {
+    await useLocal();
+    await playback.load();
+    final position = Completer<Duration>();
+    platform.positionLoader = (_) => position.future;
+    await Future<void>.delayed(const Duration(milliseconds: 550));
+    platform.events[1]!.add(VideoEvent(eventType: VideoEventType.completed));
+    await waitFor(() => playback.value.isCompleted);
+    position.complete(const Duration(milliseconds: 119500));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(playback.value.position, const Duration(seconds: 120));
+    expect(playback.value.isCompleted, isTrue);
+    await playback.setPlaying(true);
+    expect(playback.value.position, Duration.zero);
   });
 
   test('watching starts only after native position advances while playing',

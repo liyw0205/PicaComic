@@ -264,8 +264,13 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('preview restores the full-size visual and tap target',
+  testWidgets(
+      'two-column preview has a compact visual and full-size tap target',
       (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
     await open(tester);
     expect(
         tester.getSize(find.byKey(const ValueKey('missav-preview-ssis-001'))),
@@ -273,7 +278,11 @@ void main() {
     expect(
         tester.getSize(
             find.byKey(const ValueKey('missav-preview-visual-ssis-001'))),
-        const Size(48, 48));
+        const Size(24, 24));
+    await toggle(tester, 'ssis-001');
+    expect(platform.played, [1]);
+    expect(find.byTooltip('停止预览'), findsOneWidget);
+    await stop(tester);
     await tester.pumpWidget(const SizedBox());
   });
 

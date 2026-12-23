@@ -15,14 +15,14 @@ cd "$root"
 "${DART:-dart}" run test/download_foreground_native/prepare_fixture.dart prepare "$build/command.json"
 if [ -n "${KOTLIN_STDLIB:-}" ]; then
     compile -no-stdlib -no-reflect -Werror -classpath "$JSON_JAR:$KOTLIN_STDLIB" -jvm-target 17 -d "$build/classes" \
-        android/app/src/main/kotlin/com/github/pacalini/pica_comic/DownloadForegroundProtocol.kt \
+        android/app/src/main/kotlin/com/github/liyw0205/pica_comic/DownloadForegroundProtocol.kt \
         test/download_foreground_native/DownloadForegroundTest.kt
     runtime="$build/classes:$JSON_JAR:$KOTLIN_STDLIB"
 else
     compile -Werror -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -d "$build/tests.jar" \
-        android/app/src/main/kotlin/com/github/pacalini/pica_comic/DownloadForegroundProtocol.kt \
+        android/app/src/main/kotlin/com/github/liyw0205/pica_comic/DownloadForegroundProtocol.kt \
         test/download_foreground_native/DownloadForegroundTest.kt
     runtime="$build/tests.jar:$JSON_JAR"
 fi
-"${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$runtime" com.github.pacalini.pica_comic.DownloadForegroundTestKt "$build/command.json" "$build/event.json"
+"${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$runtime" com.github.liyw0205.pica_comic.DownloadForegroundTestKt "$build/command.json" "$build/event.json"
 "${DART:-dart}" run test/download_foreground_native/prepare_fixture.dart check "$build/event.json"

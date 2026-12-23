@@ -19,6 +19,71 @@ import 'package:pica_comic/network/missav/subtitle.dart';
 import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/tools/keep_screen_on.dart';
 
+// The source exposes series categories, not an ordered episode playlist.
+// Keep episode controls honest without changing the shared browser gestures.
+const _missAvPlayerUi = r'''(() => {
+  const gate=window.__picaMissAvDocumentState?.();
+  if(!gate || gate.pending || gate.foreign || gate.challenge || gate.error || gate.widget)return false;
+  const state=window.__picaMissAvPlayer;
+  const video=state?.video;
+  const host=video?.closest('.plyr');
+  if(!state || !host || state.uiBlocked)return false;
+  const bar=host.querySelector('.plyr__controls');
+  if(bar){
+    for(const [offset,name,label,path]of [
+      ['-10','previous','上一集','M6 5h2v14H6z M18 5v14L8 12z'],
+      ['10','next','下一集','M16 5h2v14h-2z M6 5v14l10-7z']]){
+      const old=bar.querySelector(`[data-pica-seek="${offset}"],[data-plyr="${offset==='-10'?'rewind':'fast-forward'}"]`);
+      if(!old || old.getAttribute('data-pica-episode')===name)continue;
+      // Replace the element, rather than retaining its old seek listeners.
+      const button=document.createElement('button');
+      button.type='button';button.className='plyr__control';button.disabled=true;
+      button.setAttribute('data-pica-episode',name);
+      // Keep bootstrap's presence check from recreating transport buttons.
+      button.setAttribute('data-plyr',offset==='-10'?'rewind':'fast-forward');
+      button.setAttribute('aria-label',label);button.title=label;
+      button.setAttribute('aria-disabled','true');
+      button.innerHTML=`<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="${path}"/></svg>`;
+      for(const [key,value]of Object.entries({width:'30px','min-width':'30px',
+        flex:'0 0 30px',margin:'0',opacity:'.4'}))button.style.setProperty(key,value,'important');
+      old.replaceWith(button);
+    }
+    const volume=bar.querySelector('.plyr__volume');
+    if(volume)for(const [key,value]of Object.entries({width:'76px','max-width':'76px',
+      flex:'0 1 76px','margin-left':'0'}))volume.style.setProperty(key,value,'important');
+  }
+  if(state.pageUiHost!==host){
+    state.pageUiHost=host;state.buffering=video.readyState<3;
+    for(const event of ['waiting','stalled','loadstart'])video.addEventListener(event,()=>{
+      state.buffering=true;state.renderControls?.();
+    });
+    for(const event of ['playing','canplay','canplaythrough','seeked'])video.addEventListener(event,()=>{
+      state.buffering=video.readyState<3;state.renderControls?.();
+    });
+    video.addEventListener('emptied',()=>{state.buffering=true;state.renderControls?.();});
+    for(const event of ['play','pause'])video.addEventListener(event,()=>state.renderControls?.());
+  }
+  if(state.pageUiRender!==state.renderControls){
+    const render=state.renderControls;
+    state.renderControls=state.pageUiRender=()=>{
+      render?.();
+      const loading=state.buffering || video.readyState<3;
+      for(const overlay of host.querySelectorAll('.plyr__control--overlaid')){
+        if(loading)overlay.style.setProperty('display','none','important');
+        else overlay.style.removeProperty('display');
+      }
+      // Plyr's loading/playing classes are network state, not pause intent.
+      host.classList.toggle('plyr--paused',video.paused);
+      host.classList.toggle('plyr--playing',!video.paused);
+      for(const button of host.querySelectorAll('.plyr__controls [data-plyr="play"]')){
+        button.setAttribute('aria-label',video.paused?'播放':'暂停');
+        button.setAttribute('aria-pressed',String(!video.paused));
+      }
+    };
+  }
+  state.renderControls();return true;
+})()''';
+
 class MissAvPlayerPage extends StatefulWidget {
   const MissAvPlayerPage(
       {required this.video, required this.network, super.key});
@@ -524,53 +589,23 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     return text == null ? null : _buildSubtitleOverlay(text);
   }
 
-  Future<void> _offerResume(Map<String, dynamic> result, int run) async {
+  Future<void> _restorePlayback(Map<String, dynamic> result, int run) async {
     final duration = (result['duration'] as num?)?.toDouble() ?? 0;
     final checkpoint = _playback?.readCheckpoint(widget.video.brief.id);
-    if (checkpoint == null ||
-        !checkpoint.canResume() ||
-        duration * 1000 <= checkpoint.positionMs) {
+    if (checkpoint == null || !duration.isFinite || duration <= 0) {
       _resumeResolved = true;
       return;
     }
-    _releaseScreenLease();
-    await _playerCommand('pause');
-    if (!mounted) return;
+    final position =
+        checkpoint.canResume() && duration * 1000 > checkpoint.positionMs
+            ? checkpoint.positionMs / 1000
+            : 0.0;
+    await _playerCommand('seekTo', position);
     if (!_current(run)) return;
-    final resume = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-                title: const Text('继续播放？'),
-                content:
-                    Text('上次看到 ${_formatTime(checkpoint.positionMs / 1000)}'),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(context, false),
-                      child: const Text('从头播放')),
-                  FilledButton.icon(
-                      onPressed: () => Navigator.pop(context, true),
-                      icon: const Icon(Icons.play_arrow),
-                      label: const Text('继续播放')),
-                ]));
+    _saveCheckpoint(position, duration, force: true);
+    await _playerCommand('play');
     if (!_current(run)) return;
-    if (resume != null) {
-      final position = resume ? checkpoint.positionMs / 1000 : 0.0;
-      await _playerCommand('seekTo', position);
-      if (!_current(run)) return;
-      _saveCheckpoint(position, duration, force: true);
-      await _playerCommand('play');
-    }
     _resumeResolved = true;
-  }
-
-  String _formatTime(double seconds) {
-    final value = seconds.isFinite && seconds > 0 ? seconds.floor() : 0;
-    final hours = value ~/ 3600;
-    final minutes = (value % 3600) ~/ 60;
-    final remaining = value % 60;
-    return hours > 0
-        ? '$hours:${minutes.toString().padLeft(2, '0')}:${remaining.toString().padLeft(2, '0')}'
-        : '$minutes:${remaining.toString().padLeft(2, '0')}';
   }
 
   void _saveCheckpoint(double position, double duration, {bool force = false}) {
@@ -678,9 +713,16 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       }
       if (document == MissAvDocumentState.ready &&
           result?['initialized'] == true) {
+        await controller
+            .evaluateJavascript(source: _missAvPlayerUi)
+            .timeout(const Duration(seconds: 2));
+        if (!_current(run)) return;
+      }
+      if (document == MissAvDocumentState.ready &&
+          result?['initialized'] == true) {
         if (!_ready) {
           await _playerCommand('fullscreen', _fullscreen);
-          if (!_current(run)) return;
+          if (!mounted || !_current(run)) return;
           final primary = Theme.of(context).colorScheme.primary.toARGB32();
           await _playerCommand('color',
               '#${(primary & 0xffffff).toRadixString(16).padLeft(6, '0')}');
@@ -714,7 +756,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
           _playbackInitialized = true;
           await _applyPreferences();
           if (!_current(run)) return;
-          await _offerResume(result, run);
+          await _restorePlayback(result, run);
           if (!_current(run)) return;
           return;
         }

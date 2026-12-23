@@ -62,6 +62,7 @@ void main() {
     };
     origin.listen((request) {
       received.add(request);
+      request.response.headers.contentType = ContentType('video', 'mp4');
       unawaited(serve(request));
     });
     player = _client();
@@ -138,6 +139,365 @@ void main() {
     expect(headStatus, 200);
     expect(headBytes, isEmpty);
     expect(headHeaders.contentLength, 4);
+  });
+
+  test('replaying the same downloaded Range does not contact upstream',
+      () async {
+    serve = (req) async {
+      expect(req.headers.value('Range'), 'bytes=1-2');
+      req.response.statusCode = 206;
+      req.response.headers.set('Content-Range', 'bytes 1-2/4');
+      req.response.headers.contentType = ContentType('video', 'mp4');
+      req.response.contentLength = 2;
+      req.response.add([2, 3]);
+      await req.response.close();
+    };
+    final first = await request(headers: {'Range': 'bytes=1-2'});
+    final replay = await request(headers: {'Range': 'bytes=1-2'});
+    expect(first.$2, [2, 3]);
+    expect(replay.$1, 206);
+    expect(replay.$2, [2, 3]);
+    expect(replay.$3.value('Content-Range'), 'bytes 1-2/4');
+    expect(received, hasLength(1));
+  });
+
+  test('cached full media serves bounded, suffix and open ended seeks',
+      () async {
+    serve = (req) async {
+      req.response.contentLength = 4;
+      req.response.headers.set('ETag', '"fixture"');
+      req.response.add([1, 2, 3, 4]);
+      await req.response.close();
+    };
+    expect((await request()).$2, [1, 2, 3, 4]);
+    for (final range in ['bytes=1-2', 'bytes=-2', 'bytes=2-']) {
+      final result = await request(headers: {'Range': range});
+      expect(result.$1, 206);
+      expect(result.$2, range == 'bytes=1-2' ? [2, 3] : [3, 4]);
+      expect(result.$3.contentLength, 2);
+    }
+    expect((await request()).$2, [1, 2, 3, 4]);
+    expect(received, hasLength(1));
+  });
+
+  test('a disconnected long transfer retains received chunks for a seek',
+      () async {
+    final stopped = Completer<void>();
+    serve = (req) async {
+      if (req.headers.value('Range') == 'bytes=4-7') {
+        expect(req.headers.value('If-Range'), '"fixture"');
+        req.response.statusCode = 206;
+        req.response.contentLength = 4;
+        req.response.headers.set('Content-Range', 'bytes 4-7/8');
+        req.response.headers.set('ETag', '"fixture"');
+        req.response.add([5, 6, 7, 8]);
+        await req.response.close();
+        return;
+      }
+      expect(req.headers.value('Range'), 'bytes=0-');
+      req.response.statusCode = 206;
+      req.response.contentLength = 8;
+      req.response.headers.set('Content-Range', 'bytes 0-7/8');
+      req.response.headers.set('ETag', '"fixture"');
+      req.response.bufferOutput = false;
+      req.response.add([1, 2, 3, 4]);
+      await req.response.flush();
+      await stopped.future;
+    };
+    final downloading = await player.getUrl(relay.uri);
+    downloading.headers.set('Range', 'bytes=0-');
+    final response = await downloading.close();
+    final chunks = StreamIterator(response);
+    expect(await chunks.moveNext(), isTrue);
+    expect(chunks.current, [1, 2, 3, 4]);
+    await chunks.cancel();
+    player.close(force: true);
+    player = _client();
+    // A second real player request must read the retained bytes, not origin.
+    final seek = await request(headers: {'Range': 'bytes=1-2'});
+    expect(seek.$1, 206);
+    expect(seek.$2, [2, 3]);
+    expect(received, hasLength(1));
+    final replay = await request(headers: {'Range': 'bytes=0-'});
+    expect(replay.$1, 206);
+    expect(replay.$3.value('Content-Range'), 'bytes 0-7/8');
+    expect(replay.$3.contentLength, 8);
+    expect(replay.$2, [1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(received, hasLength(2));
+    expect(received.last.headers.value('Range'), 'bytes=4-7');
+    stopped.complete();
+  });
+
+  test('capacity-limited replay downloads only the uncached tail', () async {
+    await relay.close();
+    relay = await R34StreamRelay.start(
+        Uri.parse('http://127.0.0.1:${origin.port}/video'),
+        client: _client(),
+        maxCacheBytes: 4);
+    final continueBody = Completer<void>();
+    serve = (req) async {
+      final tail = req.headers.value('Range') == 'bytes=4-7';
+      req.response.statusCode = 206;
+      req.response.contentLength = tail ? 4 : 8;
+      req.response.headers.set('ETag', '"fixture"');
+      req.response.headers
+          .set('Content-Range', tail ? 'bytes 4-7/8' : 'bytes 0-7/8');
+      if (!tail) {
+        req.response.bufferOutput = false;
+        req.response.add([1, 2, 3, 4]);
+        await req.response.flush();
+        await continueBody.future;
+      }
+      req.response.add([5, 6, 7, 8]);
+      await req.response.close();
+    };
+    final req = await player.getUrl(relay.uri);
+    req.headers.set('Range', 'bytes=0-');
+    final body = StreamIterator(await req.close());
+    expect(await body.moveNext(), isTrue);
+    expect(body.current, [1, 2, 3, 4]);
+    continueBody.complete();
+    expect(await body.moveNext(), isTrue);
+    expect(body.current, [5, 6, 7, 8]);
+    expect(await body.moveNext(), isFalse);
+    final replay = await request(headers: {'Range': 'bytes=0-'});
+    expect(replay.$2, [1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(received.map((r) => r.headers.value('Range')),
+        ['bytes=0-', 'bytes=4-7']);
+  });
+
+  test('a changed tail validator retries without splicing old cached bytes',
+      () async {
+    serve = (req) async {
+      final range = req.headers.value('Range');
+      req.response.headers
+          .set('ETag', range == 'bytes=0-1' ? '"old"' : '"new"');
+      req.response.statusCode = 206;
+      if (range == 'bytes=0-1') {
+        req.response.contentLength = 2;
+        req.response.headers.set('Content-Range', 'bytes 0-1/4');
+        req.response.add([1, 2]);
+      } else if (range == 'bytes=2-3') {
+        req.response.contentLength = 2;
+        req.response.headers.set('Content-Range', 'bytes 2-3/4');
+        req.response.add([8, 9]);
+      } else {
+        expect(range, 'bytes=0-');
+        req.response.contentLength = 4;
+        req.response.headers.set('Content-Range', 'bytes 0-3/4');
+        req.response.add([6, 7, 8, 9]);
+      }
+      await req.response.close();
+    };
+    expect((await request(headers: {'Range': 'bytes=0-1'})).$2, [1, 2]);
+    expect((await request(headers: {'Range': 'bytes=0-'})).$2, [6, 7, 8, 9]);
+    expect(received.map((r) => r.headers.value('Range')),
+        ['bytes=0-1', 'bytes=2-3', 'bytes=0-']);
+    expect((await request(headers: {'Range': 'bytes=0-1'})).$2, [6, 7]);
+    expect(received, hasLength(3));
+  });
+
+  test('cache capacity is bounded and excess transfers safely pass through',
+      () async {
+    await relay.close();
+    relay = await R34StreamRelay.start(
+        Uri.parse('http://127.0.0.1:${origin.port}/video'),
+        client: _client(),
+        maxCacheBytes: 2);
+    serve = (req) async {
+      final first = req.headers.value('Range') == 'bytes=0-1';
+      req.response.statusCode = 206;
+      req.response.headers
+          .set('Content-Range', first ? 'bytes 0-1/4' : 'bytes 2-3/4');
+      req.response.contentLength = 2;
+      req.response.add(first ? [1, 2] : [3, 4]);
+      await req.response.close();
+    };
+    expect((await request(headers: {'Range': 'bytes=0-1'})).$2, [1, 2]);
+    expect((await request(headers: {'Range': 'bytes=2-3'})).$2, [3, 4]);
+    expect((await request(headers: {'Range': 'bytes=0-1'})).$2, [1, 2]);
+    expect((await request(headers: {'Range': 'bytes=2-3'})).$2, [3, 4]);
+    expect(received, hasLength(3));
+  });
+
+  test('concurrent same entity ranges remain readable without overwriting',
+      () async {
+    final release = Completer<void>();
+    final arrived = Completer<void>();
+    serve = (req) async {
+      if (received.length == 2) arrived.complete();
+      await release.future;
+      final first = req.headers.value('Range') == 'bytes=0-1';
+      req.response.statusCode = 206;
+      req.response.contentLength = 2;
+      req.response.headers.set('ETag', '"fixture"');
+      req.response.headers
+          .set('Content-Range', first ? 'bytes 0-1/4' : 'bytes 2-3/4');
+      req.response.add(first ? [1, 2] : [3, 4]);
+      await req.response.close();
+    };
+    final first = request(headers: {'Range': 'bytes=0-1'});
+    final last = request(headers: {'Range': 'bytes=2-3'});
+    await arrived.future;
+    release.complete();
+    expect((await first).$2, [1, 2]);
+    expect((await last).$2, [3, 4]);
+    expect((await request(headers: {'Range': 'bytes=0-'})).$2, [1, 2, 3, 4]);
+    expect(received, hasLength(2));
+  });
+
+  test('If-Range only reuses a matching strong validator', () async {
+    serve = (req) async {
+      req.response.headers.set('ETag', '"fixture"');
+      if (req.headers.value('If-Range') == '"different"') {
+        req.response.contentLength = 4;
+        req.response.add([4, 3, 2, 1]);
+      } else {
+        req.response.statusCode = 206;
+        req.response.contentLength = 2;
+        req.response.headers.set('Content-Range', 'bytes 1-2/4');
+        req.response.add([2, 3]);
+      }
+      await req.response.close();
+    };
+    expect((await request(headers: {'Range': 'bytes=1-2'})).$2, [2, 3]);
+    expect(
+        (await request(
+                headers: {'Range': 'bytes=1-2', 'If-Range': '"fixture"'}))
+            .$2,
+        [2, 3]);
+    expect(received, hasLength(1));
+    final mismatch = await request(
+        headers: {'Range': 'bytes=1-2', 'If-Range': '"different"'});
+    expect(mismatch.$1, 200);
+    expect(mismatch.$2, [4, 3, 2, 1]);
+    expect(received, hasLength(2));
+    await request(headers: {'Range': 'bytes=1-2', 'If-Range': 'W/"fixture"'});
+    expect(received, hasLength(3));
+  });
+
+  test('truncated upstream coverage never includes the missing bytes',
+      () async {
+    serve = (req) async {
+      final socket = await req.response.detachSocket(writeHeaders: false);
+      socket.write('HTTP/1.1 206 Partial Content\r\n'
+          'Content-Length: 8\r\nContent-Range: bytes 0-7/8\r\n'
+          'Content-Type: video/mp4\r\n'
+          'ETag: "fixture"\r\nConnection: close\r\n\r\n');
+      socket.add([1, 2, 3, 4]);
+      await socket.flush();
+      await socket.close();
+    };
+    await expectLater(
+        request(headers: {'Range': 'bytes=0-'}), throwsA(isA<HttpException>()));
+    expect((await request(headers: {'Range': 'bytes=0-3'})).$2, [1, 2, 3, 4]);
+    expect(received, hasLength(1));
+    serve = (req) async {
+      expect(req.headers.value('Range'), 'bytes=4-7');
+      req.response.statusCode = 206;
+      req.response.contentLength = 4;
+      req.response.headers.contentType = ContentType('video', 'mp4');
+      req.response.headers.set('Content-Range', 'bytes 4-7/8');
+      req.response.headers.set('ETag', '"fixture"');
+      req.response.add([5, 6, 7, 8]);
+      await req.response.close();
+    };
+    expect((await request(headers: {'Range': 'bytes=0-'})).$2,
+        [1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(received, hasLength(2));
+  });
+
+  test('a full cache still invalidates bytes when upstream changes entity',
+      () async {
+    await relay.close();
+    relay = await R34StreamRelay.start(
+        Uri.parse('http://127.0.0.1:${origin.port}/video'),
+        client: _client(),
+        maxCacheBytes: 4);
+    serve = (req) async {
+      final range = req.headers.value('Range');
+      final old = range == 'bytes=0-3';
+      req.response.statusCode = 206;
+      req.response.headers.set('ETag', old ? '"old"' : '"new"');
+      req.response.headers.set(
+          'Content-Range',
+          old
+              ? 'bytes 0-3/8'
+              : range == 'bytes=4-7'
+                  ? 'bytes 4-7/8'
+                  : 'bytes 0-1/8');
+      req.response.contentLength = range == 'bytes=0-1' ? 2 : 4;
+      req.response.add(old
+          ? [1, 2, 3, 4]
+          : range == 'bytes=4-7'
+              ? [9, 9, 9, 9]
+              : [9, 9]);
+      await req.response.close();
+    };
+    expect((await request(headers: {'Range': 'bytes=0-3'})).$2, [1, 2, 3, 4]);
+    expect((await request(headers: {'Range': 'bytes=4-7'})).$2, [9, 9, 9, 9]);
+    expect((await request(headers: {'Range': 'bytes=0-1'})).$2, [9, 9]);
+    expect(received, hasLength(3));
+  });
+
+  test('error, encoded and invalid range responses are never reused', () async {
+    player.autoUncompress = false;
+    for (final kind in ['error', 'encoded', 'invalid', 'html']) {
+      serve = (req) async {
+        if (kind == 'html') {
+          req.response.headers.contentType = ContentType.html;
+        }
+        req.response.statusCode = kind == 'error' ? 403 : 206;
+        req.response.headers.set(
+            'Content-Range', kind == 'invalid' ? 'bytes 1-3/4' : 'bytes 1-2/4');
+        if (kind == 'encoded') {
+          req.response.headers.set('Content-Encoding', 'gzip');
+        }
+        req.response.contentLength = 2;
+        req.response.add([2, 3]);
+        await req.response.close();
+      };
+      received.clear();
+      final first = await request(headers: {'Range': 'bytes=1-2'});
+      final replay = await request(headers: {'Range': 'bytes=1-2'});
+      expect(replay.$1, first.$1);
+      expect(replay.$2, [2, 3]);
+      expect(received, hasLength(2), reason: kind);
+    }
+  });
+
+  test('close removes session cache and a new relay cannot reuse its bytes',
+      () async {
+    final parent = await Directory.systemTemp.createTemp('relay-test-');
+    try {
+      await relay.close();
+      relay = await R34StreamRelay.start(
+          Uri.parse('http://127.0.0.1:${origin.port}/video?token=secret'),
+          client: _client(),
+          cacheParentDirectory: parent);
+      serve = (req) async {
+        req.response.contentLength = 4;
+        req.response.add([1, 2, 3, 4]);
+        await req.response.close();
+      };
+      expect((await request()).$2, [1, 2, 3, 4]);
+      final session = (await parent.list().toList()).single as Directory;
+      expect(session.path, isNot(contains('secret')));
+      final files = await session.list().toList();
+      expect(files, hasLength(1));
+      expect(await (files.single as File).readAsBytes(), [1, 2, 3, 4]);
+      await relay.close();
+      expect(await parent.list().toList(), isEmpty);
+      relay = await R34StreamRelay.start(
+          Uri.parse('http://127.0.0.1:${origin.port}/video?token=secret'),
+          client: _client(),
+          cacheParentDirectory: parent);
+      expect((await request()).$2, [1, 2, 3, 4]);
+      expect(received, hasLength(2));
+    } finally {
+      await relay.close();
+      await parent.delete(recursive: true);
+    }
   });
 
   test('media requests reuse session cookies and the verified browser UA',

@@ -93,7 +93,8 @@ void main() {
   test('source definition wires real video entry points without comic pages',
       () {
     expect(ComicSourceContract.validateDefinition(rule34video), isEmpty);
-    expect(ComicSource.builtIn.last, same(rule34video));
+    // Sources registered after Rule34Video must not displace its own entry.
+    expect(ComicSource.builtIn, contains(same(rule34video)));
     expect(rule34video.isBuiltIn, isTrue);
     expect(rule34video.account, isNotNull);
     expect(rule34video.favoriteData, isNotNull);

@@ -11,16 +11,18 @@ import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/foundation/log.dart';
-import 'package:pica_comic/foundation/state_controller.dart';
+import 'package:pica_comic/foundation/rule34video_state.dart';
 import 'package:pica_comic/network/hanime/hanime_network.dart';
 import 'package:pica_comic/network/hanime/favorite_action.dart';
 import 'package:pica_comic/network/hanime/models.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/network/video/playback_source.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/show_image_page.dart';
 import 'package:pica_comic/pages/rule34video/playback.dart';
 import 'package:pica_comic/pages/rule34video/player_page.dart';
-import 'package:pica_comic/pages/rule34video/viewing_session.dart';
+import 'package:pica_comic/pages/rule34video/series_session.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'browse_page.dart';
@@ -104,51 +106,80 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
     final run = _generation;
     setState(() => _opening = true);
     R34Playback? playback;
-    R34ViewingSession? session;
+    R34SeriesSession? session;
     final exited = Completer<bool>();
     try {
       final store = hanimeWatchStore;
       final saved = await store.read(video.id);
       if (!mounted || run != _generation || !_network.isAvailable) return;
+      R34Playback buildPlayback(PlayableVideo item, R34WatchState? state) =>
+          R34Playback(
+              id: item.id,
+              network: _network,
+              initialVideo: item,
+              initialPosition: state?.resumePosition ?? Duration.zero,
+              initialQuality: state?.quality ?? '',
+              initialSpeed: state?.speed ?? 1);
+      // Refresh signed stream URLs when first opening an old detail page.
+      // Episode switches already fetched fresh metadata in the series session.
       final engine = playback = R34Playback(
           id: video.id,
           network: _network,
-          initialPosition: saved?.position ?? Duration.zero,
+          initialPosition: saved?.resumePosition ?? Duration.zero,
           initialQuality: saved?.quality ?? '',
           initialSpeed: saved?.speed ?? 1);
-      final viewing =
-          session = R34ViewingSession(video, store, HistoryManager());
+      // Only a playlist containing the current episode establishes its order.
+      // Do not prepend it to an arbitrary list of related videos.
+      final episodes = video.playlist.any((item) => item.id == video.id)
+          ? video.playlist
+              .map((item) => VideoEpisode(id: item.id, title: item.title))
+              .toList()
+          : <VideoEpisode>[];
+      final viewing = session = R34SeriesSession(
+          video: video,
+          playback: engine,
+          episodes: episodes,
+          network: _network,
+          store: store,
+          history: HistoryManager(),
+          canAutoplay: () =>
+              WidgetsBinding.instance.lifecycleState == null ||
+              WidgetsBinding.instance.lifecycleState ==
+                  AppLifecycleState.resumed,
+          buildPlayback: buildPlayback);
       // Keep the native player above the app's nested source navigator so
       // landscape fullscreen uses the entire window, not the side-rail pane.
       final navigator = App.navigatorKey.currentState ??
           Navigator.of(context, rootNavigator: true);
       await navigator.push(AppPageRoute<void>(
-          builder: (_) => R34PlayerPage(
-              video: video,
-              playback: engine,
-              exitResult: exited.future,
-              onProgress: viewing.observe,
-              onSaveForSwitch: () async {
-                await engine.setPlaying(false);
-                viewing.observe(engine);
-                await viewing.flush(finalSave: true);
-              })));
+          builder: (_) => ListenableBuilder(
+              listenable: viewing,
+              builder: (_, __) => R34PlayerPage(
+                  video: viewing.video,
+                  playback: viewing.playback,
+                  episodes: episodes,
+                  onEpisodeSelected: viewing.select,
+                  exitResult: exited.future,
+                  onProgress: viewing.observe,
+                  onSaveForSwitch: viewing.saveForSwitch))));
     } catch (error) {
       Log.warning('Hanime', 'Player open failed: ${error.runtimeType}');
       if (mounted) showToast(message: '播放器打开失败，请重试');
     } finally {
-      if (playback != null) {
-        session?.observe(playback);
-        await playback.close();
-        playback.dispose();
-      }
       try {
-        await session?.close();
+        if (session != null) {
+          await session.close();
+        } else {
+          await playback?.close();
+          playback?.dispose();
+        }
         exited.complete(true);
       } catch (error) {
         exited.complete(false);
         Log.warning(
             'Hanime', 'Watch history write failed: ${error.runtimeType}');
+      } finally {
+        session?.dispose();
       }
       if (mounted) setState(() => _opening = false);
     }
@@ -273,7 +304,24 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
   @override
   void read(History? history) => unawaited(onPlay());
   @override
-  void download() {}
+  void download() => _downloadVideo();
+
+  void _downloadVideo() {
+    final manager = DownloadManager();
+    final downloadId = 'hanime-$id';
+    if (manager.isExists(downloadId)) {
+      showToast(message: '已下载');
+      return;
+    }
+    if (manager.downloading.any((item) => item.id == downloadId)) {
+      showToast(message: '下载中');
+      return;
+    }
+    if (manager.addExtraVideoDownload(video)) {
+      showToast(message: '已加入下载队列');
+    }
+  }
+
   @override
   void openFavoritePanel() {
     unawaited(_showFavorites());
@@ -379,6 +427,11 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
                 tooltip: '收藏',
                 onPressed: openFavoritePanel,
                 icon: const Icon(Icons.collections_bookmark_outlined)),
+            IconButton(
+                key: const Key('hanime-download'),
+                tooltip: '下载',
+                onPressed: video.sources.isEmpty ? null : _downloadVideo,
+                icon: const Icon(Icons.download_outlined)),
           ]);
 
   @override

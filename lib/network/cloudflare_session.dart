@@ -10,8 +10,7 @@ const _cloudflareChallengeTitlePattern =
 
 String cloudflareVerificationScript(Uri uri) =>
     '(() => { if (location.origin !== ${jsonEncode(uri.origin)} || '
-    "document.readyState === 'loading' || !document.body || "
-    "!document.body.innerText.trim()) return false; "
+    "document.readyState === 'loading' || !document.body) return false; "
     // Require a received, interactive document, not an initial blank page. Do
     // not wait for ads to finish, or mistake a localized 403 page for success.
     "const navigation = performance.getEntriesByType('navigation')[0]; "
@@ -25,6 +24,14 @@ String cloudflareVerificationScript(Uri uri) =>
     "if (/\\b5\\d\\d\\s*:/i.test(title) || "
     "(errorPage && /Error code\\s*5\\d\\d/i.test(errorPage.textContent))) "
     "return false; "
+    'const bodyText = (document.body.innerText || document.body.textContent || "").trim(); '
+    'if (!bodyText) return false; '
+    // JSON API hosts answer with a plain object; Chrome renders it as text.
+    // Accept such a document once it is interactive and in the expected origin.
+    "const contentType = (document.contentType || '').toLowerCase(); "
+    "if (contentType.includes('json')) { "
+    "if (!(bodyText.startsWith('{') || bodyText.startsWith('['))) return false; "
+    "try { JSON.parse(bodyText); return true; } catch (_) { return false; } } "
     'return !/$_cloudflareChallengeTitlePattern/i.test(document.title.trim()) && '
     "!document.querySelector('script[src*=\"/cdn-cgi/challenge-platform/\"]"
     "[src*=\"/orchestrate/chl_page/\"]') && "

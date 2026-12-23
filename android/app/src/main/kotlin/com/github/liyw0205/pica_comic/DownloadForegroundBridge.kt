@@ -1,4 +1,4 @@
-package com.github.pacalini.pica_comic
+package com.github.liyw0205.pica_comic
 
 import android.content.Intent
 import android.util.Log
@@ -62,7 +62,7 @@ class DownloadForegroundBridge : FlutterPlugin {
     }
 
     companion object {
-        const val ACTION_OPEN = "com.github.pacalini.pica_comic.DOWNLOAD_FOREGROUND_OPEN"
+        const val ACTION_OPEN = "com.github.liyw0205.pica_comic.DOWNLOAD_FOREGROUND_OPEN"
         private val launches = DownloadForegroundLaunchQueue()
         private var onLaunch: (() -> Unit)? = null
 

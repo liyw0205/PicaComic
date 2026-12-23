@@ -157,13 +157,13 @@ class _R34CategoryPageState extends State<R34CategoryPage> {
             child: VideoPagedGrid<R34Category>(
               key: ValueKey(client),
               header: header,
+              compactTiles: true,
               load: (page, token) =>
                   client.getCategories(page, cancelToken: token),
               identity: (category) => category.path,
-              tile: (context, category) => _MediaTile(
-                title: category.name,
-                image: category.image,
-                subtitle: category.count,
+              tile: (context, category) => VideoSourceTagChip(
+                label: category.name,
+                tooltip: category.count,
                 onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
                     builder: (_) => R34VideoListPage(
                           network: client,
@@ -376,6 +376,7 @@ class VideoPagedGrid<T> extends StatefulWidget {
       this.header,
       this.toolbarLeading,
       this.toolbarActions,
+      this.compactTiles = false,
       super.key});
 
   final Future<Res<List<T>>> Function(int, CancelToken) load;
@@ -385,6 +386,10 @@ class VideoPagedGrid<T> extends StatefulWidget {
   final Widget? header;
   final Widget? toolbarLeading;
   final Widget? toolbarActions;
+
+  /// Tag/category pages use a compact grid of small chips instead of the
+  /// 16:9 video card layout.
+  final bool compactTiles;
 
   @override
   State<VideoPagedGrid<T>> createState() => _R34PagedGridState<T>();
@@ -570,12 +575,19 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               sliver: SliverGrid.builder(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: columns,
-                  mainAxisExtent: tileHeight,
-                  crossAxisSpacing: 16,
-                  mainAxisSpacing: 12,
-                ),
+                gridDelegate: widget.compactTiles
+                    ? SliverGridDelegateWithMaxCrossAxisExtent(
+                        maxCrossAxisExtent: 220,
+                        mainAxisExtent: 48 * textScale,
+                        crossAxisSpacing: 8,
+                        mainAxisSpacing: 8,
+                      )
+                    : SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: columns,
+                        mainAxisExtent: tileHeight,
+                        crossAxisSpacing: 16,
+                        mainAxisSpacing: 12,
+                      ),
                 itemCount: items.length,
                 itemBuilder: (context, index) =>
                     widget.tile(context, items[index]),

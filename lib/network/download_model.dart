@@ -59,9 +59,17 @@ enum DownloadType {
   other,
   favorite,
   rule34video,
-  missav;
+  missav,
+  hanime,
+  iwara,
+  jable;
 
-  bool get isVideo => this == rule34video || this == missav;
+  bool get isVideo =>
+      this == rule34video ||
+      this == missav ||
+      this == hanime ||
+      this == iwara ||
+      this == jable;
 
   ComicType toComicType() => switch (this) {
         picacg => ComicType.picacg,
@@ -74,6 +82,9 @@ enum DownloadType {
         favorite => ComicType.other,
         rule34video => ComicType.other,
         missav => ComicType.other,
+        hanime => ComicType.other,
+        iwara => ComicType.other,
+        jable => ComicType.other,
       };
 }
 

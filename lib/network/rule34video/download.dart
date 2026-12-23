@@ -231,6 +231,9 @@ class R34VideoDownloadingItem extends DownloadingItem {
     final temporary = File('$destination/$r34VideoFileName.part');
     final proxyConfig = proxy == null ? null : AppProxyConfig.tryParse(proxy);
     final relay = await R34StreamRelay.start(Uri.parse(source.url),
+        // The downloader already persists the complete media; a playback
+        // cache here would write another large temporary copy of the video.
+        maxCacheBytes: 0,
         client: ProxyHttpOverrides(proxyConfig?.proxyRule, proxyConfig)
             .createHttpClient(null));
     if (!_current(run)) {
@@ -262,28 +265,9 @@ class R34VideoDownloadingItem extends DownloadingItem {
     if (!finished || _currentBytes != _totalBytes) {
       throw const FormatException('Incomplete video download');
     }
-    await _verifyMp4(temporary, _totalBytes);
+    await verifyMp4File(temporary, _totalBytes);
     if (!_current(run)) return;
     await temporary.rename('$destination/$r34VideoFileName');
-  }
-
-  static Future<void> _verifyMp4(File file, int length) async {
-    if (length < 16 || await file.length() != length) {
-      throw const FormatException('Invalid video length');
-    }
-    final handle = await file.open();
-    try {
-      final header = await handle.read(16);
-      final boxSize =
-          (header[0] << 24) | (header[1] << 16) | (header[2] << 8) | header[3];
-      if (String.fromCharCodes(header.sublist(4, 8)) != 'ftyp' ||
-          boxSize < 16 ||
-          boxSize > length) {
-        throw const FormatException('Expected an MP4 file');
-      }
-    } finally {
-      await handle.close();
-    }
   }
 
   @override
@@ -363,8 +347,27 @@ class R34VideoDownloadingItem extends DownloadingItem {
   @override
   Future<DownloadedItem> toDownloadedItem() async {
     final file = File('$path/$r34VideoFileName');
-    await _verifyMp4(file, _totalBytes);
+    await verifyMp4File(file, _totalBytes);
     return R34DownloadedVideo(_freshVideo ?? video, _actualQuality ?? quality,
         await getFolderSize(Directory(path)));
+  }
+}
+
+Future<void> verifyMp4File(File file, int length) async {
+  if (length < 16 || await file.length() != length) {
+    throw const FormatException('Invalid video length');
+  }
+  final handle = await file.open();
+  try {
+    final header = await handle.read(16);
+    final boxSize =
+        (header[0] << 24) | (header[1] << 16) | (header[2] << 8) | header[3];
+    if (String.fromCharCodes(header.sublist(4, 8)) != 'ftyp' ||
+        boxSize < 16 ||
+        boxSize > length) {
+      throw const FormatException('Expected an MP4 file');
+    }
+  } finally {
+    await handle.close();
   }
 }

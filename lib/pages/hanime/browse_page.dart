@@ -86,11 +86,9 @@ class HanimeCategoryPage extends StatelessWidget {
                             ConstrainedBox(
                                 constraints: BoxConstraints(
                                     maxWidth: constraints.maxWidth),
-                                child: ActionChip(
-                                    label: Text(entry.value,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis),
-                                    onPressed: () => Navigator.of(context).push(
+                                child: VideoSourceTagChip(
+                                    label: entry.value,
+                                    onTap: () => Navigator.of(context).push(
                                         MaterialPageRoute<void>(
                                             builder: (_) => HanimeBrowsePage(
                                                 genre: entry.key)))))

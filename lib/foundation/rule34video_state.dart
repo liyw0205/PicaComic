@@ -21,6 +21,13 @@ class R34WatchState {
   final String quality;
   final double speed;
 
+  /// A finished video must restart, rather than immediately completing again
+  /// and advancing a series. Partially watched videos resume without a prompt.
+  Duration get resumePosition =>
+      duration > Duration.zero && position >= duration
+          ? Duration.zero
+          : position;
+
   static const speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
   Map<String, dynamic> toJson() => {

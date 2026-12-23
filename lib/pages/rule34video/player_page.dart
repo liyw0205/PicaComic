@@ -23,6 +23,8 @@ class R34PlayerPage extends StatefulWidget {
       this.onSaveForSwitch,
       this.exitResult,
       this.externalOpener,
+      this.episodes = const [],
+      this.onEpisodeSelected,
       super.key});
 
   final PlayableVideo video;
@@ -31,6 +33,8 @@ class R34PlayerPage extends StatefulWidget {
   final Future<void> Function()? onSaveForSwitch;
   final Future<bool>? exitResult;
   final Future<bool> Function()? externalOpener;
+  final List<VideoEpisode> episodes;
+  final Future<void> Function(VideoEpisode)? onEpisodeSelected;
 
   @override
   State<R34PlayerPage> createState() => R34PlayerPageState();
@@ -59,6 +63,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
   bool _fullscreen = false;
   bool _changedSystemUi = false;
   bool _pausedForLifecycle = false;
+  AppLifecycleState? _lifecycle;
   bool _openingExternal = false;
   bool _departed = false;
   Duration? _preview;
@@ -69,6 +74,10 @@ class R34PlayerPageState extends State<R34PlayerPage>
   Timer? _hideControls;
   Timer? _fullscreenUiRetry;
   int _seekGeneration = 0;
+  bool _selectingEpisode = false;
+  bool _episodeResumeIntent = false;
+  bool _handledCompletion = false;
+  final _episodesAnchor = GlobalKey();
   Future<void> _systemUi = Future<void>.value();
 
   @override
@@ -76,15 +85,33 @@ class R34PlayerPageState extends State<R34PlayerPage>
     super.initState();
     active = this;
     WidgetsBinding.instance.addObserver(this);
+    _lifecycle = WidgetsBinding.instance.lifecycleState;
     _playback.addListener(_changed);
     _scheduleControlsHide();
-    unawaited(_playback.load());
+    _loadPlayback();
+  }
+
+  bool get _foreground =>
+      _lifecycle == null || _lifecycle == AppLifecycleState.resumed;
+
+  void _loadPlayback() {
+    final wantsPlaying = _playback.wantsPlaying;
+    _pausedForLifecycle = !_foreground && wantsPlaying;
+    unawaited(_playback.load(autoplay: _foreground && wantsPlaying));
   }
 
   void _changed() {
     if (!mounted || _departed) return;
     widget.onProgress?.call(_playback);
     setState(() {});
+    if (!_playback.value.isCompleted && !_selectingEpisode) {
+      _handledCompletion = false;
+    }
+    if (_playback.value.isCompleted && !_handledCompletion) {
+      _handledCompletion = true;
+      final next = _adjacentEpisode(1);
+      if (next != null) unawaited(_selectEpisode(next));
+    }
   }
 
   @override
@@ -101,22 +128,25 @@ class R34PlayerPageState extends State<R34PlayerPage>
       oldWidget.playback.removeListener(_changed);
       oldWidget.playback.dispose();
       _preview = null;
+      _handledCompletion = false;
       ++_seekGeneration;
       _playback.addListener(_changed);
-      unawaited(_playback.load());
+      _loadPlayback();
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_departed) return;
+    _lifecycle = state;
     if (state == AppLifecycleState.resumed) {
+      if (_selectingEpisode) return;
       if (_pausedForLifecycle && ModalRoute.of(context)?.isActive != false) {
         _pausedForLifecycle = false;
         unawaited(_playback.setPlaying(true));
       }
     } else {
-      _pausedForLifecycle |= _playback.wantsPlaying;
+      _pausedForLifecycle |= _playback.wantsPlaying || _episodeResumeIntent;
       unawaited(_playback.setPlaying(false));
     }
   }
@@ -173,7 +203,8 @@ class R34PlayerPageState extends State<R34PlayerPage>
   bool get _enabled =>
       _playback.value.isInitialized &&
       !_playback.value.hasError &&
-      !_playback.loading;
+      !_playback.loading &&
+      !_selectingEpisode;
 
   void _scheduleControlsHide() {
     _hideControls?.cancel();
@@ -192,9 +223,12 @@ class R34PlayerPageState extends State<R34PlayerPage>
   void _togglePlaying() {
     if (!_enabled) return;
     _showControls();
-    unawaited(_playback.setPlaying(!_playback.value.isPlaying));
+    if (_playback.value.isCompleted) _handledCompletion = false;
+    unawaited(_playback.setPlaying(!_playback.wantsPlaying));
   }
 
+  // Keep the existing double-tap seek gestures; only the bottom buttons are
+  // repurposed for previous/next episode navigation.
   void _seekBy(int seconds) {
     if (!_enabled) return;
     _showControls();
@@ -207,6 +241,108 @@ class R34PlayerPageState extends State<R34PlayerPage>
             : target;
     setState(() => _preview = clamped);
     unawaited(_commitSeek(clamped));
+  }
+
+  int get _episodeIndex =>
+      widget.episodes.indexWhere((episode) => episode.id == widget.video.id);
+
+  VideoEpisode? _adjacentEpisode(int offset) {
+    if (widget.onEpisodeSelected == null || _episodeIndex < 0) return null;
+    final index = _episodeIndex + offset;
+    return index >= 0 && index < widget.episodes.length
+        ? widget.episodes[index]
+        : null;
+  }
+
+  Future<void> _selectEpisode(VideoEpisode episode) async {
+    if (_departed ||
+        _selectingEpisode ||
+        episode.id == widget.video.id ||
+        widget.onEpisodeSelected == null) {
+      return;
+    }
+    _showControls();
+    _episodeResumeIntent = _playback.wantsPlaying;
+    setState(() => _selectingEpisode = true);
+    try {
+      await widget.onEpisodeSelected!(episode);
+    } catch (error) {
+      Log.warning('Video', 'Episode switch failed: ${error.runtimeType}');
+      if (mounted && !_departed) showToast(message: '选集切换失败，请重试'.tl);
+    } finally {
+      if (mounted && !_departed) {
+        _episodeResumeIntent = false;
+        setState(() => _selectingEpisode = false);
+        if (_foreground && _pausedForLifecycle) {
+          _pausedForLifecycle = false;
+          unawaited(_playback.setPlaying(true));
+        }
+      }
+    }
+  }
+
+  Future<void> _showEpisodes() async {
+    _hideControls?.cancel();
+    final anchor = _episodesAnchor.currentContext?.findRenderObject();
+    final overlay = Overlay.of(context).context.findRenderObject();
+    if (anchor is! RenderBox || overlay is! RenderBox) return;
+    final topLeft = anchor.localToGlobal(Offset.zero, ancestor: overlay);
+    final maxHeight = topLeft.dy.clamp(48.0, 360.0);
+    final menuWidth = (overlay.size.width - 32).clamp(96.0, 320.0);
+    final textStyle =
+        Theme.of(context).textTheme.labelLarge ?? const TextStyle(fontSize: 14);
+    final heights = [
+      for (final episode in widget.episodes)
+        _episodeHeight(episode, textStyle, menuWidth - 58),
+    ];
+    final menuHeight = (heights.fold<double>(16, (sum, height) => sum + height))
+        .clamp(0.0, maxHeight);
+    // showMenu positions from the top edge, rather than treating bottom as an
+    // anchor. Reserve the actual menu height above the button explicitly.
+    final selection = await showMenu<VideoEpisode>(
+        context: context,
+        constraints: BoxConstraints(
+            minWidth: menuWidth, maxWidth: menuWidth, maxHeight: maxHeight),
+        position: RelativeRect.fromLTRB(
+            topLeft.dx,
+            topLeft.dy - menuHeight,
+            overlay.size.width - topLeft.dx - anchor.size.width,
+            overlay.size.height - topLeft.dy),
+        items: [
+          for (var index = 0; index < widget.episodes.length; index++)
+            PopupMenuItem<VideoEpisode>(
+                height: heights[index],
+                key: Key('r34-episode-${widget.episodes[index].id}'),
+                value: widget.episodes[index],
+                enabled: index != _episodeIndex,
+                child: Row(children: [
+                  if (index == _episodeIndex)
+                    const Padding(
+                        padding: EdgeInsets.only(right: 8),
+                        child: Icon(Icons.play_arrow, size: 18)),
+                  Expanded(
+                      child: Text(widget.episodes[index].title,
+                          style: textStyle,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis)),
+                ])),
+        ]);
+    if (!mounted || _departed) return;
+    _showControls();
+    if (selection != null) await _selectEpisode(selection);
+  }
+
+  double _episodeHeight(VideoEpisode episode, TextStyle style, double width) {
+    final painter = TextPainter(
+        text: TextSpan(text: episode.title, style: style),
+        maxLines: 2,
+        ellipsis: '…',
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context))
+      ..layout(maxWidth: width);
+    final height = (painter.height + 32).clamp(64.0, double.infinity);
+    painter.dispose();
+    return height;
   }
 
   void _holdSpeed(bool holding) {
@@ -401,7 +537,9 @@ class R34PlayerPageState extends State<R34PlayerPage>
                   label: Text(_playback.challenge == null ? '重试'.tl : '继续'.tl)),
             ]),
           ))),
-        if (_playback.loading || (value.isBuffering && !value.hasError))
+        if (_selectingEpisode ||
+            _playback.loading ||
+            (value.isBuffering && !value.hasError))
           const Center(child: CircularProgressIndicator()),
         if (_playback.canLoadRemoteImages &&
             preview != null &&
@@ -420,8 +558,12 @@ class R34PlayerPageState extends State<R34PlayerPage>
 
   Widget _controls() {
     final value = _playback.value;
-    final enabled =
-        value.isInitialized && !value.hasError && !_playback.loading;
+    final enabled = value.isInitialized &&
+        !value.hasError &&
+        !_playback.loading &&
+        !_selectingEpisode;
+    final previous = _adjacentEpisode(-1);
+    final next = _adjacentEpisode(1);
     final duration = value.duration.inMilliseconds
         .toDouble()
         .clamp(1.0, double.infinity)
@@ -472,21 +614,40 @@ class R34PlayerPageState extends State<R34PlayerPage>
                   ]),
                   Row(children: [
                     IconButton(
-                        tooltip: '后退10秒'.tl,
-                        icon: const Icon(Icons.replay_10),
-                        onPressed: enabled ? () => _seekBy(-10) : null),
+                        key: const Key('r34-previous-episode'),
+                        padding: const EdgeInsets.all(4),
+                        constraints:
+                            const BoxConstraints(minWidth: 40, minHeight: 48),
+                        tooltip: '上一集'.tl,
+                        icon: const Icon(Icons.skip_previous),
+                        onPressed: !_selectingEpisode && previous != null
+                            ? () => unawaited(_selectEpisode(previous))
+                            : null),
                     IconButton(
                         key: const Key('r34-play-pause'),
-                        tooltip: (value.isPlaying ? '暂停' : '播放').tl,
-                        icon: Icon(
-                            value.isPlaying ? Icons.pause : Icons.play_arrow),
+                        padding: const EdgeInsets.all(4),
+                        constraints:
+                            const BoxConstraints(minWidth: 40, minHeight: 48),
+                        tooltip: (_playback.wantsPlaying ? '暂停' : '播放').tl,
+                        icon: Icon(_playback.wantsPlaying
+                            ? Icons.pause
+                            : Icons.play_arrow),
                         onPressed: enabled ? _togglePlaying : null),
                     IconButton(
-                        tooltip: '快进10秒'.tl,
-                        icon: const Icon(Icons.forward_10),
-                        onPressed: enabled ? () => _seekBy(10) : null),
+                        key: const Key('r34-next-episode'),
+                        padding: const EdgeInsets.all(4),
+                        constraints:
+                            const BoxConstraints(minWidth: 40, minHeight: 48),
+                        tooltip: '下一集'.tl,
+                        icon: const Icon(Icons.skip_next),
+                        onPressed: !_selectingEpisode && next != null
+                            ? () => unawaited(_selectEpisode(next))
+                            : null),
                     IconButton(
                         key: const Key('r34-volume'),
+                        padding: const EdgeInsets.all(4),
+                        constraints:
+                            const BoxConstraints(minWidth: 40, minHeight: 48),
                         tooltip: (_playback.volume == 0 ? '取消静音' : '静音').tl,
                         icon: Icon(_playback.volume == 0
                             ? Icons.volume_off
@@ -499,7 +660,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
                         child: Align(
                             alignment: Alignment.centerLeft,
                             child: SizedBox(
-                                width: _fullscreen ? 120 : 96,
+                                width: _fullscreen ? 104 : 80,
                                 child: Slider(
                                     key: const Key('r34-volume-slider'),
                                     padding: const EdgeInsets.symmetric(
@@ -512,8 +673,23 @@ class R34PlayerPageState extends State<R34PlayerPage>
                                                 _playback.setVolume(volume));
                                           }
                                         : null)))),
+                    if (widget.episodes.length > 1 &&
+                        widget.onEpisodeSelected != null)
+                      IconButton(
+                          key: _episodesAnchor,
+                          padding: const EdgeInsets.all(4),
+                          constraints:
+                              const BoxConstraints(minWidth: 40, minHeight: 48),
+                          tooltip: '选集'.tl,
+                          icon: const Icon(Icons.playlist_play),
+                          onPressed: _selectingEpisode
+                              ? null
+                              : () => unawaited(_showEpisodes())),
                     IconButton(
                         key: const Key('r34-fullscreen'),
+                        padding: const EdgeInsets.all(4),
+                        constraints:
+                            const BoxConstraints(minWidth: 40, minHeight: 48),
                         tooltip: (_fullscreen ? '退出全屏' : '全屏').tl,
                         icon: Icon(_fullscreen
                             ? Icons.fullscreen_exit
@@ -528,7 +704,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
           alignment: Alignment.center,
           child: Semantics(
               button: true,
-              label: (_playback.value.isPlaying ? '暂停' : '播放').tl,
+              label: (_playback.wantsPlaying ? '暂停' : '播放').tl,
               child: Material(
                   color: Colors.black.withValues(alpha: 0.62),
                   shape: const CircleBorder(),
@@ -541,7 +717,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
                       child: SizedBox.square(
                           dimension: 76,
                           child: Icon(
-                              _playback.value.isPlaying
+                              _playback.wantsPlaying
                                   ? Icons.pause
                                   : Icons.play_arrow,
                               color: Colors.white,
@@ -647,8 +823,10 @@ class R34PlayerPageState extends State<R34PlayerPage>
                     if (_controlsVisible)
                       Positioned(
                           left: 0, right: 0, bottom: 0, child: _controls()),
-                    if ((_controlsVisible || !_playback.value.isPlaying) &&
-                        _enabled)
+                    if ((_controlsVisible || !_playback.wantsPlaying) &&
+                        _enabled &&
+                        !_playback.value.isBuffering &&
+                        !_selectingEpisode)
                       _centerPlayPause(),
                     if (_controlsVisible)
                       Positioned(
@@ -681,8 +859,10 @@ class R34PlayerPageState extends State<R34PlayerPage>
                           child: Center(
                               child: Text('2.0x',
                                   style: TextStyle(color: Colors.white)))),
-                    if ((_controlsVisible || !_playback.value.isPlaying) &&
-                        _enabled)
+                    if ((_controlsVisible || !_playback.wantsPlaying) &&
+                        _enabled &&
+                        !_playback.value.isBuffering &&
+                        !_selectingEpisode)
                       _centerPlayPause(),
                     if (_controlsVisible)
                       Positioned(

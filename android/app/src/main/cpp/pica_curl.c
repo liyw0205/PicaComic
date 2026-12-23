@@ -511,7 +511,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
 #endif
 
-    jclass clazz = (*env)->FindClass(env, "com/github/pacalini/pica_comic/NativeCurl");
+    jclass clazz = (*env)->FindClass(env, "com/github/liyw0205/pica_comic/NativeCurl");
     if (clazz == NULL) {
         return JNI_ERR;
     }

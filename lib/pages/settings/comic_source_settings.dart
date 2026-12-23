@@ -550,6 +550,7 @@ class _BuiltInSourcesState extends State<_BuiltInSources> {
   }
 
   bool isLoading = false;
+  Future<void> _toggleQueue = Future<void>.value();
 
   Widget buildTile(int index) {
     var key = builtInSources[index];
@@ -559,15 +560,17 @@ class _BuiltInSourcesState extends State<_BuiltInSources> {
       trailing: Switch(
         value: appdata.appSettings.isComicSourceEnabled(key),
         onChanged: (v) {
-          unawaited(_setSourceEnabled(key, v));
+          _toggleQueue = _toggleQueue
+              .then((_) => _setSourceEnabled(key, v))
+              .catchError((Object _) {});
         },
       ),
     );
   }
 
   Future<void> _setSourceEnabled(String key, bool enabled) async {
-    if (isLoading) return;
     isLoading = true;
+    if (mounted) setState(() {});
     try {
       appdata.appSettings.setComicSourceEnabled(key, enabled);
       await appdata.updateSettings();

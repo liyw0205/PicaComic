@@ -8,6 +8,7 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/network/video/stream_range_cache.dart';
 
 import 'rule34video_network.dart';
 
@@ -22,7 +23,8 @@ class R34StreamRelay {
       this._maxConnections,
       this._referer,
       this._cookieJar,
-      this._userAgent) {
+      this._userAgent,
+      this._cache) {
     _server.listen((request) => unawaited(_serve(request)));
   }
 
@@ -35,7 +37,9 @@ class R34StreamRelay {
   final String _referer;
   final CookieJarSql? _cookieJar;
   final String _userAgent;
+  final StreamRangeCache? _cache;
   final _requests = <HttpClientRequest>{};
+  final _serving = <Future<void>>{};
   int _connections = 0;
   bool _closed = false;
   Future<void>? _closing;
@@ -48,13 +52,16 @@ class R34StreamRelay {
       CookieJarSql? cookieJar,
       String? userAgent,
       Duration timeout = const Duration(seconds: 20),
-      int maxConnections = 4}) async {
+      int maxConnections = 4,
+      int maxCacheBytes = 512 * 1024 * 1024,
+      Directory? cacheParentDirectory}) async {
     if (!{'http', 'https'}.contains(target.scheme) ||
         target.host.isEmpty ||
         target.userInfo.isNotEmpty ||
         target.hasFragment ||
         timeout <= Duration.zero ||
-        maxConnections < 1) {
+        maxConnections < 1 ||
+        maxCacheBytes < 0) {
       throw ArgumentError('Invalid video stream');
     }
     if (client == null) {
@@ -76,8 +83,18 @@ class R34StreamRelay {
       final token = base64Url
           .encode(List.generate(24, (_) => random.nextInt(256)))
           .replaceAll('=', '');
+      StreamRangeCache? cache;
+      if (maxCacheBytes > 0) {
+        try {
+          final directory = await (cacheParentDirectory ?? Directory.systemTemp)
+              .createTemp('video-relay-');
+          cache = StreamRangeCache(directory, maxCacheBytes);
+        } on FileSystemException {
+          // A full/unavailable temporary directory must not stop streaming.
+        }
+      }
       return R34StreamRelay._(target, client, server, '/$token/video.mp4',
-          timeout, maxConnections, referer, jar, agent);
+          timeout, maxConnections, referer, jar, agent, cache);
     } catch (_) {
       client.close(force: true);
       rethrow;
@@ -89,6 +106,9 @@ class R34StreamRelay {
     HttpClientRequest? active;
     var counted = false;
     var finished = false;
+    StreamRangeWriter? writer;
+    final serving = Completer<void>();
+    _serving.add(serving.future);
     try {
       if (_closed ||
           incoming.uri.path != _path ||
@@ -115,8 +135,27 @@ class R34StreamRelay {
       counted = true;
       _connections++;
       // A disconnected player must stop the upstream transfer too.
-      unawaited(outgoing.done.then<void>((_) => active?.abort(),
-          onError: (Object _, StackTrace __) => active?.abort()));
+      void disconnected() {
+        active?.abort();
+      }
+
+      unawaited(outgoing.done.then<void>((_) => disconnected(),
+          onError: (Object _, StackTrace __) => disconnected()));
+      final ifRange = incoming.headers.value(HttpHeaders.ifRangeHeader);
+      final cached =
+          incoming.method == 'GET' ? _cache?.lookup(range, ifRange) : null;
+      if (cached != null) {
+        cached.setHeaders(outgoing);
+        outgoing.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+        outgoing.bufferOutput = false;
+        await for (final chunk in cached.bytes.timeout(_timeout)) {
+          outgoing.add(chunk);
+          await outgoing.flush().timeout(_timeout);
+        }
+        return;
+      }
+      var prefix =
+          incoming.method == 'GET' ? _cache?.prefix(range, ifRange) : null;
       var target = _target;
       for (var redirects = 0; redirects <= 4; redirects++) {
         if (_closed) return;
@@ -140,10 +179,13 @@ class R34StreamRelay {
         final acceptResponseCookies = _cookieJar?.responseCookieGuard(target);
         request.cookies.addAll(cookies);
         request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-        if (range != null) request.headers.set(HttpHeaders.rangeHeader, range);
-        final ifRange = incoming.headers.value(HttpHeaders.ifRangeHeader);
-        if (ifRange != null && ifRange.length <= 1024) {
-          request.headers.set(HttpHeaders.ifRangeHeader, ifRange);
+        final upstreamRange = prefix?.missingRange ?? range;
+        final upstreamIfRange = prefix?.validator ?? ifRange;
+        if (upstreamRange != null) {
+          request.headers.set(HttpHeaders.rangeHeader, upstreamRange);
+        }
+        if (upstreamIfRange != null && upstreamIfRange.length <= 1024) {
+          request.headers.set(HttpHeaders.ifRangeHeader, upstreamIfRange);
         }
         final response = await request.close().timeout(_timeout);
         if (!_closed && (acceptResponseCookies?.call() ?? false)) {
@@ -179,6 +221,16 @@ class R34StreamRelay {
           target = next!;
           continue;
         }
+        if (prefix != null && !prefix.acceptsTail(response)) {
+          // No cached byte or header has been sent yet. A changed entity,
+          // ignored range or bad metadata must retry the player's original
+          // request, never splice unrelated representations.
+          await response.listen((_) {}).cancel();
+          _requests.remove(request);
+          prefix = null;
+          redirects--;
+          continue;
+        }
         outgoing.statusCode = response.statusCode;
         for (final name in [
           HttpHeaders.contentTypeHeader,
@@ -192,10 +244,19 @@ class R34StreamRelay {
           final values = response.headers[name];
           if (values != null) outgoing.headers.set(name, values);
         }
+        prefix?.setHeaders(outgoing);
         outgoing.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
         outgoing.bufferOutput = false;
+        if (incoming.method == 'GET') writer = await _cache?.begin(response);
         await outgoing.flush().timeout(_timeout);
+        if (prefix != null) {
+          await for (final chunk in prefix.bytes.timeout(_timeout)) {
+            outgoing.add(chunk);
+            await outgoing.flush().timeout(_timeout);
+          }
+        }
         await for (final chunk in response.timeout(_timeout)) {
+          await writer?.add(chunk);
           outgoing.add(chunk);
           await outgoing.flush().timeout(_timeout);
         }
@@ -216,9 +277,19 @@ class R34StreamRelay {
       if (active != null) _requests.remove(active);
       if (counted) _connections--;
       try {
-        await outgoing.close().timeout(_timeout);
-      } catch (_) {
-        active?.abort();
+        try {
+          await writer?.finish().timeout(_timeout);
+        } catch (_) {
+          Log.warning('Video', 'Could not close temporary stream cache writer');
+        }
+        try {
+          await outgoing.close().timeout(_timeout);
+        } catch (_) {
+          active?.abort();
+        }
+      } finally {
+        _serving.remove(serving.future);
+        serving.complete();
       }
     }
   }
@@ -233,5 +304,15 @@ class R34StreamRelay {
     _requests.clear();
     _client.close(force: true);
     await _server.close(force: true);
+    try {
+      await Future.wait(_serving.toList()).timeout(_timeout * 2);
+    } on TimeoutException {
+      Log.warning('Video', 'Timed out closing stream transfers');
+    }
+    try {
+      await _cache?.close();
+    } on FileSystemException {
+      Log.warning('Video', 'Could not clear temporary stream cache');
+    }
   }
 }

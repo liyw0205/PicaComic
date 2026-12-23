@@ -154,15 +154,31 @@ void main() {
     expect(store.readPreferences().fullscreenOrientation, 'portrait');
   });
 
-  test('resume prompt excludes short, near-end, old and invalid checkpoints',
+  test(
+      'resume keeps unfinished progress but excludes completed and invalid checkpoints',
       () {
     final now = DateTime.now();
+    for (final position in [1, 5000, 15000, 60000, 270000, 280000, 299999]) {
+      expect(
+          MissAvPlaybackCheckpoint(position, 300000, now.millisecondsSinceEpoch)
+              .canResume(now: now),
+          isTrue,
+          reason: '$position ms is unfinished playback');
+    }
+    for (final position in [-1, 0, 300000, 300001]) {
+      expect(
+          MissAvPlaybackCheckpoint(position, 300000, now.millisecondsSinceEpoch)
+              .canResume(now: now),
+          isFalse,
+          reason: '$position ms is not a valid unfinished position');
+    }
     expect(
-        MissAvPlaybackCheckpoint(15000, 300000, now.millisecondsSinceEpoch)
+        MissAvPlaybackCheckpoint(5000, 0, now.millisecondsSinceEpoch)
             .canResume(now: now),
         isFalse);
     expect(
-        MissAvPlaybackCheckpoint(280000, 300000, now.millisecondsSinceEpoch)
+        MissAvPlaybackCheckpoint(5000, 300000,
+                now.add(const Duration(seconds: 1)).millisecondsSinceEpoch)
             .canResume(now: now),
         isFalse);
     expect(
@@ -171,7 +187,8 @@ void main() {
             .canResume(now: now),
         isFalse);
     expect(
-        MissAvPlaybackCheckpoint(60000, 300000, now.millisecondsSinceEpoch)
+        MissAvPlaybackCheckpoint(60000, 300000,
+                now.subtract(const Duration(days: 30)).millisecondsSinceEpoch)
             .canResume(now: now),
         isTrue);
   });

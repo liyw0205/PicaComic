@@ -22,6 +22,6 @@ ${CC:-cc} -shared -fPIC -Wall -Wextra -Werror -DPICA_USE_LIBCURL=1 \
   -keystore "$build/other.p12" -storepass changeit \
   -file "$build/other.pem" >/dev/null 2>&1
 "$JAVA_HOME/bin/javac" -d "$build" "$root/test/native_curl/NativeCurl.java"
-"$JAVA_HOME/bin/java" -cp "$build" com.github.pacalini.pica_comic.NativeCurl \
+"$JAVA_HOME/bin/java" -cp "$build" com.github.liyw0205.pica_comic.NativeCurl \
   "$build/libpica_curl.so" "$build/server.p12" "$build/server.pem" \
   "$build/other.pem"

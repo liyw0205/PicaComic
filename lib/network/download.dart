@@ -27,9 +27,14 @@ import 'package:pica_comic/network/jm_network/jm_models.dart';
 import 'package:pica_comic/network/nhentai_network/download.dart';
 import 'package:pica_comic/network/picacg_network/picacg_download_model.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
+import 'package:pica_comic/network/video_extra_download.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
+import 'package:pica_comic/network/hanime/models.dart';
+import 'package:pica_comic/network/video/playback_source.dart';
 import 'package:pica_comic/network/missav/download.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/network/jable/models.dart';
+import 'package:pica_comic/network/iwara/models.dart';
 import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/pages/download_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
@@ -1342,6 +1347,15 @@ DownloadingItem downloadingItemFromMap(
     case 9:
       return MissAvDownloadingItem.fromMap(
           map, whenFinish, whenError, updateInfo);
+    case 10:
+      return ExtraVideoDownloadingItem.fromMap(
+          map, whenFinish, whenError, updateInfo);
+    case 11:
+      return ExtraVideoDownloadingItem.fromMap(
+          map, whenFinish, whenError, updateInfo);
+    case 12:
+      return ExtraVideoDownloadingItem.fromMap(
+          map, whenFinish, whenError, updateInfo);
     default:
       throw UnimplementedError();
   }
@@ -1397,6 +1411,14 @@ extension AddDownloadExt on DownloadManager {
         initialMediaUrl: initialMediaUrl));
   }
 
+  bool addExtraVideoDownload(PlayableVideo video, {String? quality}) {
+    return _enqueue(ExtraVideoDownloadingItem.fromVideo(video,
+        quality: quality,
+        onFinish: _onFinish,
+        onError: _onError,
+        updateInfo: _saveInfo));
+  }
+
   bool addCustomDownload(ComicInfoData comic, List<int> downloadEps) {
     var id = generateId(comic.sourceKey, comic.comicId);
     return _enqueue(CustomDownloadingItem(
@@ -1411,6 +1433,34 @@ extension AddDownloadExt on DownloadManager {
           brief: MissAvVideoBrief(
               id: id, title: comic.name, cover: comic.coverPath),
           url: MissAvVideoUrl.urlFor(id)));
+      return;
+    }
+    for (final entry in {
+      hanimeKey:
+          hanimeIdOf(comic.target) ?? (hanimeHistoryId(comic.target) ?? ''),
+      iwaraKey: iwaraIdOf(comic.target) ?? (iwaraHistoryId(comic.target) ?? ''),
+      jableKey: jableIdOf(comic.target) ?? (jableHistoryId(comic.target) ?? ''),
+    }.entries) {
+      if (!sourceIdMatches(comic.type.key, entry.key)) continue;
+      if (entry.value.isEmpty) throw StateError('Invalid video target');
+      final quality = switch (entry.key) {
+        jableKey => '1080p',
+        iwaraKey => 'Source',
+        _ => '1080p',
+      };
+      _enqueue(ExtraVideoDownloadingItem(
+          sourceKey: entry.key,
+          videoId: entry.key == jableKey
+              ? normalizeJableId(entry.value)
+              : entry.value,
+          title: comic.name,
+          subtitle: '',
+          poster: comic.coverPath,
+          tags: comic.tags,
+          quality: quality,
+          onFinish: _onFinish,
+          onError: _onError,
+          updateInfo: _saveInfo));
       return;
     }
     if (sourceIdMatches(comic.type.key, rule34videoKey)) {
@@ -1448,6 +1498,10 @@ DownloadedItem? _getComicFromJson(String id, String json, DateTime time,
       comic = MissAvDownloadedVideo.fromJson(jsonDecode(json));
     } else if (id.startsWith('rule34video-')) {
       comic = R34DownloadedVideo.fromJson(jsonDecode(json));
+    } else if (id.startsWith('hanime-') ||
+        id.startsWith('iwara-') ||
+        id.startsWith('jable-')) {
+      comic = ExtraVideoDownloadedItem.fromJson(jsonDecode(json));
     } else if (id.contains('-')) {
       comic = CustomDownloadedItem.fromJson(jsonDecode(json));
     } else if (id.startsWith("jm")) {

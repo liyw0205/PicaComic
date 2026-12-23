@@ -36,10 +36,12 @@ import 'package:pica_comic/pages/hanime/login.dart';
 import 'package:pica_comic/pages/hanime/video_page.dart';
 import 'package:pica_comic/pages/favorites/local_favorites.dart';
 import 'package:pica_comic/pages/rule34video/playback.dart';
+import 'package:pica_comic/pages/rule34video/player_page.dart';
 import 'package:pica_comic/pages/rule34video/viewing_session.dart';
 import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
 import 'support/rule34video_player_fakes.dart';
 import 'support/missav_webview_fixture.dart';
@@ -302,6 +304,13 @@ void main() {
     expect(withoutCount.tags, ['Tag']);
     expect(withoutCount.tagCounts, isEmpty);
     expect(video.series.map((v) => v.id), ['43']);
+    expect(video.playlist.map((v) => v.id), ['42', '43']);
+    final reversed = HanimeParser.video(
+        _detail().replaceFirst(
+            '${_card('42', 'Test video')}${_card('43', 'Episode two')}',
+            '${_card('43', 'Episode two')}${_card('42', 'Test video')}'),
+        '42');
+    expect(reversed.playlist.map((v) => v.id), ['43', '42']);
     expect(video.related.map((v) => v.id), ['44']);
     expect(HanimeParser.video(_detail(streams: false), '42').sources, isEmpty);
   });
@@ -894,6 +903,7 @@ void main() {
         scrollable: find.byType(Scrollable).first);
     expect(find.text('Tag(42)'), findsOneWidget);
     expect(find.byTooltip('收藏'), findsOneWidget);
+    expect(find.byKey(const Key('hanime-download')), findsOneWidget);
     expect(find.byTooltip('分享'), findsOneWidget);
     final button = tester
         .widget<FilledButton>(find.widgetWithText(FilledButton, '暂无可用视频源'));
@@ -908,6 +918,113 @@ void main() {
         ['Tag']);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Hanime keeps one route while playing the ordered next episode',
+      (tester) async {
+    await tester.runAsync(() async {
+      final oldPlatform = VideoPlayerPlatform.instance;
+      final oldHistory = HistoryManager.cache;
+      final history = HistoryManager.create();
+      final platform = FakeR34Platform();
+      VideoPlayerPlatform.instance = platform;
+      HistoryManager.cache = history;
+      final requested = <String>[];
+      final nextEpisode = Completer<void>();
+      final network = HanimeNetwork(loader: (uri, _) async {
+        final id = uri.queryParameters['v'] ?? '42';
+        requested.add(id);
+        if (id == '43') await nextEpisode.future;
+        return Res(_detail()
+            .replaceFirst('watch?v=42', 'watch?v=$id')
+            .replaceFirst('Test video</h3>', 'Episode $id</h3>')
+            .replaceAll(RegExp(r'<img[^>]*>'), ''));
+      });
+      try {
+        await history.init(
+            databasePath: '${root.path}/series-history.db',
+            importLegacy: false);
+        await tester.pumpWidget(
+            MaterialApp(home: HanimeVideoPage(id: '42', network: network)));
+        await tester.pump();
+        await waitFor(() => requested.isNotEmpty);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+        await tester.tap(find.widgetWithText(FilledButton, '播放'));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await waitFor(() => platform.played.isNotEmpty);
+        await tester.pump();
+        expect(find.byType(R34PlayerPage), findsOneWidget);
+        final engine =
+            tester.widget<R34PlayerPage>(find.byType(R34PlayerPage)).playback;
+        expect(
+            tester
+                .widget<R34PlayerPage>(find.byType(R34PlayerPage))
+                .episodes
+                .map((item) => item.id),
+            ['42', '43']);
+        platform.events[1]!
+            .add(VideoEvent(eventType: VideoEventType.completed));
+        await waitFor(() => requested.contains('43'));
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        nextEpisode.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        tester.binding.scheduleForcedFrame();
+        await tester.pump();
+        for (var i = 0; i < 100 && platform.sources.length < 2; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+          await tester.pump();
+        }
+        expect(platform.sources, hasLength(2));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+        final page = tester.widget<R34PlayerPage>(find.byType(R34PlayerPage));
+        expect(page.video.id, '43');
+        expect(page.playback, isNot(same(engine)));
+        expect(page.playback.value.position, Duration.zero);
+        expect(page.playback.value.isPlaying, isFalse,
+            reason:
+                'an episode finishing its load in background must stay paused');
+        expect(platform.played, [1]);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await waitFor(() => platform.played.contains(2));
+        expect(platform.disposed, [1]);
+        expect(find.byType(R34PlayerPage), findsOneWidget);
+        expect((await hanimeWatchStore.read('42'))!.position.inSeconds, 120);
+        expect(tester.takeException(), isNull);
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await waitFor(() => platform.disposed.contains(2));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect((await hanimeWatchStore.read('43'))!.position, Duration.zero);
+      } finally {
+        if (tester.binding.lifecycleState == AppLifecycleState.paused) {
+          tester.binding
+              .handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        }
+        if (tester.binding.lifecycleState == AppLifecycleState.hidden) {
+          tester.binding
+              .handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        }
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pumpWidget(const SizedBox());
+        await DataMaintenance.waitForIdle();
+        history.close();
+        HistoryManager.cache = oldHistory;
+        VideoPlayerPlatform.instance = oldPlatform;
+      }
+    });
   });
 
   testWidgets('source builders provide video browsing and categories',
@@ -945,8 +1062,9 @@ void main() {
     expect(find.byType(ChoiceChip), findsNothing);
     expect(find.byKey(const Key('hanime-navigation-menu')), findsOneWidget);
     final gridTop = tester.getTopLeft(find.text('First')).dy;
-    expect(find.byKey(const Key('hanime-sort')), findsNothing);
-    await tester.tap(find.byKey(const Key('hanime-filters')));
+    // A single filter now opens its picker directly from the toolbar.
+    expect(find.byKey(const Key('hanime-sort')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('hanime-sort')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('hanime-sort')), findsOneWidget);
     expect(tester.getTopLeft(find.text('First')).dy, gridTop);

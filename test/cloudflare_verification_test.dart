@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -61,6 +63,40 @@ void main() {
         expect(
             engine.evaluate(
                 browser.stageFixture(script, visible: true, text: 'Verifying')),
+            isFalse);
+      } finally {
+        engine.close();
+        engine.port.close();
+      }
+    });
+
+    test('JSON API document is verified only after the challenge clears', () {
+      final engine = FlutterQjs();
+      try {
+        final api = Uri.parse(
+            'https://api.iwara.tv/videos?page=0&limit=32&sort=date&rating=all');
+        final script = cloudflareVerificationScript(api);
+        String fixture({required int status, required String text}) => '''
+(() => {
+  const location = {origin: ${jsonEncode(api.origin)}};
+  const window = {};
+  const performance = {getEntriesByType: () => [{
+    responseStart: 100, domInteractive: 200, responseStatus: $status
+  }]};
+  const document = {
+    readyState: 'complete',
+    contentType: 'application/json',
+    title: '',
+    body: {innerText: ${jsonEncode(text)}},
+    querySelector: () => null
+  };
+  return ($script);
+})()''';
+        expect(engine.evaluate(fixture(status: 200, text: '{"results":[]}')),
+            isTrue);
+        expect(engine.evaluate(fixture(status: 403, text: '{"results":[]}')),
+            isFalse);
+        expect(engine.evaluate(fixture(status: 200, text: 'not json')),
             isFalse);
       } finally {
         engine.close();

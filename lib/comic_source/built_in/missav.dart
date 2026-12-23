@@ -10,6 +10,7 @@ import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
 import 'package:pica_comic/network/missav/parser.dart';
 import 'package:pica_comic/network/missav/models.dart';
+import 'package:pica_comic/comic_source/video_source_entries.dart';
 import 'package:pica_comic/network/missav/web_session.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/missav/video_page.dart';
@@ -106,16 +107,7 @@ Widget _missavFavoritePage(BuildContext context) => const MissAvBrowsePage(
     path: MissAvNetwork.favoritePath, title: 'MissAV 收藏', rendered: true);
 
 Future<void> _missavInit(ComicSource source) async {
-  if (source.data['pageEntriesVersion'] == 1) return;
-  final categories = appdata.appSettings.categoryPages;
-  final favorites = appdata.appSettings.networkFavorites;
-  if (!categories.contains(missavKey)) categories.add(missavKey);
-  if (!favorites.contains(missavKey)) favorites.add(missavKey);
-  appdata.appSettings.categoryPages = categories;
-  appdata.appSettings.networkFavorites = favorites;
-  await appdata.updateSettings(false);
-  source.data['pageEntriesVersion'] = 1;
-  await source.saveData();
+  await ensureVideoSourcePageEntries(source);
 }
 
 Future<Res<List<MissAvVideoBrief>>> _missavFavorites(int page,
