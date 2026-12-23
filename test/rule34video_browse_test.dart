@@ -81,8 +81,6 @@ void main() {
         home: R34VideoListPage(network: network, onOpenVideo: (_, __) {})));
     await tester.pump();
     final oldToken = network.lists.single.$4!;
-    await tester.tap(find.byKey(const Key('r34-filters')));
-    await tester.pump();
     await tester.tap(find.byKey(const Key('r34-sort')));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('最高评分').last);
@@ -195,7 +193,7 @@ void main() {
     await open(tester);
     await tester.tap(find.byKey(const Key('r34-navigation-menu')));
     await tester.pumpAndSettle();
-    final latest = tester.getTopLeft(find.text('最新'));
+    final latest = tester.getTopLeft(find.text('最新').first);
     final popular = tester.getTopLeft(find.text('热门'));
     final topRated = tester.getTopLeft(find.text('最高评分'));
     expect(popular.dy, closeTo(latest.dy, 1));
@@ -321,34 +319,24 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
       await open(tester);
-      expect(find.byKey(const Key('r34-sort')), findsNothing);
-      final gridTop = tester.getTopLeft(find.text('Video 1')).dy;
-      await tester.tap(find.byKey(const Key('r34-filters')));
-      await tester.pumpAndSettle();
       expect(find.byKey(const Key('r34-sort')), findsOneWidget);
-      expect(tester.getTopLeft(find.text('Video 1')).dy, gridTop);
-      final filters = find.byType(VideoSourceFilterWrap);
-      final panel = tester.getRect(filters);
-      expect(panel.left, greaterThanOrEqualTo(0));
-      expect(panel.right, lessThanOrEqualTo(width));
-      expect(
-          panel.top,
-          greaterThan(
-              tester.getBottomLeft(find.byKey(const Key('r34-filters'))).dy));
-      await tester.tap(find.byKey(const Key('r34-filters')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('r34-sort')), findsNothing);
-      await tester.tap(find.byKey(const Key('r34-filters')));
-      await tester.pumpAndSettle();
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('r34-sort')), findsNothing);
-      expect(find.byType(R34VideoListPage), findsOneWidget);
-      await tester.tap(find.byKey(const Key('r34-filters')));
-      await tester.pumpAndSettle();
+      expect(find.byTooltip('筛选'), findsNothing);
+      expect(find.text('最高评分'), findsNothing);
+      final gridTop = tester.getTopLeft(find.text('Video 1')).dy;
       await tester.tap(find.byKey(const Key('r34-sort')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('最高评分'));
+      expect(find.text('最高评分'), findsOneWidget);
+      expect(tester.getTopLeft(find.text('Video 1')).dy, gridTop);
+      final panel = tester.getRect(find.text('最高评分'));
+      expect(panel.left, greaterThanOrEqualTo(0));
+      expect(panel.right, lessThanOrEqualTo(width));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('最高评分'), findsNothing);
+      expect(find.byType(R34VideoListPage), findsOneWidget);
+      await tester.tap(find.byKey(const Key('r34-sort')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('最高评分').last);
       await tester.pumpAndSettle();
       expect(network.lists.last.$3, R34Sort.topRated);
       expect(tester.takeException(), isNull);

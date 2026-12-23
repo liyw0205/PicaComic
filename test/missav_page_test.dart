@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/comic_source/built_in/missav.dart' as built_in;
+import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/catalog_cache.dart';
@@ -170,7 +171,7 @@ void main() {
     expect(
         find.ancestor(
             of: find.text('虚拟现实 / Virtual reality'),
-            matching: find.byType(OutlinedButton)),
+            matching: find.byType(VideoSourceTagChip)),
         findsOneWidget);
 
     await tester.tap(find.text('制作商'));
@@ -225,9 +226,9 @@ void main() {
       for (final kind in ['题材', '制作商', '演员']) {
         await tester.tap(find.text(kind));
         await tester.pumpAndSettle();
-        expect(find.byType(OutlinedButton), findsWidgets);
+        expect(find.byType(VideoSourceTagChip), findsWidgets);
         expect(tester.takeException(), isNull);
-        for (final button in find.byType(OutlinedButton).evaluate()) {
+        for (final button in find.byType(VideoSourceTagChip).evaluate()) {
           final rect = tester.getRect(find.byWidget(button.widget));
           expect(rect.left, greaterThanOrEqualTo(0));
           expect(rect.right, lessThanOrEqualTo(size.width));

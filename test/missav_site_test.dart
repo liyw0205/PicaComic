@@ -18,7 +18,14 @@ class _Data extends Appdata {
 }
 
 class _Source extends ComicSource {
-  _Source() : super.named(name: 'MissAV', key: 'missav', filePath: 'built-in');
+  _Source()
+      : super.named(
+            name: 'MissAV',
+            key: 'missav',
+            filePath: 'built-in',
+            explorePages: missav.explorePages,
+            categoryData: missav.categoryData,
+            favoriteData: missav.favoriteData);
   @override
   Future<void> saveData() async {}
 }
