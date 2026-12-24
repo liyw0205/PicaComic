@@ -324,9 +324,11 @@ class R34VideoDownloadingItem extends DownloadingItem {
     final downloader = _downloader;
     _requests?.cancel('Video download paused');
     final stop = () async {
-      await downloader?.stop();
       try {
-        await work;
+        await downloader?.stop().timeout(const Duration(seconds: 2));
+      } catch (_) {}
+      try {
+        await work?.timeout(const Duration(seconds: 4));
       } catch (_) {}
     }();
     _stopping = stop;

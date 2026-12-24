@@ -268,14 +268,19 @@ class R34VideoTile extends StatelessWidget {
     if (blocked != null) {
       return Center(child: Text('${'屏蔽'.tl}: $blocked'));
     }
-    return _MediaTile(
+    return VideoLandscapeCard(
       title: video.title,
-      image: video.cover,
-      subtitle: [
-        if (brief != null) brief.duration,
-        if (brief?.hd == true) 'HD',
-        video.description,
-      ].where((text) => text.isNotEmpty).join(' | '),
+      coverUrl: video.cover,
+      imageProvider: video.cover.isNotEmpty
+          ? CachedImageProvider(video.cover, headers: {
+              'Referer': '${Rule34VideoNetwork.baseUrl}/',
+              'User-Agent': webUA
+            })
+          : null,
+      durationLabel: brief?.duration,
+      badgeOnCover: brief?.hd == true ? 'HD' : null,
+      subtitle:
+          video.description.isNotEmpty ? video.description : 'Rule34Video',
       onTap: () {
         if (!network.isAvailable) return;
         if (onOpen != null) {
@@ -290,81 +295,23 @@ class R34VideoTile extends StatelessWidget {
           ? () => showDialog<void>(
                 context: context,
                 builder: (dialogContext) => SimpleDialog(
-                  title: Text(video.title,
-                      maxLines: 2, overflow: TextOverflow.ellipsis),
-                  children: [
-                    for (final option in addonMenuOptions!)
-                      ListTile(
-                        leading: Icon(option.icon),
-                        title: Text(option.title),
-                        onTap: () {
-                          Navigator.of(dialogContext).pop();
-                          if (network.isAvailable) option.onTap(video.id);
-                        },
-                      )
-                  ],
-                ),
+                    title: Text(video.title,
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                    children: [
+                      for (final option in addonMenuOptions!)
+                        ListTile(
+                          leading: Icon(option.icon),
+                          title: Text(option.title),
+                          onTap: () {
+                            Navigator.of(dialogContext).pop();
+                            if (network.isAvailable) option.onTap(video.id);
+                          },
+                        )
+                    ]),
               )
           : null,
     );
   }
-}
-
-class _MediaTile extends StatelessWidget {
-  const _MediaTile(
-      {required this.title,
-      required this.image,
-      required this.subtitle,
-      required this.onTap,
-      this.onLongPress});
-
-  final String title;
-  final String image;
-  final String subtitle;
-  final VoidCallback onTap;
-  final VoidCallback? onLongPress;
-
-  @override
-  Widget build(BuildContext context) => InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        borderRadius: BorderRadius.circular(4),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          AspectRatio(
-            aspectRatio: 16 / 9,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: image.isEmpty
-                  ? ColoredBox(
-                      color: Theme.of(context).colorScheme.surfaceContainerHigh,
-                      child: const Icon(Icons.video_library_outlined),
-                    )
-                  : AnimatedImage(
-                      width: double.infinity,
-                      height: double.infinity,
-                      image: CachedImageProvider(image, headers: const {
-                        'User-Agent': webUA,
-                        'Referer': '${Rule34VideoNetwork.baseUrl}/',
-                      }),
-                      fit: BoxFit.cover,
-                    ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                    fontWeight: FontWeight.w500, fontSize: 14, height: 1.2)),
-          ),
-          const SizedBox(height: 3),
-          Text(subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall),
-        ]),
-      );
 }
 
 class VideoPagedGrid<T> extends StatefulWidget {

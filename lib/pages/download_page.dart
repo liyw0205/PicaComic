@@ -325,7 +325,10 @@ class DownloadPage extends StatelessWidget {
           (context, index) {
         return buildItem(context, logic, index);
       }),
-      gridDelegate: SliverGridDelegateWithComics(),
+      gridDelegate: SliverGridDelegateWithItemHeight(
+        itemCount: comics.length,
+        heightForIndex: (index, _) => comics[index].type.isVideo ? 104 : 164,
+      ),
     );
   }
 
@@ -510,6 +513,66 @@ class DownloadPage extends StatelessWidget {
 
   Widget buildItem(BuildContext context, DownloadPageLogic logic, int index) {
     bool selected = logic.selected[index];
+    final currentItem = logic.comics[index];
+    if (currentItem.type.isVideo) {
+      final coverFile = downloadManager.getCover(currentItem.id);
+      final hasCover = coverFile.existsSync();
+      final sizeText = currentItem.comicSize != null
+          ? '${currentItem.comicSize!.toStringAsFixed(1)} MB'
+          : '';
+      var typeLabel = currentItem.type.name;
+      if (currentItem.type == DownloadType.other) {
+        typeLabel = (currentItem as CustomDownloadedItem).sourceName;
+      }
+      return VideoLandscapeListRow(
+        key: ValueKey(currentItem.id),
+        title: currentItem.name,
+        coverUrl: '',
+        coverChild: hasCover ? Image.file(coverFile, fit: BoxFit.cover) : null,
+        subtitle: currentItem.subTitle.isNotEmpty
+            ? currentItem.subTitle
+            : currentItem.eps.join(', '),
+        badge: typeLabel,
+        trailingText: sizeText,
+        downloaded: true,
+        selected: selected,
+        onTap: () {
+          if (logic.selecting) {
+            logic.selected[index] = !logic.selected[index];
+            logic.selected[index] ? logic.selectedNum++ : logic.selectedNum--;
+            if (logic.selectedNum == 0) logic.selecting = false;
+            logic.update();
+          } else {
+            showInfo(index, logic, context);
+          }
+        },
+        onLongPress: () {
+          if (logic.selecting) return;
+          logic.selected[index] = true;
+          logic.selectedNum++;
+          logic.selecting = true;
+          logic.update();
+        },
+        onSecondaryTapDown: (details) {
+          showDesktopMenu(App.globalContext!,
+              Offset(details.globalPosition.dx, details.globalPosition.dy), [
+            DesktopMenuEntry(
+                text: '查看'.tl, onClick: () => showInfo(index, logic, context)),
+            DesktopMenuEntry(
+                text: '删除'.tl,
+                onClick: () {
+                  showConfirmDialog(context, '确认删除'.tl, '此操作无法撤销, 是否继续?'.tl,
+                      () {
+                    downloadManager.delete([currentItem.id]);
+                    logic.comics.removeAt(index);
+                    logic.selected.removeAt(index);
+                    logic.update();
+                  });
+                }),
+          ]);
+        },
+      );
+    }
     var type = logic.comics[index].type.name;
     if (logic.comics[index].type == DownloadType.other) {
       type = (logic.comics[index] as CustomDownloadedItem).sourceName;

@@ -326,4 +326,40 @@ void main() {
     expect(images.loads, 0);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+      'VideoLandscapeCard and VideoLandscapeListRow render without overflow',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 172,
+          height: 180,
+          child: VideoLandscapeCard(
+            title: 'A very long video title to test ellipsis wrapping in card',
+            coverUrl: '',
+            subtitle: '32:15 · 2026',
+            durationLabel: '32:15',
+            onTap: () {},
+          ),
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          height: 104,
+          child: VideoLandscapeListRow(
+            title: 'History video title',
+            coverUrl: '',
+            badge: 'MissAV',
+            trailingText: '2小时前',
+            onTap: () {},
+          ),
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+  });
 }

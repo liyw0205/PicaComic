@@ -205,24 +205,82 @@ class _HistoryPageState extends State<HistoryPage> {
     );
   }
 
+  bool _isVideoHistory(History history) {
+    final id = history.type.value;
+    return sourceIdMatches(id, missavKey) ||
+        sourceIdMatches(id, hanimeKey) ||
+        sourceIdMatches(id, rule34videoKey) ||
+        sourceIdMatches(id, jableKey) ||
+        sourceIdMatches(id, iwaraKey);
+  }
+
+  String? _videoSourceKeyOf(History history) {
+    if (sourceIdMatches(history.type.value, missavKey)) return missavKey;
+    if (sourceIdMatches(history.type.value, hanimeKey)) return hanimeKey;
+    if (sourceIdMatches(history.type.value, rule34videoKey))
+      return rule34videoKey;
+    if (sourceIdMatches(history.type.value, jableKey)) return jableKey;
+    if (sourceIdMatches(history.type.value, iwaraKey)) return iwaraKey;
+    return null;
+  }
+
+  Map<String, String> _headersFor(History history) {
+    return {
+      if (sourceIdMatches(history.type.value, hanimeKey)) ...hanimeImageHeaders,
+      if (sourceIdMatches(history.type.value, rule34videoKey)) ...{
+        'User-Agent': webUA,
+        'Referer': 'https://rule34video.com/',
+      },
+      if (sourceIdMatches(history.type.value, missavKey)) ...{
+        'User-Agent':
+            ComicSource.find(missavKey)?.data['userAgent'] as String? ?? webUA,
+        'Referer': '${MissAvVideoUrl.baseUrl}/',
+      },
+      if (sourceIdMatches(history.type.value, jableKey))
+        'Referer': 'https://jable.tv/',
+      if (sourceIdMatches(history.type.value, iwaraKey))
+        'Referer': 'https://iwara.tv/',
+      if (history.type == HistoryType.ehentai) "cookie": EhNetwork().cookiesStr,
+      if (history.type == HistoryType.ehentai ||
+          history.type == HistoryType.hitomi)
+        "User-Agent": webUA,
+      if (history.type == HistoryType.hitomi) "Referer": "https://hitomi.la/"
+    };
+  }
+
   Widget buildComics(List<History> comics_) {
     return SliverGrid(
+      gridDelegate: SliverGridDelegateWithItemHeight(
+        itemCount: comics_.length,
+        heightForIndex: (index, _) =>
+            _isVideoHistory(comics_[index]) ? 102 : 164,
+      ),
       delegate:
           SliverChildBuilderDelegate(childCount: comics_.length, (context, i) {
         final history = comics_[i];
+        if (_isVideoHistory(history)) {
+          return VideoLandscapeListRow(
+            key: widget.browsing
+                ? ValueKey((history.type.value, history.target))
+                : Key(history.target),
+            title: history.title,
+            coverUrl: history.cover,
+            sourceKey: _videoSourceKeyOf(history),
+            headers: _headersFor(history),
+            subtitle: history.subtitle,
+            badge: history.type.name,
+            trailingText: timeToString(history.time),
+            onLongPress: () => unawaited(_confirmRemoval(history)),
+            onTap: () => unawaited(_openComic(history)),
+          );
+        }
         final comic = ComicItemBrief(
           history.title,
           history.subtitle,
           0,
           history.cover.isNotEmpty
               ? history.cover
-              : sourceIdMatches(history.type.value, missavKey) ||
-                      sourceIdMatches(history.type.value, hanimeKey) ||
-                      sourceIdMatches(history.type.value, rule34videoKey) ||
-                      sourceIdMatches(history.type.value, jableKey) ||
-                      sourceIdMatches(history.type.value, iwaraKey)
-                  ? ''
-                  : getJmCoverUrl(history.target),
+              : getJmCoverUrl(history.target),
           history.target,
           [],
         );
@@ -237,31 +295,10 @@ class _HistoryPageState extends State<HistoryPage> {
           name: comic.title,
           subTitle_: comic.author,
           badgeName: history.type.name,
-          headers: {
-            if (sourceIdMatches(history.type.value, hanimeKey))
-              ...hanimeImageHeaders,
-            if (sourceIdMatches(history.type.value, rule34videoKey)) ...{
-              'User-Agent': webUA,
-              'Referer': 'https://rule34video.com/',
-            },
-            if (sourceIdMatches(history.type.value, missavKey)) ...{
-              'User-Agent':
-                  ComicSource.find(missavKey)?.data['userAgent'] as String? ??
-                      webUA,
-              'Referer': '${MissAvVideoUrl.baseUrl}/',
-            },
-            if (history.type == HistoryType.ehentai)
-              "cookie": EhNetwork().cookiesStr,
-            if (history.type == HistoryType.ehentai ||
-                history.type == HistoryType.hitomi)
-              "User-Agent": webUA,
-            if (history.type == HistoryType.hitomi)
-              "Referer": "https://hitomi.la/"
-          },
+          headers: _headersFor(history),
           onTap: () => unawaited(_openComic(history)),
         );
       }),
-      gridDelegate: SliverGridDelegateWithComics(),
     );
   }
 

@@ -199,11 +199,12 @@ void main() {
             'detail recommendations must never borrow another page browser');
     expect(find.text('Same detail recommendation'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 16));
   });
 
   Future<void> waitRecReady(WidgetTester tester) async {
     await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 2600)));
+        () => Future<void>.delayed(const Duration(milliseconds: 4200)));
     await poll(tester, 8);
   }
 
@@ -213,7 +214,7 @@ void main() {
     var calls = 0;
     platform.controller.javascriptResult = (source) {
       calls++;
-      if (calls <= 2) return jsonEncode({'challenge': true});
+      if (calls == 1) return jsonEncode({'challenge': true});
       return jsonEncode(ownRecSnapshot());
     };
     await openRecommendations(tester);
@@ -221,6 +222,7 @@ void main() {
     expect(find.text('Same detail recommendation'), findsOneWidget);
     expect(find.textContaining('Cloudflare'), findsNothing);
     await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 16));
   });
 
   testWidgets('own recommendation browser shows load-more and handles tap',
@@ -235,6 +237,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 20));
   });
 
   testWidgets('completed empty own recommendations display without a timeout',

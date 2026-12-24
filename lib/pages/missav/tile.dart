@@ -231,7 +231,7 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
         return SliverGrid.builder(
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: columns,
-                mainAxisExtent: width * 9 / 16 + 76 * scale,
+                mainAxisExtent: width * 9 / 16 + 72 * scale,
                 crossAxisSpacing: 16,
                 mainAxisSpacing: 12),
             itemCount: visible.length,
@@ -245,125 +245,144 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
               final previewing = preview != null;
               final previewUrl = video.previewUrl;
               final previewController = preview?.controller;
-              return InkWell(
+              final scheme = Theme.of(context).colorScheme;
+              return Material(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(12),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
                   key: ValueKey('missav-video-${video.id}'),
                   onTap: () => unawaited(_openVideo(video)),
                   child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        AspectRatio(
-                            aspectRatio: 16 / 9,
-                            child: ClipRRect(
-                                borderRadius: BorderRadius.circular(4),
-                                child: Stack(fit: StackFit.expand, children: [
-                                  if (previewing && _isGif(video))
-                                    ThumbnailImage(
-                                        image: CachedImageProvider(previewUrl!,
-                                            headers: missAvImageHeaders),
-                                        fit: BoxFit.cover)
-                                  else if (previewing &&
-                                      previewController?.value.isInitialized ==
-                                          true)
-                                    Positioned.fill(
-                                        child: FittedBox(
-                                            fit: BoxFit.cover,
-                                            child: SizedBox(
-                                                width: previewController!
-                                                    .value.size.width,
-                                                height: previewController
-                                                    .value.size.height,
-                                                child: VideoPlayer(
-                                                    previewController))))
-                                  else if (video.cover.isNotEmpty)
-                                    ThumbnailImage(
-                                        image: CachedImageProvider(video.cover,
-                                            headers: missAvImageHeaders),
-                                        fit: BoxFit.cover)
-                                  else
-                                    const ColoredBox(
-                                        color: Colors.black12,
-                                        child: Icon(Icons.movie_outlined)),
-                                  if (preview?.loading == true)
-                                    const Center(
-                                        child: CircularProgressIndicator()),
-                                  if (previewUrl?.isNotEmpty == true)
-                                    Positioned(
-                                        left: 4,
-                                        top: 4,
-                                        child: IconButton(
-                                            key: ValueKey(
-                                                'missav-preview-${video.id}'),
-                                            tooltip:
-                                                previewing ? '停止预览' : '播放预览',
-                                            onPressed: () => unawaited(
-                                                _togglePreview(video)),
-                                            padding: EdgeInsets.zero,
-                                            constraints: const BoxConstraints.tightFor(
-                                                width: 48, height: 48),
-                                            icon: SizedBox.square(
-                                                key: ValueKey(
-                                                    'missav-preview-visual-${video.id}'),
-                                                dimension: 24,
-                                                child: DecoratedBox(
-                                                    decoration: BoxDecoration(
-                                                        shape: BoxShape.circle,
-                                                        color: Theme.of(context)
-                                                            .colorScheme
-                                                            .secondaryContainer),
-                                                    child: Icon(
-                                                        previewing ? Icons.stop : Icons.play_arrow,
-                                                        size: 20))))),
-                                  if (video.duration.isNotEmpty)
-                                    Positioned(
-                                        right: 4,
-                                        bottom: 4,
-                                        child: ColoredBox(
-                                            color: Colors.black87,
-                                            child: Padding(
-                                                padding:
-                                                    const EdgeInsets.all(3),
-                                                child: Text(video.duration,
-                                                    style: const TextStyle(
-                                                        color: Colors.white,
-                                                        fontSize: 11))))),
-                                  if (widget.onRemove != null)
-                                    Positioned(
-                                        right: 4,
-                                        top: 4,
-                                        child: IconButton.filledTonal(
-                                            key: ValueKey(
-                                                'missav-remove-${video.id}'),
-                                            tooltip: '取消收藏',
-                                            iconSize: 20,
-                                            padding: EdgeInsets.zero,
-                                            constraints:
-                                                const BoxConstraints.tightFor(
-                                                    width: 40, height: 40),
-                                            onPressed: widget.removingId != null
-                                                ? null
-                                                : () => widget.onRemove!(video),
-                                            icon: widget.removingId == video.id
-                                                ? const SizedBox.square(
-                                                    dimension: 20,
-                                                    child:
-                                                        CircularProgressIndicator(
-                                                            strokeWidth: 2))
-                                                : const Icon(Icons
-                                                    .bookmark_remove_outlined))),
-                                ]))),
-                        const SizedBox(height: 6),
-                        Text(video.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontSize: 14,
-                                height: 1.2,
-                                fontWeight: FontWeight.w500)),
-                        Text(video.id,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall),
-                      ]));
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (previewing && _isGif(video))
+                              ThumbnailImage(
+                                  image: CachedImageProvider(previewUrl!,
+                                      headers: missAvImageHeaders),
+                                  fit: BoxFit.cover)
+                            else if (previewing &&
+                                previewController?.value.isInitialized == true)
+                              FittedBox(
+                                  fit: BoxFit.cover,
+                                  child: SizedBox(
+                                      width:
+                                          previewController!.value.size.width,
+                                      height:
+                                          previewController.value.size.height,
+                                      child: VideoPlayer(previewController)))
+                            else if (video.cover.isNotEmpty)
+                              ThumbnailImage(
+                                  image: CachedImageProvider(video.cover,
+                                      headers: missAvImageHeaders),
+                                  fit: BoxFit.cover)
+                            else
+                              ColoredBox(
+                                  color: scheme.surfaceContainerHighest,
+                                  child: const Icon(Icons.movie_outlined)),
+                            if (preview?.loading == true)
+                              const Center(child: CircularProgressIndicator()),
+                            if (previewUrl?.isNotEmpty == true)
+                              Positioned(
+                                  left: 2,
+                                  top: 2,
+                                  child: IconButton(
+                                      key: ValueKey(
+                                          'missav-preview-${video.id}'),
+                                      tooltip: previewing ? '停止预览' : '播放预览',
+                                      onPressed: () =>
+                                          unawaited(_togglePreview(video)),
+                                      padding: EdgeInsets.zero,
+                                      constraints:
+                                          const BoxConstraints.tightFor(
+                                              width: 48, height: 48),
+                                      icon: SizedBox.square(
+                                          key: ValueKey(
+                                              'missav-preview-visual-${video.id}'),
+                                          dimension: 24,
+                                          child: DecoratedBox(
+                                              decoration: BoxDecoration(
+                                                  shape: BoxShape.circle,
+                                                  color: scheme
+                                                      .secondaryContainer),
+                                              child: Icon(
+                                                  previewing
+                                                      ? Icons.stop
+                                                      : Icons.play_arrow,
+                                                  size: 19))))),
+                            if (video.duration.isNotEmpty)
+                              Positioned(
+                                  right: 6,
+                                  bottom: 6,
+                                  child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black
+                                            .withValues(alpha: 0.68),
+                                        borderRadius: BorderRadius.circular(5),
+                                      ),
+                                      child: Text(video.duration,
+                                          style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 10.5)))),
+                            if (widget.onRemove != null)
+                              Positioned(
+                                  right: 4,
+                                  top: 4,
+                                  child: IconButton.filledTonal(
+                                      key:
+                                          ValueKey('missav-remove-${video.id}'),
+                                      tooltip: '取消收藏',
+                                      iconSize: 18,
+                                      padding: EdgeInsets.zero,
+                                      constraints:
+                                          const BoxConstraints.tightFor(
+                                              width: 36, height: 36),
+                                      onPressed: widget.removingId != null
+                                          ? null
+                                          : () => widget.onRemove!(video),
+                                      icon: widget.removingId == video.id
+                                          ? const SizedBox.square(
+                                              dimension: 18,
+                                              child: CircularProgressIndicator(
+                                                  strokeWidth: 2))
+                                          : const Icon(
+                                              Icons.bookmark_remove_outlined))),
+                          ],
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(9, 6, 9, 6),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(video.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontSize: 13,
+                                    height: 1.22,
+                                    fontWeight: FontWeight.w600)),
+                            const SizedBox(height: 2),
+                            Text(video.id.toUpperCase(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    color: scheme.onSurfaceVariant)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
             });
       });
 }

@@ -325,7 +325,12 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
 
   @override
   void start() {
-    if (_work != null && _stopping == null) return;
+    if (_work != null && _stopping == null) {
+      unawaited(pause().then((_) {
+        if (_stopping == null) start();
+      }));
+      return;
+    }
     runRecorder(externalSamples: true);
     final run = ++_generation;
     unawaited(_begin(run));
@@ -628,10 +633,14 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
     final work = _work, downloader = _downloader, relay = _relay;
     _requests?.cancel('Video download paused');
     final stop = () async {
-      await downloader?.stop();
-      await relay?.close();
       try {
-        await work;
+        await downloader?.stop().timeout(const Duration(seconds: 2));
+      } catch (_) {}
+      try {
+        await relay?.close().timeout(const Duration(seconds: 2));
+      } catch (_) {}
+      try {
+        await work?.timeout(const Duration(seconds: 4));
       } catch (_) {}
     }();
     _stopping = stop;

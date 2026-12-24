@@ -1361,9 +1361,10 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
                   return GridView(
                     key: _key,
                     controller: _scrollController,
-                    gridDelegate: SliverGridDelegateWithComics.forVideos(
-                        comics.every(
-                            (item) => sourceKeyForId(item.type.key) != null),
+                    gridDelegate: favoriteComicsGridDelegate(
+                        items: comics,
+                        isVideo: (item) =>
+                            sourceKeyForId(item.type.key) != null,
                         textScale:
                             MediaQuery.textScalerOf(context).scale(14) / 14),
                     children: children,

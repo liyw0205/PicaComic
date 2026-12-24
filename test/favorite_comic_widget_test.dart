@@ -9,10 +9,12 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/hitomi_network/hitomi_models.dart';
 import 'package:pica_comic/network/htmanga_network/models.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/pages/favorites/local_favorites.dart';
 import 'package:pica_comic/pages/hitomi/hitomi_comic_page.dart';
 import 'package:pica_comic/pages/htmanga/ht_comic_page.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -940,4 +942,49 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('mixed video and comic favorites render without overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    FavoriteItem itemFor(int id, bool video) => FavoriteItem(
+          target: video ? 'https://missav.ai/cn/ssis-$id' : 'comic-$id',
+          name: video ? 'Video $id' : 'Comic $id',
+          coverPath: '',
+          author: video ? 'MissAV' : 'Artist',
+          type: video ? const FavoriteType(102) : FavoriteType.picacg,
+          tags: <String>[],
+        );
+
+    for (final onlyVideo in [true, false]) {
+      final items = onlyVideo
+          ? [itemFor(1, true), itemFor(2, true)]
+          : [itemFor(1, true), itemFor(2, false)];
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: GridView.builder(
+            gridDelegate: favoriteComicsGridDelegate(
+              items: items,
+              isVideo: (i) => sourceKeyForId(i.type.key) != null,
+              textScale: 2,
+            ),
+            itemCount: items.length,
+            itemBuilder: (context, index) => LocalFavoriteTile(
+              items[index],
+              'default',
+              () {},
+              true,
+            ),
+          ),
+        ),
+      ));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    }
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 6));
+  });
 }

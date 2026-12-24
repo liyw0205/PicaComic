@@ -251,7 +251,14 @@ class MissAvDownloadingItem extends DownloadingItem {
   bool _current(int run) => run == _generation;
   @override
   void start() {
-    if (_work != null && _stopping == null) return;
+    if (_work != null && _stopping == null) {
+      // Previous run hasn't finished unwinding yet; stop it first then restart
+      // instead of silently dropping the user's resume request.
+      unawaited(pause().then((_) {
+        if (_stopping == null) start();
+      }));
+      return;
+    }
     runRecorder(externalSamples: true);
     final run = ++_generation;
     unawaited(_begin(run));
@@ -486,10 +493,14 @@ class MissAvDownloadingItem extends DownloadingItem {
     _requests?.cancel('HLS paused');
     final work = _work, downloader = _downloader;
     final stop = () async {
-      await downloader?.stop();
-      await _disposeBrowserTransport();
       try {
-        await work;
+        await downloader?.stop().timeout(const Duration(seconds: 2));
+      } catch (_) {}
+      try {
+        await _disposeBrowserTransport().timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      try {
+        await work?.timeout(const Duration(seconds: 4));
       } catch (_) {}
     }();
     _stopping = stop;
@@ -502,8 +513,16 @@ class MissAvDownloadingItem extends DownloadingItem {
   Future<void> stop() async {
     await pause();
     if (directory == null || DownloadManager().isExists(id)) return;
-    final folder = Directory(path);
-    if (await folder.exists()) await folder.delete(recursive: true);
+    try {
+      final folder = Directory(path);
+      if (await folder.exists()) {
+        await folder
+            .delete(recursive: true)
+            .timeout(const Duration(seconds: 4));
+      }
+    } catch (_) {
+      // Leftover partial files are handled by the residue cleaner.
+    }
   }
 
   @override

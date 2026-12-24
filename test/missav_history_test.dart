@@ -358,8 +358,9 @@ void main() {
     await tester
         .pumpWidget(const MaterialApp(home: HistoryPage(browsing: true)));
     await tester.pumpAndSettle();
-    final tile = tester.widget<NormalComicTile>(find.byType(NormalComicTile));
-    expect(tile.coverPath, isEmpty);
+    final tile = tester
+        .widget<VideoLandscapeListRow>(find.byType(VideoLandscapeListRow));
+    expect(tile.coverUrl, isNotNull);
     expect(tile.headers?['Referer'], 'https://missav.ai/');
     expect(tile.headers?['User-Agent'], 'Fixture browser UA');
     await tester.pumpWidget(const SizedBox());

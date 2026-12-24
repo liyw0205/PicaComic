@@ -15,6 +15,35 @@ import 'package:pica_comic/network/favorite_download.dart';
 import 'package:pica_comic/pages/favorites/local_favorites.dart';
 import 'package:pica_comic/tools/translations.dart';
 
+class _FakeStuckItem extends DownloadingItem {
+  _FakeStuckItem(this.stopFuture)
+      : super(() {}, () {}, () async {}, 'stuck-test-id',
+            type: DownloadType.picacg);
+  final Future<void> stopFuture;
+  @override
+  String get title => 'stuck';
+  @override
+  String get cover => '';
+  @override
+  Future<Map<int, List<String>>> getLinks() async => {};
+  @override
+  Stream<DownloadProgress> downloadImage(String link) => const Stream.empty();
+  @override
+  bool get haveEps => false;
+  @override
+  Future<DownloadedItem> toDownloadedItem() async => throw UnimplementedError();
+  @override
+  void start() {}
+  @override
+  Future<void> pause() => stopFuture;
+  @override
+  Future<void> stop() => stopFuture;
+  @override
+  DownloadType get type => DownloadType.picacg;
+  @override
+  Map<String, dynamic> toMap() => {};
+}
+
 class _TestDownloadingItem extends DownloadingItem {
   _TestDownloadingItem(String id,
       {DownloadProgressCallback? onFinish, Future<void> Function()? updateInfo})
@@ -740,5 +769,33 @@ void main() {
       await manager.dispose();
       appdata.settings[22] = oldDownloadPath;
     }
+  });
+
+  test('cancel removes task from queue even when item.stop hangs indefinitely',
+      () async {
+    final manager = DownloadManager();
+    manager.path ??= Directory.systemTemp.path;
+    final hangCompleter = Completer<void>();
+    final hangingItem = _FakeStuckItem(hangCompleter.future);
+    final previous = List<DownloadingItem>.of(manager.downloading);
+    final prevDownloading = manager.isDownloading;
+    manager.downloading
+      ..clear()
+      ..add(hangingItem);
+    manager.isDownloading = true;
+    addTearDown(() {
+      hangCompleter.complete();
+      manager.downloading
+        ..clear()
+        ..addAll(previous);
+      manager.isDownloading = prevDownloading;
+    });
+
+    // Must complete within timeout budget and remove item from list.
+    await manager.cancel(hangingItem.id).timeout(const Duration(seconds: 12));
+    expect(manager.downloading.any((e) => e.id == hangingItem.id), isFalse);
+    expect(manager.isDownloading, isFalse);
+    // Subsequent cancel must not hang either.
+    await manager.cancel(hangingItem.id).timeout(const Duration(seconds: 5));
   });
 }

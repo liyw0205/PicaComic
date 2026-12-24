@@ -547,12 +547,14 @@ void main() {
         try {
           final data =
               (await frame.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+          // Sample the middle band of the cover, away from the top-left HD
+          // badge and the bottom scrim/duration pill overlays.
           for (final point in [
+            Offset(cover.left + cover.width * 0.25,
+                cover.top + cover.height * 0.5),
             cover.center,
-            Offset(
-                cover.left + cover.width * 0.1, cover.top + cover.height * 0.1),
-            Offset(cover.right - cover.width * 0.1,
-                cover.bottom - cover.height * 0.1)
+            Offset(cover.left + cover.width * 0.75,
+                cover.top + cover.height * 0.5),
           ]) {
             final offset =
                 (point.dy.floor() * frame.width + point.dx.floor()) * 4;

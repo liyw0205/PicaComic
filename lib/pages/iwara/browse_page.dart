@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
-import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/iwara/iwara_network.dart';
 import 'package:pica_comic/network/iwara/models.dart';
@@ -185,7 +184,16 @@ class IwaraVideoTile extends StatelessWidget {
     if (blocked != null) {
       return Center(child: Text('${'屏蔽'.tl}: $blocked'));
     }
-    return InkWell(
+    final meta = [
+      if (brief != null) brief.duration,
+      if (brief != null) brief.info,
+    ].where((t) => t.isNotEmpty).join(' · ');
+    return VideoLandscapeCard(
+      title: video.title,
+      coverUrl: video.cover,
+      headers: iwaraImageHeaders,
+      durationLabel: brief?.duration,
+      subtitle: meta.isNotEmpty ? meta : 'Iwara',
       onTap: () {
         if (!network.isAvailable) return;
         if (onOpen != null) {
@@ -216,46 +224,6 @@ class IwaraVideoTile extends StatelessWidget {
                 ),
               )
           : null,
-      borderRadius: BorderRadius.circular(4),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        AspectRatio(
-          aspectRatio: 16 / 9,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: video.cover.isEmpty
-                ? ColoredBox(
-                    color: Theme.of(context).colorScheme.surfaceContainerHigh,
-                    child: const Icon(Icons.video_library_outlined),
-                  )
-                : AnimatedImage(
-                    width: double.infinity,
-                    height: double.infinity,
-                    image: CachedImageProvider(video.cover,
-                        headers: iwaraImageHeaders),
-                    fit: BoxFit.cover,
-                  ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: Text(video.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                  fontWeight: FontWeight.w500, fontSize: 14, height: 1.2)),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          [
-            if (brief != null) brief.author,
-            if (brief != null) brief.duration,
-            if (brief != null) brief.info,
-          ].where((text) => text.isNotEmpty).join(' | '),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-      ]),
     );
   }
 }

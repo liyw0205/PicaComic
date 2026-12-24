@@ -55,3 +55,4 @@ part 'select.dart';
 part 'side_bar.dart';
 part 'video_source_header.dart';
 part 'video_source_tag_chip.dart';
+part 'video_landscape_card.dart';

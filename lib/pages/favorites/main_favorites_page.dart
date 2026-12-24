@@ -890,9 +890,10 @@ class _ComicsPageViewState extends StateWithController<ComicsPageView> {
                     key: Key(folder),
                     primary: false,
                     controller: controller,
-                    gridDelegate: SliverGridDelegateWithComics.forVideos(
-                        visible.every(
-                            (item) => sourceKeyForId(item.type.key) != null),
+                    gridDelegate: favoriteComicsGridDelegate(
+                        items: visible,
+                        isVideo: (item) =>
+                            sourceKeyForId(item.type.key) != null,
                         textScale:
                             MediaQuery.textScalerOf(context).scale(14) / 14),
                     itemCount: visible.length,

@@ -1264,14 +1264,19 @@ class DownloadManager with _DownloadDb implements Listenable {
       final notification = refreshDownloadNotification();
       _stopping.add(item);
       try {
-        await item.stop();
+        await item.stop().timeout(const Duration(seconds: 6), onTimeout: () {
+          Log.warning('Download',
+              'Cancel item stop timed out; removing from queue anyway: ${item.id}');
+        });
       } catch (e, s) {
         LogManager.addLog(LogLevel.error, "Download",
             "Failed to remove download: ${safeNetworkError(e)}\n$s");
       } finally {
         removed = _removeDownloadingIdentity(item);
         _stopping.remove(item);
-        await notification;
+        try {
+          await notification.timeout(const Duration(seconds: 3));
+        } catch (_) {}
       }
     } else {
       removed = _removeDownloadingIdentity(item);

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
-import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/jable/jable_network.dart';
 import 'package:pica_comic/network/jable/models.dart';
@@ -106,8 +105,7 @@ class JableCategoryPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final client = network ?? JableNetwork();
-    final header =
-        SliverToBoxAdapter(child: VideoSourceHeader(title: '浏览'.tl));
+    final header = SliverToBoxAdapter(child: VideoSourceHeader(title: '浏览'.tl));
     return Scaffold(
       body: SafeArea(
         bottom: false,
@@ -115,7 +113,8 @@ class JableCategoryPage extends StatelessWidget {
           network: client,
           header: header,
           child: SingleChildScrollView(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 5, 10),
                 child: Text('浏览'.tl,
@@ -130,8 +129,8 @@ class JableCategoryPage extends StatelessWidget {
                       VideoSourceTagChip(
                         key: Key('jable-category-${entry.key}'),
                         label: entry.value.tl,
-                        onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute<void>(
+                        onTap: () =>
+                            Navigator.of(context).push(MaterialPageRoute<void>(
                                 builder: (_) => JableListPage(
                                       network: client,
                                       path: entry.key,
@@ -235,7 +234,16 @@ class JableVideoTile extends StatelessWidget {
     if (blocked != null) {
       return Center(child: Text('${'屏蔽'.tl}: $blocked'));
     }
-    return InkWell(
+    final meta = [
+      if (brief != null) brief.duration,
+      if (brief != null) brief.info,
+    ].where((t) => t.isNotEmpty).join(' · ');
+    return VideoLandscapeCard(
+      title: video.title,
+      coverUrl: video.cover,
+      headers: jableImageHeaders,
+      durationLabel: brief?.duration,
+      subtitle: meta.isNotEmpty ? meta : 'Jable',
       onTap: () {
         if (!network.isAvailable) return;
         if (onOpen != null) {
@@ -266,45 +274,6 @@ class JableVideoTile extends StatelessWidget {
                 ),
               )
           : null,
-      borderRadius: BorderRadius.circular(4),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        AspectRatio(
-          aspectRatio: 16 / 9,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: video.cover.isEmpty
-                ? ColoredBox(
-                    color: Theme.of(context).colorScheme.surfaceContainerHigh,
-                    child: const Icon(Icons.video_library_outlined),
-                  )
-                : AnimatedImage(
-                    width: double.infinity,
-                    height: double.infinity,
-                    image: CachedImageProvider(video.cover,
-                        headers: jableImageHeaders),
-                    fit: BoxFit.cover,
-                  ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: Text(video.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                  fontWeight: FontWeight.w500, fontSize: 14, height: 1.2)),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          [
-            if (brief != null) brief.duration,
-            if (brief != null) brief.info,
-          ].where((text) => text.isNotEmpty).join(' | '),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-      ]),
     );
   }
 }

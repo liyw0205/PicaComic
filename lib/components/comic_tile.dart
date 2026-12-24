@@ -409,27 +409,36 @@ abstract class ComicTile extends StatelessWidget {
     });
   }
 
-  Widget _buildVideoMode(BuildContext context) => InkWell(
-      borderRadius: BorderRadius.circular(4),
+  Widget _buildVideoMode(BuildContext context) {
+    return VideoLandscapeCard(
+      coverChild: Stack(
+        fit: StackFit.expand,
+        children: [
+          image,
+          if (badge != null && badge!.isNotEmpty)
+            Positioned(
+              left: 6,
+              bottom: 6,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Text(badge!,
+                    style: const TextStyle(color: Colors.white, fontSize: 10)),
+              ),
+            ),
+        ],
+      ),
+      title: title.replaceAll('\n', ''),
+      coverUrl: '',
+      subtitle: subTitle.isNotEmpty ? subTitle : description,
       onTap: onTap_,
       onLongPress: enableLongPressed ? onLongTap_ : null,
       onSecondaryTapDown: onSecondaryTap_,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        AspectRatio(
-            aspectRatio: 16 / 9,
-            child: ClipRRect(
-                borderRadius: BorderRadius.circular(4), child: image)),
-        const SizedBox(height: 6),
-        Text(title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-                fontSize: 14, height: 1.2, fontWeight: FontWeight.w500)),
-        Text(subTitle.isEmpty ? description : subTitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodySmall),
-      ]));
+    );
+  }
 
   Widget _buildBriefMode(BuildContext context) {
     return Padding(

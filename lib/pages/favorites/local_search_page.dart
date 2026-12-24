@@ -165,9 +165,10 @@ class _LocalSearchPageState extends StateWithController<LocalSearchPage> {
           Expanded(
             child: GridView.builder(
               primary: false,
-              gridDelegate: SliverGridDelegateWithComics.forVideos(
-                  comics.every(
-                      (item) => sourceKeyForId(item.comic.type.key) != null),
+              gridDelegate: favoriteComicsGridDelegate(
+                  items: comics,
+                  isVideo: (item) =>
+                      sourceKeyForId(item.comic.type.key) != null,
                   textScale: MediaQuery.textScalerOf(context).scale(14) / 14),
               itemCount: comics.length,
               padding: EdgeInsets.zero,

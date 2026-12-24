@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
-import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/hanime/hanime_network.dart';
 import 'package:pica_comic/network/hanime/models.dart';
@@ -171,64 +170,39 @@ class HanimeTile extends StatelessWidget {
     final brief = video is HanimeVideoBrief ? video as HanimeVideoBrief : null;
     final blocked = isBlocked(video);
     if (blocked != null) return Center(child: Text('屏蔽: $blocked'));
-    return InkWell(
-        borderRadius: BorderRadius.circular(4),
-        onTap: () {
-          final client = network ?? HanimeNetwork();
-          if (!client.isAvailable) return;
-          unawaited(Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => HanimeVideoPage(
-                  id: video.id, cover: video.cover, network: client))));
-        },
-        onLongPress: addonMenuOptions?.isNotEmpty == true
-            ? () => unawaited(showDialog<void>(
+    return VideoLandscapeCard(
+      title: video.title,
+      coverUrl: video.cover,
+      headers: hanimeImageHeaders,
+      durationLabel: brief?.duration,
+      subtitle: video.description.isNotEmpty ? video.description : 'Hanime',
+      onTap: () {
+        final client = network ?? HanimeNetwork();
+        if (!client.isAvailable) return;
+        unawaited(Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => HanimeVideoPage(
+                id: video.id, cover: video.cover, network: client))));
+      },
+      onLongPress: addonMenuOptions?.isNotEmpty == true
+          ? () => unawaited(showDialog<void>(
                 context: context,
                 builder: (dialogContext) => SimpleDialog(
-                        title: Text(video.title,
-                            maxLines: 2, overflow: TextOverflow.ellipsis),
-                        children: [
-                          for (final option in addonMenuOptions!)
-                            ListTile(
-                                leading: Icon(option.icon),
-                                title: Text(option.title),
-                                onTap: () {
-                                  Navigator.pop(dialogContext);
-                                  if ((network ?? HanimeNetwork())
-                                      .isAvailable) {
-                                    option.onTap(video.id);
-                                  }
-                                })
-                        ])))
-            : null,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          AspectRatio(
-              aspectRatio: 16 / 9,
-              child: ClipRRect(
-                  borderRadius: BorderRadius.circular(4),
-                  child: video.cover.isEmpty
-                      ? ColoredBox(
-                          color: Theme.of(context)
-                              .colorScheme
-                              .surfaceContainerHigh,
-                          child: const Icon(Icons.video_library_outlined))
-                      : AnimatedImage(
-                          image: CachedImageProvider(video.cover,
-                              headers: hanimeImageHeaders),
-                          fit: BoxFit.cover))),
-          const SizedBox(height: 8),
-          Text(video.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                  fontWeight: FontWeight.w500, fontSize: 14, height: 1.2)),
-          const SizedBox(height: 3),
-          Text(
-              [brief?.duration ?? '', video.description]
-                  .where((v) => v.isNotEmpty)
-                  .join(' | '),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall),
-        ]));
+                    title: Text(video.title,
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                    children: [
+                      for (final option in addonMenuOptions!)
+                        ListTile(
+                            leading: Icon(option.icon),
+                            title: Text(option.title),
+                            onTap: () {
+                              Navigator.pop(dialogContext);
+                              if ((network ?? HanimeNetwork()).isAvailable) {
+                                option.onTap(video.id);
+                              }
+                            })
+                    ]),
+              ))
+          : null,
+    );
   }
 }
