@@ -14,6 +14,7 @@ import 'package:pica_comic/tools/background_service.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'category_page.dart';
+import 'downloading_page.dart';
 import 'explore_page.dart';
 import 'favorites/main_favorites_page.dart';
 import 'pre_search_page.dart';
@@ -331,6 +332,10 @@ class MainPageState extends State<MainPage> {
             icon: Icons.search,
             label: "搜索".tl,
             onTap: () => to(() => PreSearchPage(), preventDuplicate: true)),
+        PaneActionEntry(
+            icon: Icons.download_outlined,
+            label: "下载".tl,
+            onTap: () => openDownloadManager()),
         PaneActionEntry(
             icon: Icons.settings,
             label: "设置".tl,

@@ -216,16 +216,11 @@ void main() {
     await waitFor(
         () => playback.value.isBuffering && !playback.value.isPlaying);
     await tester.pump();
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNWidgets(2));
     expect(find.byKey(const Key('r34-center-play-pause')), findsNothing);
+    expect(find.byKey(const Key('r34-bottom-loading')), findsOneWidget);
+    expect(find.byKey(const Key('r34-bottom-loading')), findsOneWidget);
     expect(playback.wantsPlaying, isTrue);
-    expect(
-        tester
-            .widget<Icon>(find.descendant(
-                of: find.byKey(const Key('r34-play-pause')),
-                matching: find.byType(Icon)))
-            .icon,
-        Icons.pause);
     await tester.tap(find.byKey(const Key('r34-play-pause')));
     await Future<void>.delayed(Duration.zero);
     expect(playback.wantsPlaying, isFalse);

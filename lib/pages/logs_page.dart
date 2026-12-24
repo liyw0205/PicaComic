@@ -208,7 +208,10 @@ class _LogsPageState extends State<LogsPage> {
     if (_exporting) return;
     setState(() => _exporting = true);
     try {
-      await saveLog(LogManager.exportString());
+      final savedPath = await saveLog(LogManager.exportString());
+      if (savedPath != null && mounted) {
+        showToast(message: '日志已保存：$savedPath');
+      }
     } catch (error) {
       Log.warning('Logs', 'Export failed: ${safeNetworkError(error)}');
       if (mounted) showToast(message: '导出失败'.tl);

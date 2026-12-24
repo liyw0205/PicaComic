@@ -119,6 +119,7 @@ Future<List<Cookie>?> verifiedCloudflareCookies({
   required Uri uri,
   required Future<List<Cookie>> Function() readCookies,
   required Future<bool> Function() isVerifiedPage,
+  bool allowWithoutClearance = false,
 }) async {
   final snapshot = await readCookies();
   final now = DateTime.now();
@@ -148,10 +149,9 @@ Future<List<Cookie>?> verifiedCloudflareCookies({
     return (cookie.expires == null || cookie.expires!.isAfter(now)) &&
         (!cookie.secure || uri.scheme == 'https');
   }).toList();
-  if (!cookies.any((cookie) =>
-      cookie.name == 'cf_clearance' && cookie.value.trim().isNotEmpty)) {
-    return null;
-  }
+  final hasClearance = cookies.any((cookie) =>
+      cookie.name == 'cf_clearance' && cookie.value.trim().isNotEmpty);
+  if (!allowWithoutClearance && !hasClearance) return null;
   if (!await isVerifiedPage()) return null;
   return cookies;
 }

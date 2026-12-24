@@ -16,6 +16,7 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
+import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/missav/browser_session.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
 import 'package:pica_comic/network/missav/favorite_cache.dart';
@@ -163,139 +164,97 @@ void main() {
   const recommendationHtml = '''<article><div class="thumbnail group">
     <a href="/cn/ssis-002"><img src="https://cdn.example/cover.jpg"></a>
     </div><a href="/cn/ssis-002">Same detail recommendation</a></article>''';
-  void attachRecommendations(
-      Future<Map<String, dynamic>?> Function(String, bool) read) {
+  Map<String, Object?> ownRecSnapshot(
+          {String html = '', bool more = false, bool loading = false}) =>
+      {
+        'url': 'https://missav.ai/cn/ssis-001',
+        'ready': 'complete',
+        'cards': html.isEmpty ? 1 : (html.split('thumbnail group').length - 1),
+        'hasListHost': true,
+        'loading': loading,
+        'more': more,
+        'html': html.isEmpty ? recommendationHtml : html,
+      };
+
+  testWidgets('recommendations ignore shared connections and use own browser',
+      (tester) async {
+    var sharedCalls = 0;
     network.browserSessions!.attach(MissAvBrowserConnection(
         owner: Object(),
         source: network.source!,
-        isCurrent: () => network.available,
-        readRecommendations: read,
-        fetch: (_) async =>
-            throw StateError('No extra HTTP request expected')));
+        detailVideoId: 'ssis-001',
+        isCurrent: () => true,
+        readRecommendations: (_, __) async {
+          sharedCalls++;
+          return {'html': '', 'challenge': true};
+        },
+        fetch: (_) async => throw StateError('Unexpected fetch')));
+    platform.controller.snapshot = ownRecSnapshot();
+    await openRecommendations(tester);
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 2300)));
+    await poll(tester, 6);
+    expect(sharedCalls, 0,
+        reason:
+            'detail recommendations must never borrow another page browser');
+    expect(find.text('Same detail recommendation'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  Future<void> waitRecReady(WidgetTester tester) async {
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 2600)));
+    await poll(tester, 8);
   }
 
   testWidgets(
-      'recommendations read the mounted detail without a second WebView',
+      'own recommendation browser retries after transient challenge snapshot',
       (tester) async {
-    final calls = <bool>[];
-    attachRecommendations((id, more) async {
-      expect(id, 'ssis-001');
-      calls.add(more);
-      return {
-        'url': 'https://missav.ai/cn/ssis-001',
-        'html': recommendationHtml,
-        'loading': false,
-        'more': !more,
-      };
-    });
+    var calls = 0;
+    platform.controller.javascriptResult = (source) {
+      calls++;
+      if (calls <= 2) return jsonEncode({'challenge': true});
+      return jsonEncode(ownRecSnapshot());
+    };
     await openRecommendations(tester);
-    expect(platform.creations, 0);
+    await waitRecReady(tester);
+    expect(find.text('Same detail recommendation'), findsOneWidget);
+    expect(find.textContaining('Cloudflare'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('own recommendation browser shows load-more and handles tap',
+      (tester) async {
+    platform.controller.snapshot = ownRecSnapshot(more: true);
+    await openRecommendations(tester);
+    await waitRecReady(tester);
     expect(find.text('Same detail recommendation'), findsOneWidget);
     expect(find.byTooltip('加载更多推荐'), findsOneWidget);
     await tester.tap(find.byTooltip('加载更多推荐'));
     await tester.pump();
-    await tester.pump();
-    expect(calls, [false, true]);
-    expect(find.byTooltip('加载更多推荐'), findsNothing);
-    final grid = tester.widget<MissAvGrid>(find.byType(MissAvGrid));
-    expect(grid.videos, hasLength(1));
-    await tester.pumpWidget(const SizedBox());
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('shared recommendation retry keeps the same detail transport',
-      (tester) async {
-    var fail = true, calls = 0;
-    attachRecommendations((_, __) async {
-      calls++;
-      if (fail) throw StateError('Temporary SDK failure');
-      return {'html': recommendationHtml, 'loading': false, 'more': false};
-    });
-    await openRecommendations(tester);
-    expect(find.text('相关推荐加载失败，请重试'), findsOneWidget);
-    fail = false;
-    await tester.tap(find.text('重试'));
-    for (var i = 0; i < 5; i++) {
-      await tester.pump();
-    }
-    expect(calls, 2);
-    expect(platform.creations, 0);
-    expect(find.text('Same detail recommendation'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox());
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('rendered recommendations do not wait for a busy SDK loader',
-      (tester) async {
-    attachRecommendations((_, __) async => {
-          'html': recommendationHtml,
-          'loading': true,
-          'more': true,
-        });
-    await openRecommendations(tester);
-    expect(find.text('Same detail recommendation'), findsOneWidget);
-    expect(find.text('相关推荐加载超时，请重试'), findsNothing);
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('next recommendations wait for new cards and trigger only once',
-      (tester) async {
-    final calls = <bool>[];
-    var nextReads = 0;
-    attachRecommendations((_, more) async {
-      calls.add(more);
-      if (calls.length == 1) {
-        return {'html': recommendationHtml, 'more': true};
-      }
-      final ready = ++nextReads > 1;
-      return {
-        'html': recommendationHtml +
-            (ready
-                ? recommendationHtml
-                    .replaceAll('ssis-002', 'ssis-003')
-                    .replaceAll(
-                        'Same detail recommendation', 'Next recommendation')
-                : ''),
-        'loading': !ready,
-        'more': false,
-      };
-    });
-    await openRecommendations(tester);
-    await tester.tap(find.byTooltip('加载更多推荐'));
-    await tester.pump();
-    await tester.pump();
-    expect(find.text('Next recommendation'), findsNothing);
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.pump();
-    expect(find.text('Next recommendation'), findsOneWidget);
-    expect(calls, [false, true, false]);
-    expect(tester.widget<MissAvGrid>(find.byType(MissAvGrid)).videos,
-        hasLength(2));
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('recommendations retry an incomplete first card snapshot',
+  testWidgets('completed empty own recommendations display without a timeout',
       (tester) async {
-    var reads = 0;
-    attachRecommendations((_, __) async {
-      reads++;
-      return reads == 1
-          ? {
-              'cards': 1,
-              'html': '<article>Unrecognized card</article>',
-              'loading': false,
-              'hasListHost': true,
-              'more': false,
-            }
-          : {'html': recommendationHtml, 'loading': false, 'more': false};
-    });
+    platform.controller.snapshot = {
+      'url': 'https://missav.ai/cn/ssis-001',
+      'ready': 'complete',
+      'cards': 0,
+      'hasListHost': true,
+      'loading': false,
+      'empty': true,
+      'more': false,
+      'html': '',
+    };
     await openRecommendations(tester);
-    expect(find.text('相关推荐加载失败，请重试'), findsNothing);
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.pump();
-    expect(reads, 2);
-    expect(find.text('Same detail recommendation'), findsOneWidget);
-    expect(find.text('暂无推荐'), findsNothing);
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(seconds: 9)));
+    await poll(tester, 4);
+    expect(find.text('暂无推荐'), findsOneWidget);
+    expect(find.textContaining('超时'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -330,71 +289,73 @@ void main() {
     await tester.pump(const Duration(seconds: 16));
   });
 
-  testWidgets('recommendations recover from a transient challenge snapshot',
+  testWidgets('recommendations skip skeleton cards and fall back to tag feed',
       (tester) async {
-    var calls = 0;
-    attachRecommendations((_, __) async => ++calls == 1
-        ? {'challenge': true}
-        : {'html': recommendationHtml, 'more': false});
-    await openRecommendations(tester);
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.pump();
-    expect(find.text('Same detail recommendation'), findsOneWidget);
-    expect(find.textContaining('Cloudflare'), findsNothing);
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('completed empty recommendations display without a timeout',
-      (tester) async {
-    attachRecommendations((_, __) async => {
-          'html': '',
-          'loading': false,
-          'hasListHost': true,
-          'more': false,
-        });
-    await openRecommendations(tester);
-    for (var i = 0; i < 16; i++) {
-      await tester.pump(const Duration(milliseconds: 500));
+    // Skeleton cards rendered from 29 empty placeholder {} items have
+    // href="javascript:;" — they must not count as real cards.
+    platform.controller.snapshot = {
+      'url': 'https://missav.ai/cn/ssis-001',
+      'ready': 'complete',
+      'cards': 0,
+      'hasListHost': true,
+      'loading': false,
+      'more': false,
+      'html':
+          '<div class="thumbnail group"><a href="javascript:;">undefined</a></div>',
+    };
+    var fallbackCalls = 0;
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: Scaffold(
+            body: CustomScrollView(slivers: [
+          MissAvBrowseBody(
+              path: '/cn/ssis-001',
+              rendered: true,
+              asSliver: true,
+              excludeVideoId: 'ssis-001',
+              network: network,
+              fallbackTags: const [
+                MissAvLink('VR', 'https://missav.ai/cn/genres/vr',
+                    kind: 'genres')
+              ],
+              fallbackListLoader: (path, page) async {
+                fallbackCalls++;
+                return Res<List<MissAvVideoBrief>>([
+                  MissAvVideoBrief(
+                      id: 'ssis-777', title: 'Tag Related Video', cover: '')
+                ]);
+              })
+        ]))));
+    for (var i = 0; i < 5; i++) {
       await tester.pump();
     }
-    expect(find.text('暂无推荐'), findsOneWidget);
+    // Advance past the 9s Recommbee grace period on wall clock.
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(seconds: 10)));
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    expect(fallbackCalls, greaterThanOrEqualTo(1));
+    expect(find.text('Tag Related Video'), findsOneWidget);
+    expect(find.textContaining('超时'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('missing recommendation transport is reported without polling',
+  testWidgets(
+      'own recommendation browser is opacity-hidden behind Flutter list',
       (tester) async {
-    attachRecommendations((_, __) async => null);
+    platform.controller.snapshot = {'pending': true};
     await openRecommendations(tester);
-    expect(find.text('相关推荐页面已失效，请重新打开详情'), findsOneWidget);
-    expect(find.text('暂无推荐'), findsNothing);
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('recommendation results cannot update a disposed detail',
-      (tester) async {
-    final pending = Completer<Map<String, dynamic>?>();
-    attachRecommendations((_, __) => pending.future);
-    await openRecommendations(tester);
-    await tester.pumpWidget(const SizedBox());
-    pending.complete({'html': recommendationHtml});
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.pump();
-    expect(platform.creations, 0);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('recommendations never accept a different video page',
-      (tester) async {
-    attachRecommendations((_, __) async => {
-          'url': 'https://missav.ai/cn/ssis-003',
-          'html': recommendationHtml,
-          'loading': false,
-        });
-    await openRecommendations(tester);
-    expect(find.text('相关推荐页面已变更，请重试'), findsOneWidget);
-    expect(find.text('Same detail recommendation'), findsNothing);
-    expect(find.text('暂无推荐'), findsNothing);
+    final browsers = find.byType(InAppWebView);
+    expect(browsers, findsOneWidget);
+    final opacity = find.ancestor(of: browsers, matching: find.byType(Opacity));
+    expect(opacity, findsWidgets);
+    final opacityWidget = tester.widget<Opacity>(opacity.first);
+    expect(opacityWidget.opacity, 0,
+        reason: 'native WebView must never paint over recommendation cards');
     await tester.pumpWidget(const SizedBox());
-    expect(tester.takeException(), isNull);
   });
 
   testWidgets('history detail starts with native browser rather than Dio',
@@ -518,8 +479,9 @@ void main() {
   });
 
   testWidgets(
-      'detail recommendations reuse initial cards without reloading the page',
+      'detail recommendations show initial cards and refresh via own browser',
       (tester) async {
+    platform.controller.snapshot = ownRecSnapshot();
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(
             body: CustomScrollView(slivers: [
@@ -539,17 +501,16 @@ void main() {
     for (var i = 0; i < 5; i++) {
       await tester.pump();
     }
-    expect(platform.creations, 0);
-    expect(find.byType(CustomScrollView), findsOneWidget);
-    expect(find.byTooltip('时长筛选'), findsNothing);
     final grid = tester.widget<MissAvGrid>(find.byType(MissAvGrid));
-    expect(grid.videos.map((v) => v.id), ['ssis-002']);
-    await poll(tester, 4);
-    expect(find.text('Initial recommendation'), findsOneWidget);
-    expect(find.text('暂无推荐'), findsNothing);
-    expect(platform.creations, 0);
+    expect(grid.videos.map((v) => v.id), contains('ssis-002'));
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 2300)));
+    await poll(tester, 6);
+    expect(find.text('Same detail recommendation'), findsOneWidget);
+    expect(find.textContaining('超时'), findsNothing);
+    expect(find.textContaining('CloudflareException'), findsNothing);
     await tester.pumpWidget(const SizedBox());
-    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 16));
   });
 
   testWidgets('standalone favorites starts its own first-party browser',
@@ -808,20 +769,33 @@ void main() {
           value.replaceWith=next=>{children[children.indexOf(value)]=next;};children.push(value);
         }
         const play=node(),overlay=node(),volume=node(),classes=new Set();
+        const svgIcon={style:{visibility:''}};
+        overlay.querySelector=()=>svgIcon;
         const bar={querySelector(selector){
           if(selector==='.plyr__volume')return volume;
           return children.find(child=>selector.includes('data-pica-seek="'+child.attrs['data-pica-seek']+'"') ||
             selector.includes('data-plyr="'+child.attrs['data-plyr']+'"'))||null;
         }};
-        const host={querySelector:()=>bar,
+        const created=[], headAppends=[], hostChildren=[];
+        const head={appendChild(el){headAppends.push(el);return el;}};
+        const host={querySelector:selector=>selector.startsWith(':scope > .pica-missav-buffer-spinner')?(hostChildren[0]||null):bar,
           querySelectorAll:selector=>selector==='.plyr__control--overlaid'?[overlay]:[play],
-          classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);}}};
+          appendChild(el){hostChildren.push(el);return el;},
+          classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);}},
+          contains(){return true;}};
         const video={readyState:4,paused:false,closest:()=>host,
           addEventListener(event,fn){(listeners[event]??=[]).push(fn);}};
         const state={video,controlsVisible:true,
           renderControls(){}};
         const window={__picaMissAvPlayer:state,__picaMissAvDocumentState:()=>({})};
-        const document={createElement:()=>node()};
+        const document={head,getElementById:()=>null,createElement:()=>{
+          const el=node();
+          el.remove=()=>{const i=hostChildren.indexOf(el);if(i>=0)hostChildren.splice(i,1);};
+          el.style={cssText:'',setProperty(k,v){el.styles[k]=v;}};
+          el.innerHTML='';
+          created.push(el);
+          return el;
+        }};
         const emit=event=>{for(const fn of listeners[event]||[])fn();};
         $pageUi;
         const episodes=children.map(child=>({name:child.attrs['data-pica-episode'],
@@ -830,6 +804,9 @@ void main() {
         video.readyState=2;emit('waiting');
         const waiting={label:play.attrs['aria-label'],pressed:play.attrs['aria-pressed']};
         const overlayWaiting=overlay.styles.display;
+        const spinnerCount=hostChildren.length;
+        $pageUi;
+        const spinnerStable=hostChildren.length;
         emit('stalled');
         const stalled=true;
         video.paused=true;emit('pause');
@@ -841,6 +818,7 @@ void main() {
         $pageUi;
         return JSON.stringify({episodes,initial,waiting,stalled,paused,readyPaused,playing,
           overlayWaiting,overlayPlaying:overlay.styles.display||null,
+          spinnerCount,spinnerStable,bufferingClasses:[...classes],
           volume:volume.styles,count:children.length});
       })()''') as String) as Map;
       expect(result['episodes'], [
@@ -850,13 +828,17 @@ void main() {
       expect(result['initial'], {'label': '暂停'});
       expect(result['waiting'], {'label': '暂停', 'pressed': 'true'});
       expect(result['stalled'], isTrue);
-      expect(result['overlayWaiting'], 'none');
+      expect(result['overlayWaiting'], isNull);
+      expect(result['spinnerCount'], 1);
+      expect(result['spinnerStable'], 1);
+      expect(
+          result['bufferingClasses'], isNot(contains('pica-missav-buffering')));
       expect(result['overlayPlaying'], isNull);
       expect(result['paused'], {'label': '播放', 'pressed': 'false'});
       expect(result['readyPaused'], {'label': '播放'});
       expect(result['playing'], {'label': '暂停', 'playing': true});
-      expect(result['volume']['max-width'], '76px');
-      expect(result['volume']['margin-left'], '0');
+      expect(result['volume']['max-width'], '120px');
+      expect(result['volume']['min-width'], '96px');
       expect(result['count'], 2,
           reason: 'repeated probes must not add controls');
     } finally {

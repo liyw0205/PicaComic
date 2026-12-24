@@ -92,6 +92,7 @@ class _MissAvRenderedDetailState extends State<MissAvRenderedDetail> {
       widget.network.browserSessions?.attach(MissAvBrowserConnection(
           owner: this,
           source: widget.network.source!,
+          detailVideoId: _videoId,
           isCurrent: () => _current && identical(_controller, controller),
           fetch: (request) => fetchMissAvInBrowser(controller, request),
           readRecommendations: (id, more) async {

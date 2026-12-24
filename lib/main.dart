@@ -280,7 +280,21 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (appdata.settings[12] == "1") {
       blockScreenshot();
     }
-    PaintingBinding.instance.imageCache.maximumSizeBytes = 200 * 1024 * 1024;
+    final screenShortest = WidgetsBinding.instance.platformDispatcher.views
+        .fold<double>(
+            double.infinity,
+            (min, v) => v.physicalSize.shortestSide / v.devicePixelRatio < min
+                ? v.physicalSize.shortestSide / v.devicePixelRatio
+                : min);
+    // Adaptive memory budget: keep compact phones lighter while giving tablets
+    // and desktops more headroom.
+    final budgetMb = !screenShortest.isFinite
+        ? 160
+        : screenShortest >= 720
+            ? 220
+            : 150;
+    PaintingBinding.instance.imageCache.maximumSizeBytes =
+        budgetMb * 1024 * 1024;
     super.initState();
   }
 

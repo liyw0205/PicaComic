@@ -12,6 +12,7 @@ import 'package:pica_comic/network/jable/jable_network.dart';
 import 'package:pica_comic/network/jable/models.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
 
 class _SettingsData extends Appdata {
   @override
@@ -52,8 +53,7 @@ void main() {
     }
   });
 
-  test('sources stay disabled by default and never reuse the legacy flags',
-      () {
+  test('sources stay disabled by default and never reuse the legacy flags', () {
     final defaults = Appdata().settings;
     expect(appdata.appSettings.isComicSourceEnabled(jableKey), isFalse);
     expect(appdata.appSettings.isComicSourceEnabled(iwaraKey), isFalse);
@@ -92,7 +92,8 @@ void main() {
     expect(list.queryParameters['page'], '1');
     expect(list.queryParameters['sort'], 'views');
     expect(list.queryParameters['rating'], 'all');
-    final search = IwaraNetwork.searchUri('two words', 1, IwaraSearchSort.likes);
+    final search =
+        IwaraNetwork.searchUri('two words', 1, IwaraSearchSort.likes);
     expect(search.path, '/search');
     expect(search.queryParameters['type'], 'videos');
     expect(search.queryParameters['query'], 'two words');
@@ -100,11 +101,102 @@ void main() {
     expect(() => IwaraNetwork.searchUri('   ', 1, IwaraSearchSort.date),
         throwsArgumentError);
 
-    expect(JableNetwork.listUri('/hot/', 3).toString(),
-        '$jableBaseUrl/hot/3/');
+    expect(JableNetwork.listUri('/hot/', 3).toString(), '$jableBaseUrl/hot/3/');
     expect(JableNetwork.listUri('/hot/', 1).toString(), '$jableBaseUrl/hot/');
     expect(JableNetwork.searchUri('a b', 2).toString(),
         '$jableBaseUrl/search/a%20b/2/');
+  });
+
+  test('Jable page retries transient challenge responses three times',
+      () async {
+    var calls = 0;
+    final delays = <Duration>[];
+    final result = await JableNetwork.loadPageWithRetries(() async {
+      calls++;
+      if (calls <= 3) {
+        return Res.error(
+            CloudflareException('https://jable.tv/videos/abc-123/').toString());
+      }
+      return const Res('<html>ok</html>');
+    }, delay: (duration) async {
+      delays.add(duration);
+    });
+    expect(result.error, isFalse);
+    expect(calls, 4);
+    expect(delays, const [
+      Duration(milliseconds: 500),
+      Duration(milliseconds: 1000),
+      Duration(milliseconds: 1500),
+    ]);
+  });
+
+  test('Jable explicit cf-mitigated challenge stops after one fast retry',
+      () async {
+    var calls = 0;
+    final delays = <Duration>[];
+    final result = await JableNetwork.loadPageWithRetries(() async {
+      calls++;
+      return Res(null,
+          errorMessage: CloudflareException('https://jable.tv/videos/abc-123/')
+              .toString(),
+          subData: SourceRetryHint.hardChallenge);
+    }, delay: (duration) async {
+      delays.add(duration);
+    });
+    expect(result.error, isTrue);
+    expect(calls, 2,
+        reason: 'one retry for an edge flap, not three slow rounds');
+    expect(delays, const [Duration(milliseconds: 300)]);
+  });
+
+  test('Jable parser keeps m3u8 query tokens instead of truncating signature',
+      () async {
+    const html = '<html><head><meta property="og:title" content="Test"></head>'
+        '<body><script>var hlsUrl = \'https://hot-box.mushroomtrack.com/bcdn_token=abc/60438.m3u8?bcdn_token=signed-value&amp;expires=999\';</script></body></html>';
+    final client =
+        JableNetwork.withLoader((uri, token) async => const Res(html));
+    final video = await client.getVideo('mida-123');
+    expect(video.error, isFalse);
+    final url = video.data.sources.single.url;
+    expect(url, contains('bcdn_token=signed-value'));
+    expect(url, contains('expires=999'));
+  });
+
+  test('Jable fallback m3u8 regex preserves signed query string', () async {
+    const html = '<html><head><meta property="og:title" content="Test"></head>'
+        '<body><script>const src = "https://cdn.mushroomtrack.com/vod/123.m3u8?bcdn_token=tok123&expires=888";</script></body></html>';
+    final client =
+        JableNetwork.withLoader((uri, token) async => const Res(html));
+    final video = await client.getVideo('mida-123');
+    expect(video.error, isFalse);
+    final url = video.data.sources.single.url;
+    expect(url, contains('bcdn_token=tok123'));
+    expect(url, contains('expires=888'));
+  });
+
+  test('Jable page stops retrying non-challenge errors', () async {
+    var calls = 0;
+    final result = await JableNetwork.loadPageWithRetries(() async {
+      calls++;
+      return const Res.error('Not found');
+    }, delay: (_) async {});
+    expect(result.error, isTrue);
+    expect(calls, 1);
+  });
+
+  test('Jable page retries bare 403 authentication failures', () async {
+    var calls = 0;
+    final result = await JableNetwork.loadPageWithRetries(() async {
+      calls++;
+      if (calls == 1) {
+        return const Res(null,
+            errorMessage: 'Jable 网络请求失败',
+            subData: SourceNetworkErrorKind.authentication);
+      }
+      return const Res('<html>ok</html>');
+    }, delay: (_) async {});
+    expect(result.error, isFalse);
+    expect(calls, 2);
   });
 
   test('network layers reject invalid identities before any request', () async {
@@ -142,9 +234,8 @@ void main() {
   test('Iwara list preserves CloudflareException for the shared retry UI',
       () async {
     final client = IwaraNetwork.withLoader((uri, headers, token) async =>
-        Res.error(const CloudflareException(
-                'https://www.iwara.tv/')
-            .toString()));
+        Res.error(
+            const CloudflareException('https://www.iwara.tv/').toString()));
     final result = await client.getList(1);
     expect(result.error, isTrue);
     expect(result.errorMessage, contains('CloudflareException:'));
@@ -172,7 +263,8 @@ void main() {
     expect(result.data.sources.single.url, 'https://files.iwara.tv/v/a.mp4');
     expect(calls[0].$2['X-Site'], iwaraSiteHost);
     expect(calls[1].$1.host, 'filesq.iwara.tv');
-    expect(RegExp(r'^[0-9a-f]{40}$').hasMatch(calls[1].$2['X-Version']!), isTrue);
+    expect(
+        RegExp(r'^[0-9a-f]{40}$').hasMatch(calls[1].$2['X-Version']!), isTrue);
   });
 
   test('Jable listing surfaces a parse failure instead of an empty page',
@@ -182,5 +274,42 @@ void main() {
     final result = await client.getList(JableNetwork.hotPath, 1);
     expect(result.error, isTrue);
     expect(result.errorMessage, contains('页面数据异常'));
+  });
+
+  test('Jable page retries invoke browser fallback when Dio stays blocked',
+      () async {
+    var fallbackCalled = 0;
+    final result = await JableNetwork.loadPageWithRetries(
+      () async => Res(null,
+          errorMessage: 'CloudflareException: https://jable.tv/hot/',
+          subData: SourceRetryHint.hardChallenge),
+      delay: (_) async {},
+      browserFallback: () async {
+        fallbackCalled++;
+        return Res(
+            '<html><body><div class="video-img-box"></div></body></html>');
+      },
+    );
+    expect(fallbackCalled, 1);
+    expect(result.error, isFalse);
+    expect(result.data, contains('video-img-box'));
+  });
+
+  test(
+      'Jable page retries do not run browser fallback on non-challenge failure',
+      () async {
+    var fallbackCalled = 0;
+    final result = await JableNetwork.loadPageWithRetries(
+      () async => Res(null,
+          errorMessage: 'Jable 网络请求失败',
+          subData: SourceNetworkErrorKind.timeout),
+      delay: (_) async {},
+      browserFallback: () async {
+        fallbackCalled++;
+        return Res('<html/>');
+      },
+    );
+    expect(fallbackCalled, 0);
+    expect(result.error, isTrue);
   });
 }

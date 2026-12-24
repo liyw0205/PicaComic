@@ -169,6 +169,35 @@ void main() {
     expect(sessions.forSource(source), isNull);
   });
 
+  test('forDetailVideo ignores list connections and other video detail pages',
+      () {
+    final detailConn = MissAvBrowserConnection(
+        owner: Object(),
+        source: source,
+        isCurrent: () => true,
+        detailVideoId: 'ssis-002',
+        fetch: (_) async =>
+            const MissAvBrowserResponse(url: '', status: 200, body: ''),
+        readRecommendations: (id, more) async => null);
+    sessions.attach(MissAvBrowserConnection(
+        owner: Object(),
+        source: source,
+        isCurrent: () => true,
+        fetch: (_) async => const MissAvBrowserResponse(
+            url: 'https://missav.ai/cn/saved', status: 200, body: '')));
+    sessions.attach(detailConn);
+    expect(sessions.forDetailVideo(source, 'ssis-002'), same(detailConn));
+    expect(sessions.forDetailVideo(source, 'ssis-001'), isNull);
+    // Even after a list browser attaches later, detail lookup stays on detail.
+    sessions.attach(MissAvBrowserConnection(
+        owner: Object(),
+        source: source,
+        isCurrent: () => true,
+        fetch: (_) async => const MissAvBrowserResponse(
+            url: 'https://missav.ai/cn', status: 200, body: '')));
+    expect(sessions.forDetailVideo(source, 'ssis-002'), same(detailConn));
+  });
+
   test('favorite reads merge, and cancelling one reader preserves the other',
       () async {
     final response = Completer<MissAvBrowserResponse>();

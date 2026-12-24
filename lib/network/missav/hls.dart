@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
@@ -123,4 +124,66 @@ class MissAvHlsPlan {
   final resources = <MissAvHlsResource>[];
   int segments = 0;
   late final String playlist, fingerprint;
+}
+
+/// Pick the HLS segment folder for a task so downloaded fragments survive
+/// playlist URL/token changes across pause/resume and app restarts.
+Future<Directory> resolveReusableHlsFolder(Directory taskRoot,
+    {required String qualityLabel}) async {
+  await taskRoot.create(recursive: true);
+  final tag = qualityLabel.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+  final preferred = Directory('${taskRoot.path}/hls-q$tag');
+  final candidates = <Directory>[];
+  if (await preferred.exists()) candidates.add(preferred);
+  await for (final entity in taskRoot.list()) {
+    if (entity is Directory) {
+      final base = entity.uri.pathSegments.where((s) => s.isNotEmpty).last;
+      if (base.startsWith('hls-') && !identical(entity.path, preferred.path)) {
+        if (entity.path != preferred.path) candidates.add(entity);
+      }
+    }
+  }
+  // Check quality markers where present; folders without marker are legacy
+  // folders belonging to this task and may be adopted.
+  final valid = <Directory>[];
+  for (final dir in candidates) {
+    final marker = File('${dir.path}/.hls-quality');
+    if (await marker.exists()) {
+      final saved = (await marker.readAsString()).trim();
+      if (saved != qualityLabel) continue;
+    }
+    valid.add(dir);
+  }
+  Directory? best;
+  var bestCount = -1;
+  for (final dir in valid) {
+    var count = 0;
+    await for (final file in dir.list()) {
+      if (file is File &&
+          (file.path.endsWith('.bin') || file.path.endsWith('.key'))) {
+        count++;
+      }
+    }
+    // Prefer preferred folder when it already has segments; otherwise pick the
+    // folder with the most downloaded segments so existing progress is kept.
+    if (dir.path == preferred.path && count > 0)
+      return _markFolder(dir, qualityLabel);
+    if (count > bestCount) {
+      bestCount = count;
+      best = dir;
+    }
+  }
+  if (best != null && bestCount > 0) {
+    return _markFolder(best, qualityLabel);
+  }
+  await preferred.create(recursive: true);
+  return _markFolder(preferred, qualityLabel);
+}
+
+Future<Directory> _markFolder(Directory dir, String qualityLabel) async {
+  final marker = File('${dir.path}/.hls-quality');
+  try {
+    await marker.writeAsString(qualityLabel, flush: true);
+  } catch (_) {}
+  return dir;
 }

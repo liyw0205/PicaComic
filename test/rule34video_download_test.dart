@@ -204,6 +204,56 @@ void main() {
     expect(HttpOverrides.current, same(previous));
   });
 
+  test('403 on expired v-acctoken link re-fetches detail and resumes',
+      () async {
+    final localServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final payload = fixtureMp4(1024 * 1024);
+    localServer.listen((request) async {
+      if (request.uri.queryParameters['token'] == 'expired') {
+        request.response.statusCode = 403;
+      } else if (request.method == 'HEAD') {
+        request.response.headers.set('etag', '"r34-v1"');
+        request.response.contentLength = payload.length;
+      } else {
+        request.response.headers.set('etag', '"r34-v1"');
+        final range = request.headers.value('range');
+        if (range == null) {
+          request.response.contentLength = payload.length;
+          request.response.add(payload);
+        } else {
+          final match = RegExp(r'^bytes=(\d+)-(\d+)$').firstMatch(range)!;
+          final start = int.parse(match[1]!);
+          final end = int.parse(match[2]!);
+          request.response.statusCode = 206;
+          request.response.headers
+              .set('content-range', 'bytes $start-$end/${payload.length}');
+          request.response.contentLength = end - start + 1;
+          request.response.add(Uint8List.sublistView(payload, start, end + 1));
+        }
+      }
+      await request.response.close();
+    });
+    addTearDown(() => localServer.close(force: true));
+    String mediaUrl(String token) =>
+        'http://127.0.0.1:${localServer.port}/video.mp4?token=$token';
+    final initial = fixtureVideo(url: mediaUrl('expired'));
+    final task = await prepareTask(initial);
+    var loaderCalls = 0;
+    task.loader = (_) async {
+      loaderCalls++;
+      return Res(fixtureVideo(
+          url: mediaUrl(loaderCalls == 1 ? 'expired' : 'fresh-2')));
+    };
+    task.proxyLoader = () async => null;
+    enqueue(task);
+    await until(() => manager.downloading.isEmpty || manager.error);
+    expect(manager.error, isFalse);
+    expect(task.loads, greaterThanOrEqualTo(2),
+        reason: 'initial load + refresh after 403');
+    expect(await File('${task.path}/video.mp4').exists(), isTrue);
+    expect(await File('${task.path}/video.mp4').length(), payload.length);
+  });
+
   test('partial transfer survives queue restart with a newly issued URL',
       () async {
     bytes = fixtureMp4(1024 * 1024);

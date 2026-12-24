@@ -10,6 +10,8 @@ import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/network/download_progress.dart';
 import 'package:pica_comic/network/file_downloader.dart';
+import 'package:pica_comic/network/video_download_http.dart';
+import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/tools/io_tools.dart';
@@ -111,7 +113,6 @@ class R34VideoDownloadingItem extends DownloadingItem {
   R34Video? _freshVideo;
   int _currentBytes = 0;
   int _totalBytes = 0;
-  int _speed = 0;
   int _generation = 0;
   Future<void>? _work;
   Future<void>? _stopping;
@@ -136,7 +137,7 @@ class R34VideoDownloadingItem extends DownloadingItem {
   @override
   int get downloadedPages => _currentBytes;
   @override
-  int get currentSpeed => _speed;
+  int get downloadedBytes => _currentBytes;
   @override
   Future<Map<int, List<String>>> getLinks() =>
       throw UnsupportedError('Videos do not have image pages');
@@ -156,6 +157,7 @@ class R34VideoDownloadingItem extends DownloadingItem {
   @override
   void start() {
     if (_work != null && _stopping == null) return;
+    runRecorder(externalSamples: true);
     final run = ++_generation;
     unawaited(_begin(run));
   }
@@ -178,10 +180,12 @@ class R34VideoDownloadingItem extends DownloadingItem {
         if (identical(_requests, token)) _requests = null;
       }
       if (!_current(run)) return;
-      _speed = 0;
+      stopRecorder();
       if (failure != null) {
         // Stream URLs contain expiring credentials, so keep diagnostics typed.
-        Log.error('Download', 'Video download failed: ${failure.runtimeType}');
+        failureReason = describeVideoDownloadFailure(failure);
+        Log.error('Download',
+            'Video download failed: ${failure is VideoTransportException ? failure.summary : safeNetworkError(failure)}');
         await onError?.call();
       } else if (identical(DownloadManager().downloading.firstOrNull, this)) {
         await onFinish?.call();
@@ -190,10 +194,72 @@ class R34VideoDownloadingItem extends DownloadingItem {
       Log.error(
           'Download', 'Video queue callback failed: ${error.runtimeType}');
       if (_current(run)) {
+        stopRecorder();
         try {
           await onError?.call();
         } catch (_) {}
       }
+    }
+  }
+
+  Future<R34Video> _loadFreshVideo(int run, CancelToken token) async {
+    final fresh = await loadVideo(token);
+    if (!_current(run) || token.isCancelled) {
+      throw DioException(
+          requestOptions: RequestOptions(), type: DioExceptionType.cancel);
+    }
+    if (fresh.error) {
+      final msg = fresh.errorMessageWithoutNull;
+      throw VideoTransportException(
+          msg.contains('CloudflareException') ? '需 CF 验证后重试' : '获取视频信息失败',
+          cloudflare: msg.contains('CloudflareException'));
+    }
+    if (fresh.data.number != video.number) {
+      throw const FormatException('Video identity changed');
+    }
+    return fresh.data;
+  }
+
+  Future<void> _downloadMp4Once(int run, R34VideoSource source) async {
+    final destination = path;
+    final proxy = await loadProxy();
+    if (!_current(run)) return;
+    _actualQuality = source.label;
+    final temporary = File('$destination/$r34VideoFileName.part');
+    final proxyConfig = proxy == null ? null : AppProxyConfig.tryParse(proxy);
+    final relay = await R34StreamRelay.start(Uri.parse(source.url),
+        maxCacheBytes: 0,
+        client: ProxyHttpOverrides(proxyConfig?.proxyRule, proxyConfig)
+            .createHttpClient(null));
+    if (!_current(run)) {
+      await relay.close();
+      return;
+    }
+    final downloader = FileDownloader(
+        relay.uri.toString(), temporary.path, null,
+        client: ProxyHttpOverrides(null).createHttpClient(null),
+        headers: headers,
+        maxConcurrent: 1,
+        resumeKey: '$id:${source.label}');
+    _downloader = downloader;
+    var finished = false;
+    try {
+      await for (final status in downloader.start()) {
+        if (!_current(run)) return;
+        _currentBytes = status.downloadedBytes;
+        _totalBytes = status.totalBytes;
+        recordSpeed(status.bytesPerSecond);
+        if (status.isFinished) finished = true;
+        await updateInfo?.call();
+      }
+    } finally {
+      await downloader.stop();
+      await relay.close();
+      if (identical(_downloader, downloader)) _downloader = null;
+    }
+    if (!_current(run)) return;
+    if (!finished || _currentBytes != _totalBytes) {
+      throw const FormatException('Incomplete video download');
     }
   }
 
@@ -216,64 +282,43 @@ class R34VideoDownloadingItem extends DownloadingItem {
       }
     }
     if (!_current(run)) return;
-    final fresh = await loadVideo(token);
-    if (!_current(run)) return;
-    if (fresh.error) throw StateError('Video page unavailable');
-    if (fresh.data.number != video.number) {
-      throw const FormatException('Video identity changed');
-    }
-    _freshVideo = fresh.data;
-    final source = pickR34Source(fresh.data.sources, quality);
-    if (source == null) throw const FormatException('Missing video stream');
-    final proxy = await loadProxy();
-    if (!_current(run)) return;
-    _actualQuality = source.label;
-    final temporary = File('$destination/$r34VideoFileName.part');
-    final proxyConfig = proxy == null ? null : AppProxyConfig.tryParse(proxy);
-    final relay = await R34StreamRelay.start(Uri.parse(source.url),
-        // The downloader already persists the complete media; a playback
-        // cache here would write another large temporary copy of the video.
-        maxCacheBytes: 0,
-        client: ProxyHttpOverrides(proxyConfig?.proxyRule, proxyConfig)
-            .createHttpClient(null));
-    if (!_current(run)) {
-      await relay.close();
-      return;
-    }
-    final downloader = FileDownloader(
-        relay.uri.toString(), temporary.path, null,
-        client: ProxyHttpOverrides(null).createHttpClient(null),
-        headers: headers,
-        resumeKey: '$id:${source.label}');
-    _downloader = downloader;
-    var finished = false;
-    try {
-      await for (final status in downloader.start()) {
-        if (!_current(run)) return;
-        _currentBytes = status.downloadedBytes;
-        _totalBytes = status.totalBytes;
-        _speed = status.bytesPerSecond;
-        if (status.isFinished) finished = true;
-        await updateInfo?.call();
+    R34Video currentVideo = await _loadFreshVideo(run, token);
+    _freshVideo = currentVideo;
+    Object? lastFailure;
+    for (var round = 0; round < 3; round++) {
+      if (!_current(run)) return;
+      final source = pickR34Source(currentVideo.sources, quality);
+      if (source == null) {
+        lastFailure = const FormatException('Missing video stream');
+      } else {
+        try {
+          await _downloadMp4Once(run, source);
+          await verifyMp4File(
+              File('$destination/$r34VideoFileName.part'), _totalBytes);
+          if (!_current(run)) return;
+          await File('$destination/$r34VideoFileName.part')
+              .rename('$destination/$r34VideoFileName');
+          return;
+        } catch (error) {
+          if (!_current(run) || token.isCancelled) rethrow;
+          lastFailure = error;
+        }
       }
-    } finally {
-      await downloader.stop();
-      await relay.close();
-      if (identical(_downloader, downloader)) _downloader = null;
+      if (round < 2) {
+        Log.info('Rule34Video',
+            'Refreshing stream token after download failure (round ${round + 1})');
+        currentVideo = await _loadFreshVideo(run, token);
+        if (!_current(run)) return;
+        _freshVideo = currentVideo;
+      }
     }
-    if (!_current(run)) return;
-    if (!finished || _currentBytes != _totalBytes) {
-      throw const FormatException('Incomplete video download');
-    }
-    await verifyMp4File(temporary, _totalBytes);
-    if (!_current(run)) return;
-    await temporary.rename('$destination/$r34VideoFileName');
+    if (lastFailure != null) throw lastFailure;
   }
 
   @override
   Future<void> pause() {
     ++_generation;
-    _speed = 0;
+    stopRecorder();
     if (_stopping != null) return _stopping!;
     final work = _work;
     final downloader = _downloader;

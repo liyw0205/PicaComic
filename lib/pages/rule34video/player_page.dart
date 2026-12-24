@@ -612,90 +612,98 @@ class R34PlayerPageState extends State<R34PlayerPage>
                     Text(_time(value.duration),
                         style: const TextStyle(fontSize: 12)),
                   ]),
-                  Row(children: [
-                    IconButton(
-                        key: const Key('r34-previous-episode'),
-                        padding: const EdgeInsets.all(4),
-                        constraints:
-                            const BoxConstraints(minWidth: 40, minHeight: 48),
-                        tooltip: '上一集'.tl,
-                        icon: const Icon(Icons.skip_previous),
-                        onPressed: !_selectingEpisode && previous != null
-                            ? () => unawaited(_selectEpisode(previous))
-                            : null),
-                    IconButton(
-                        key: const Key('r34-play-pause'),
-                        padding: const EdgeInsets.all(4),
-                        constraints:
-                            const BoxConstraints(minWidth: 40, minHeight: 48),
-                        tooltip: (_playback.wantsPlaying ? '暂停' : '播放').tl,
-                        icon: Icon(_playback.wantsPlaying
-                            ? Icons.pause
-                            : Icons.play_arrow),
-                        onPressed: enabled ? _togglePlaying : null),
-                    IconButton(
-                        key: const Key('r34-next-episode'),
-                        padding: const EdgeInsets.all(4),
-                        constraints:
-                            const BoxConstraints(minWidth: 40, minHeight: 48),
-                        tooltip: '下一集'.tl,
-                        icon: const Icon(Icons.skip_next),
-                        onPressed: !_selectingEpisode && next != null
-                            ? () => unawaited(_selectEpisode(next))
-                            : null),
-                    IconButton(
-                        key: const Key('r34-volume'),
-                        padding: const EdgeInsets.all(4),
-                        constraints:
-                            const BoxConstraints(minWidth: 40, minHeight: 48),
-                        tooltip: (_playback.volume == 0 ? '取消静音' : '静音').tl,
-                        icon: Icon(_playback.volume == 0
-                            ? Icons.volume_off
-                            : Icons.volume_up),
-                        onPressed: enabled
-                            ? () => unawaited(_playback
-                                .setVolume(_playback.volume == 0 ? 1 : 0))
-                            : null),
-                    Expanded(
-                        child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: SizedBox(
-                                width: _fullscreen ? 104 : 80,
-                                child: Slider(
-                                    key: const Key('r34-volume-slider'),
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 8, vertical: 12),
-                                    value: _playback.volume,
-                                    onChanged: enabled
-                                        ? (volume) {
-                                            _showControls();
-                                            unawaited(
-                                                _playback.setVolume(volume));
-                                          }
-                                        : null)))),
-                    if (widget.episodes.length > 1 &&
-                        widget.onEpisodeSelected != null)
+                  Builder(builder: (context) {
+                    final tight = MediaQuery.sizeOf(context).width < 380 &&
+                        (previous != null || next != null);
+                    final constraints = BoxConstraints(
+                        minWidth: tight ? 32 : 40, minHeight: 48);
+                    return Row(children: [
+                      if (widget.episodes.length > 1 &&
+                          widget.onEpisodeSelected != null)
+                        IconButton(
+                            key: _episodesAnchor,
+                            padding: const EdgeInsets.all(2),
+                            constraints: constraints,
+                            tooltip: '选集'.tl,
+                            icon: const Icon(Icons.playlist_play),
+                            onPressed: _selectingEpisode
+                                ? null
+                                : () => unawaited(_showEpisodes())),
                       IconButton(
-                          key: _episodesAnchor,
-                          padding: const EdgeInsets.all(4),
-                          constraints:
-                              const BoxConstraints(minWidth: 40, minHeight: 48),
-                          tooltip: '选集'.tl,
-                          icon: const Icon(Icons.playlist_play),
-                          onPressed: _selectingEpisode
-                              ? null
-                              : () => unawaited(_showEpisodes())),
-                    IconButton(
-                        key: const Key('r34-fullscreen'),
-                        padding: const EdgeInsets.all(4),
-                        constraints:
-                            const BoxConstraints(minWidth: 40, minHeight: 48),
-                        tooltip: (_fullscreen ? '退出全屏' : '全屏').tl,
-                        icon: Icon(_fullscreen
-                            ? Icons.fullscreen_exit
-                            : Icons.fullscreen),
-                        onPressed: _toggleFullscreen),
-                  ]),
+                          key: const Key('r34-play-pause'),
+                          padding: const EdgeInsets.all(2),
+                          constraints: constraints,
+                          tooltip: (_playback.wantsPlaying ? '暂停' : '播放').tl,
+                          icon: value.isBuffering ||
+                                  _playback.loading ||
+                                  _selectingEpisode
+                              ? const SizedBox.square(
+                                  key: Key('r34-bottom-loading'),
+                                  dimension: 20,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2, color: Colors.white))
+                              : Icon(_playback.wantsPlaying
+                                  ? Icons.pause
+                                  : Icons.play_arrow),
+                          onPressed: enabled ? _togglePlaying : null),
+                      IconButton(
+                          key: const Key('r34-previous-episode'),
+                          padding: const EdgeInsets.all(2),
+                          constraints: constraints,
+                          tooltip: '上一集'.tl,
+                          icon: const Icon(Icons.skip_previous),
+                          onPressed: !_selectingEpisode && previous != null
+                              ? () => unawaited(_selectEpisode(previous))
+                              : null),
+                      IconButton(
+                          key: const Key('r34-next-episode'),
+                          padding: const EdgeInsets.all(2),
+                          constraints: constraints,
+                          tooltip: '下一集'.tl,
+                          icon: const Icon(Icons.skip_next),
+                          onPressed: !_selectingEpisode && next != null
+                              ? () => unawaited(_selectEpisode(next))
+                              : null),
+                      IconButton(
+                          key: const Key('r34-volume'),
+                          padding: const EdgeInsets.all(2),
+                          constraints: constraints,
+                          tooltip: (_playback.volume == 0 ? '取消静音' : '静音').tl,
+                          icon: Icon(_playback.volume == 0
+                              ? Icons.volume_off
+                              : Icons.volume_up),
+                          onPressed: enabled
+                              ? () => unawaited(_playback
+                                  .setVolume(_playback.volume == 0 ? 1 : 0))
+                              : null),
+                      Expanded(
+                          child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: SizedBox(
+                                  width: _fullscreen ? 120 : (tight ? 88 : 96),
+                                  child: Slider(
+                                      key: const Key('r34-volume-slider'),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 12),
+                                      value: _playback.volume,
+                                      onChanged: enabled
+                                          ? (volume) {
+                                              _showControls();
+                                              unawaited(
+                                                  _playback.setVolume(volume));
+                                            }
+                                          : null)))),
+                      IconButton(
+                          key: const Key('r34-fullscreen'),
+                          padding: const EdgeInsets.all(2),
+                          constraints: constraints,
+                          tooltip: (_fullscreen ? '退出全屏' : '全屏').tl,
+                          icon: Icon(_fullscreen
+                              ? Icons.fullscreen_exit
+                              : Icons.fullscreen),
+                          onPressed: _toggleFullscreen),
+                    ]);
+                  }),
                 ]))));
   }
 

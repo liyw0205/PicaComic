@@ -153,6 +153,15 @@ Future<void> main() async {
           'Old clearance partitions survived');
       check(saved.any((c) => c.name == 'login' && c.value == 'kept'),
           'Verification discarded the existing login');
+      final staleGuard = reopened.responseCookieGuard(uri);
+      reopened.saveVerifiedCookies(uri, [],
+          replaceNames: const {'cf_clearance'}, allowMissingNames: true);
+      check(
+          !staleGuard(), 'Clearance-free publication accepted an old response');
+      check(!reopened.loadForRequestCookieHeader(uri).contains('cf_clearance='),
+          'Clearance-free verification retained a stale challenge cookie');
+      check(reopened.loadForRequestCookieHeader(uri).contains('login=kept'),
+          'Clearance-free verification discarded the account login');
     } finally {
       reopened.dispose();
     }

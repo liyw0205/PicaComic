@@ -49,8 +49,8 @@ const _missAvPlayerUi = r'''(() => {
       old.replaceWith(button);
     }
     const volume=bar.querySelector('.plyr__volume');
-    if(volume)for(const [key,value]of Object.entries({width:'76px','max-width':'76px',
-      flex:'0 1 76px','margin-left':'0'}))volume.style.setProperty(key,value,'important');
+    if(volume)for(const [key,value]of Object.entries({width:'120px','max-width':'120px',
+      'min-width':'96px',flex:'0 1 120px','margin-left':'4px'}))volume.style.setProperty(key,value,'important');
   }
   if(state.pageUiHost!==host){
     state.pageUiHost=host;state.buffering=video.readyState<3;
@@ -63,14 +63,30 @@ const _missAvPlayerUi = r'''(() => {
     video.addEventListener('emptied',()=>{state.buffering=true;state.renderControls?.();});
     for(const event of ['play','pause'])video.addEventListener(event,()=>state.renderControls?.());
   }
+  if(!document.getElementById('pica-missav-spin-style')){
+    const style=document.createElement('style');style.id='pica-missav-spin-style';
+    style.textContent='@keyframes picaMissAvSpin{to{transform:rotate(360deg)}}'+
+      '.plyr.pica-missav-buffering .plyr__controls [data-plyr="play"] svg{visibility:hidden!important}'+
+      '.plyr.pica-missav-buffering .plyr__controls [data-plyr="play"]::after{content:"";display:inline-block;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:picaMissAvSpin .8s linear infinite}';
+    document.head.appendChild(style);
+  }
   if(state.pageUiRender!==state.renderControls){
     const render=state.renderControls;
     state.renderControls=state.pageUiRender=()=>{
       render?.();
       const loading=state.buffering || video.readyState<3;
+      host.classList.toggle('pica-missav-buffering',loading);
+      let spinner=host.querySelector(':scope > .pica-missav-buffer-spinner');
+      if(loading && !spinner){
+        spinner=document.createElement('div');spinner.className='pica-missav-buffer-spinner';
+        spinner.style.cssText='position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:60;';
+        spinner.innerHTML='<span style="width:34px;height:34px;border:3px solid rgba(255,255,255,.4);border-top-color:#fff;border-radius:50%;animation:picaMissAvSpin .8s linear infinite"></span>';
+        host.appendChild(spinner);
+      }else if(!loading && spinner){spinner.remove();}
       for(const overlay of host.querySelectorAll('.plyr__control--overlaid')){
-        if(loading)overlay.style.setProperty('display','none','important');
-        else overlay.style.removeProperty('display');
+        overlay.style.removeProperty('display');
+        const icon=overlay.querySelector('svg,.plyr__icon');
+        if(icon)icon.style.visibility=loading?'hidden':'';
       }
       // Plyr's loading/playing classes are network state, not pause intent.
       host.classList.toggle('plyr--paused',video.paused);

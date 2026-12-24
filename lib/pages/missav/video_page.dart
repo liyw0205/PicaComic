@@ -19,6 +19,7 @@ import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/pages/show_image_page.dart';
+import 'package:pica_comic/pages/downloading_page.dart';
 
 import 'account.dart';
 import 'browse_page.dart';
@@ -301,9 +302,8 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
                                   ? null
                                   : () => unawaited(_verifyCloudflare()),
                               icon: const Icon(Icons.verified_user_outlined),
-                              label: Text(_verifyingCloudflare
-                                  ? '正在验证'
-                                  : '网页验证')),
+                              label:
+                                  Text(_verifyingCloudflare ? '正在验证' : '网页验证')),
                       ])
                     : _video == null
                         ? const SizedBox()
@@ -513,6 +513,11 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
                                 ? null
                                 : onRefresh,
                             icon: const Icon(Icons.refresh)),
+                        IconButton(
+                            key: const Key('missav-appbar-download'),
+                            tooltip: '下载',
+                            onPressed: () => openDownloadManager(context),
+                            icon: const Icon(Icons.download_outlined)),
                       ]),
                       buildComicInfo(logic, context),
                       buildTags(logic, context),
@@ -684,5 +689,12 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
           asSliver: true,
           excludeVideoId: video.brief.id,
           onCloudflareVerified: onCloudflareVerified,
-          initialVideos: video.recommendations);
+          initialVideos: video.recommendations,
+          fallbackTags: [
+              ...video.links.where((l) => l.kind == 'genres'),
+              ...video.links.where((l) => l.kind == 'tags'),
+              ...video.links.where((l) => l.kind == 'series'),
+              ...video.links.where((l) =>
+                  l.kind != 'genres' && l.kind != 'tags' && l.kind != 'series'),
+            ]);
 }

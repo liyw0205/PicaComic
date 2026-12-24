@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/comic_source/built_in/missav.dart' as built_in;
@@ -128,6 +129,7 @@ void main() {
   late InAppWebViewPlatform? previousWebViewPlatform;
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     previousWebViewPlatform = InAppWebViewPlatform.instance;
     InAppWebViewPlatform.instance = MissAvTestWebViewPlatform();
     previousData = appdata;
@@ -294,9 +296,9 @@ void main() {
             previewUrl: previewUrl,
             previewMimeType: 'image/gif',
             network: network)));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 20));
-
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
     expect(find.text('Fixture title'), findsOneWidget);
     expect(find.text('收藏'), findsOneWidget);
     expect(find.byKey(const Key('missav-play')), findsOneWidget);
@@ -644,6 +646,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('missav-play')), findsOneWidget);
       expect(find.byKey(const Key('missav-download')), findsOneWidget);
+      expect(find.byKey(const Key('missav-appbar-download')), findsOneWidget);
       expect(find.byKey(const Key('missav-share')), findsOneWidget);
       await tester.scrollUntilVisible(find.text('信息'), 250,
           scrollable: find.byType(Scrollable).first);
@@ -752,7 +755,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(favorite);
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 20));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
     expect(writes, 1);
     expect(detailRequests, 1);
 

@@ -17,6 +17,7 @@ import 'package:pica_comic/network/jm_network/jm_models.dart';
 import 'package:pica_comic/network/picacg_network/models.dart';
 import 'package:pica_comic/network/picacg_network/picacg_download_model.dart';
 import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/pages/downloading_page.dart';
 import 'package:pica_comic/pages/jm/jm_comic_page.dart';
 import 'package:pica_comic/pages/picacg/comic_page.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -368,6 +369,28 @@ void main() {
     await tap(tester, find.byTooltip('选择未读'));
     await tap(tester, find.text('下载选择'));
     await expectQueue(tester, [0, 1, 2]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('comic detail app bar exposes a download icon', (tester) async {
+    register(const JmComicPage('12345'), _jm());
+    final logic =
+        StateController.find<ComicPageLogic<JmComicInfo>>(tag: page.tag);
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: App.navigatorKey,
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
+      home: Scaffold(
+        body: Builder(
+            builder: (context) => CustomScrollView(slivers: [
+                  (page as BaseComicPage<JmComicInfo>)
+                      .buildTitle(logic, context),
+                ])),
+      ),
+    ));
+    expect(find.byKey(const Key('detail-appbar-download')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('detail-appbar-download')));
+    await tester.pumpAndSettle();
+    expect(find.byType(DownloadingPage), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 }

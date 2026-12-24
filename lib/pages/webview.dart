@@ -131,6 +131,8 @@ class AppWebview extends StatefulWidget {
       this.onClose,
       this.pageTitle,
       this.showBrowserActions = true,
+      this.showRefreshButton = false,
+      this.cacheEnabled = true,
       this.embedded = false,
       this.enableMediaPlayback = false,
       this.userAgent,
@@ -144,6 +146,8 @@ class AppWebview extends StatefulWidget {
   final String? pageTitle;
 
   final bool showBrowserActions;
+  final bool showRefreshButton;
+  final bool cacheEnabled;
   final bool embedded;
   final bool enableMediaPlayback;
   final String? userAgent;
@@ -345,6 +349,8 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
   }
 
   Widget _buildWebviewBody() {
+    final generation = _webviewKey;
+    bool isCurrentView() => mounted && generation == _webviewKey;
     Widget body = InAppWebView(
       key: ValueKey(_webviewKey),
       initialUrlRequest: URLRequest(url: WebUri(widget.initialUrl)),
@@ -353,6 +359,10 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
         useOnRenderProcessGone: true,
         sharedCookiesEnabled: true,
         thirdPartyCookiesEnabled: true,
+        cacheEnabled: widget.cacheEnabled,
+        cacheMode: widget.cacheEnabled
+            ? CacheMode.LOAD_DEFAULT
+            : CacheMode.LOAD_NO_CACHE,
         userAgent: widget.userAgent,
         mediaPlaybackRequiresUserGesture: !widget.enableMediaPlayback,
         allowsInlineMediaPlayback: widget.enableMediaPlayback,
@@ -360,6 +370,7 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
         regexToAllowSyncUrlLoading: widget.synchronousNavigationPattern,
       ),
       onTitleChanged: (c, t) {
+        if (!isCurrentView()) return;
         if (mounted) {
           setState(() {
             title = t ?? "Webview";
@@ -384,18 +395,22 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
         }
       },
       onWebViewCreated: (c) {
+        if (!isCurrentView()) return;
         controller = c;
         _trace('created', url: widget.initialUrl);
         widget.onStarted?.call(c);
       },
       onLoadStart: (c, url) {
+        if (!isCurrentView()) return;
         _loadCount++;
         _trace('load-start count=$_loadCount current=${controller == c}',
             url: url?.toString());
       },
       onLoadStop: (c, url) {
+        if (!isCurrentView()) return;
         _trace('load-stop current=${controller == c}', url: url?.toString());
-        if (mounted && controller == c) widget.onLoadStop?.call(c);
+        final current = controller;
+        if (current != null) widget.onLoadStop?.call(current);
       },
       onUpdateVisitedHistory: (c, url, isReload) {
         _trace('history reload=$isReload', url: url?.toString());
@@ -417,7 +432,7 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
       onReceivedHttpAuthRequest: (c, challenge) async =>
           _handleHttpAuthRequest(challenge),
       onRenderProcessGone: (c, detail) {
-        if (!mounted) return;
+        if (!isCurrentView()) return;
         _trace('rebuild reason=renderer-gone crashed=${detail.didCrash}',
             warning: true);
         controller = null;
@@ -456,80 +471,87 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
     bool useCustomAppBar = !UiMode.m1(context) && !widget.singlePage;
 
     final actions = [
-      Tooltip(
-        message: "More",
-        child: IconButton(
-          icon: const Icon(Icons.more_horiz),
-          onPressed: () async {
-            final menuContext = context;
-            final action = await showMenu<_AppWebviewMenuAction>(
-                context: menuContext,
-                position: RelativeRect.fromLTRB(
-                    MediaQuery.of(menuContext).size.width,
-                    0,
-                    MediaQuery.of(menuContext).size.width,
-                    0),
-                items: [
-                  PopupMenuItem(
-                    value: _AppWebviewMenuAction.openInBrowser,
-                    child: Text("在浏览器中打开".tl),
-                  ),
-                  PopupMenuItem(
-                    value: _AppWebviewMenuAction.copyLink,
-                    child: Text("复制链接".tl),
-                  ),
-                  PopupMenuItem(
-                    value: _AppWebviewMenuAction.reload,
-                    child: Text("重新加载".tl),
-                  ),
-                  if (widget.onCookieLogin != null)
-                    PopupMenuItem(
-                      value: _AppWebviewMenuAction.cookieLogin,
-                      child: Text("Cookie 登录".tl),
-                    ),
-                  if (widget.onExtractCookie != null)
-                    PopupMenuItem(
-                      value: _AppWebviewMenuAction.extractCookie,
-                      child: Text("提取 Cookie".tl),
-                    ),
-                ]);
-            if (!menuContext.mounted || action == null) {
-              return;
-            }
-            final webviewController = controller;
-            debugPrint(
-                "[AppWebview] menu action=$action controller=${webviewController != null}");
-            if (webviewController == null) {
-              showToast(message: "WebView 未就绪".tl);
-              return;
-            }
-            switch (action) {
-              case _AppWebviewMenuAction.openInBrowser:
-                final url = (await webviewController.getUrl())?.toString();
-                if (url != null) {
-                  await launchUrlString(url);
-                }
-                break;
-              case _AppWebviewMenuAction.copyLink:
-                final url = (await webviewController.getUrl())?.toString();
-                if (url != null) {
-                  await Clipboard.setData(ClipboardData(text: url));
-                }
-                break;
-              case _AppWebviewMenuAction.reload:
-                _trace('reload reason=user-menu');
-                webviewController.reload();
-                break;
-              case _AppWebviewMenuAction.cookieLogin:
-                widget.onCookieLogin?.call(menuContext, webviewController);
-                break;
-              case _AppWebviewMenuAction.extractCookie:
-                widget.onExtractCookie?.call(menuContext, webviewController);
-                break;
-            }
-          },
+      if (widget.showRefreshButton)
+        IconButton(
+          tooltip: '刷新'.tl,
+          icon: const Icon(Icons.refresh),
+          onPressed: () => controller?.reload(),
         ),
-      )
+      if (widget.showBrowserActions)
+        Tooltip(
+          message: "More",
+          child: IconButton(
+            icon: const Icon(Icons.more_horiz),
+            onPressed: () async {
+              final menuContext = context;
+              final action = await showMenu<_AppWebviewMenuAction>(
+                  context: menuContext,
+                  position: RelativeRect.fromLTRB(
+                      MediaQuery.of(menuContext).size.width,
+                      0,
+                      MediaQuery.of(menuContext).size.width,
+                      0),
+                  items: [
+                    PopupMenuItem(
+                      value: _AppWebviewMenuAction.openInBrowser,
+                      child: Text("在浏览器中打开".tl),
+                    ),
+                    PopupMenuItem(
+                      value: _AppWebviewMenuAction.copyLink,
+                      child: Text("复制链接".tl),
+                    ),
+                    PopupMenuItem(
+                      value: _AppWebviewMenuAction.reload,
+                      child: Text("重新加载".tl),
+                    ),
+                    if (widget.onCookieLogin != null)
+                      PopupMenuItem(
+                        value: _AppWebviewMenuAction.cookieLogin,
+                        child: Text("Cookie 登录".tl),
+                      ),
+                    if (widget.onExtractCookie != null)
+                      PopupMenuItem(
+                        value: _AppWebviewMenuAction.extractCookie,
+                        child: Text("提取 Cookie".tl),
+                      ),
+                  ]);
+              if (!menuContext.mounted || action == null) {
+                return;
+              }
+              final webviewController = controller;
+              debugPrint(
+                  "[AppWebview] menu action=$action controller=${webviewController != null}");
+              if (webviewController == null) {
+                showToast(message: "WebView 未就绪".tl);
+                return;
+              }
+              switch (action) {
+                case _AppWebviewMenuAction.openInBrowser:
+                  final url = (await webviewController.getUrl())?.toString();
+                  if (url != null) {
+                    await launchUrlString(url);
+                  }
+                  break;
+                case _AppWebviewMenuAction.copyLink:
+                  final url = (await webviewController.getUrl())?.toString();
+                  if (url != null) {
+                    await Clipboard.setData(ClipboardData(text: url));
+                  }
+                  break;
+                case _AppWebviewMenuAction.reload:
+                  _trace('reload reason=user-menu');
+                  webviewController.reload();
+                  break;
+                case _AppWebviewMenuAction.cookieLogin:
+                  widget.onCookieLogin?.call(menuContext, webviewController);
+                  break;
+                case _AppWebviewMenuAction.extractCookie:
+                  widget.onExtractCookie?.call(menuContext, webviewController);
+                  break;
+              }
+            },
+          ),
+        )
     ];
 
     Widget body = FutureBuilder<void>(
@@ -553,7 +575,7 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
-            actions: widget.showBrowserActions ? actions : null,
+            actions: actions,
           ),
           Expanded(child: body)
         ],
@@ -568,7 +590,7 @@ class _AppWebviewState extends State<AppWebview> with WidgetsBindingObserver {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                actions: widget.showBrowserActions ? actions : null,
+                actions: actions,
               )
             : null,
         body: body);

@@ -14,6 +14,7 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/network/custom_download_model.dart';
 import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/network/download_queue_codec.dart';
 import 'package:pica_comic/network/eh_network/eh_download_model.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
 import 'package:pica_comic/network/eh_network/get_gallery_id.dart';
@@ -105,9 +106,81 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///是否出现了错误
   bool _error = false;
+  final Set<String> _pausedItemIds = {};
 
   ///是否出现了错误
   bool get error => _error;
+
+  bool isItemPaused(DownloadingItem item) =>
+      _pausedItemIds.contains(item.id) || !isDownloading;
+
+  bool get continueOnItemError =>
+      appdata.settings.length <= 111 || appdata.settings[111] != '0';
+
+  Future<void> toggleItemPause(DownloadingItem item,
+      {bool runQueue = true}) async {
+    if (!downloading.any((q) => identical(q, item))) return;
+    if (_pausedItemIds.contains(item.id)) {
+      _pausedItemIds.remove(item.id);
+      notifyListeners();
+      if (runQueue) unawaited(_resumeItemAsync(item));
+      return;
+    }
+    _pausedItemIds.add(item.id);
+    notifyListeners();
+    unawaited(_saveInfo(notify: false));
+    if (runQueue && identical(downloading.firstOrNull, item) && isDownloading) {
+      unawaited(_pauseHeadAndPromoteNextAsync());
+    }
+  }
+
+  Future<void> _resumeItemAsync(DownloadingItem item) async {
+    if (!downloading.contains(item)) return;
+    // Resuming a specific item prioritizes it at the queue head so the user
+    // sees its download actually start immediately.
+    if (!identical(downloading.firstOrNull, item)) {
+      if (isDownloading) {
+        await pause();
+      }
+      _promoteNextRunnableItem(prefer: item);
+      await _saveInfo(notify: false);
+      start();
+      return;
+    }
+    if (!isDownloading) start();
+  }
+
+  Future<void> _pauseHeadAndPromoteNextAsync() async {
+    await pause();
+    _promoteNextRunnableItem();
+    if (_pausedItemIds.length < downloading.length) start();
+    notifyListeners();
+  }
+
+  void _promoteNextRunnableItem({DownloadingItem? prefer}) {
+    if (prefer != null && downloading.contains(prefer)) {
+      if (!identical(downloading.firstOrNull, prefer)) {
+        _removeDownloadingIdentity(prefer);
+        downloading.addFirst(prefer);
+      }
+      return;
+    }
+    for (final item in downloading.toList()) {
+      if (!_pausedItemIds.contains(item.id)) {
+        if (!identical(downloading.firstOrNull, item)) {
+          _removeDownloadingIdentity(item);
+          downloading.addFirst(item);
+        }
+        return;
+      }
+    }
+  }
+
+  @visibleForTesting
+  void setErrorForTesting(bool value) {
+    _error = value;
+    notifyListeners();
+  }
 
   ///是否初始化
   bool _runInit = false;
@@ -186,6 +259,10 @@ class DownloadManager with _DownloadDb implements Listenable {
     return notifications.updateDownloadProgress(progress, onTimeout: () async {
       if (generation != _downloadControlGeneration || !isDownloading) return;
       await pause();
+    }).catchError((Object error) {
+      // Notification/plugin failures must never abort or pause the download.
+      Log.warning('Download',
+          'Download notification refresh failed: ${error.runtimeType}');
     });
   }
 
@@ -264,8 +341,8 @@ class DownloadManager with _DownloadDb implements Listenable {
 
     try {
       final decoded = jsonDecode(await file.readAsString());
-      final envelope = _decodeQueueEnvelope(decoded);
-      final generation = _generationOf(envelope);
+      final envelope = DownloadQueueCodec.decodeEnvelope(decoded);
+      final generation = DownloadQueueCodec.generationOf(envelope);
       if (generation > _queueGeneration) _queueGeneration = generation;
       final restored = _decodeQueueItems(envelope);
       // Replace stale in-memory state only after the whole snapshot decoded.
@@ -274,6 +351,10 @@ class DownloadManager with _DownloadDb implements Listenable {
       downloading
         ..clear()
         ..addAll(restored);
+      _pausedItemIds
+        ..clear()
+        ..addAll(DownloadQueueCodec.restorePausedIds(
+            envelope, restored.map((item) => item.id)));
 
       // A legacy snapshot has no marker. Rewrite it only after every task has
       // been decoded successfully, keeping migration all-or-nothing.
@@ -295,38 +376,6 @@ class DownloadManager with _DownloadDb implements Listenable {
       downloading.clear();
       await _saveInfo();
     }
-  }
-
-  Map<String, dynamic> _decodeQueueEnvelope(Object? value) {
-    if (value is! Map) {
-      throw const FormatException('Invalid download queue snapshot');
-    }
-    final envelope = Map<String, dynamic>.from(value);
-    final version = envelope['version'];
-    if (version != null && version != _downloadQueueVersion) {
-      throw FormatException('Unsupported download queue version: $version');
-    }
-    if (envelope.containsKey('generation') && _generationOf(envelope) < 0) {
-      throw const FormatException('Invalid download queue generation');
-    }
-    final state = envelope['state'];
-    if (state != null && state != 'committed') {
-      throw const FormatException('Uncommitted download queue snapshot');
-    }
-    if (envelope['downloading'] is! List) {
-      throw const FormatException('Missing download queue records');
-    }
-    return envelope;
-  }
-
-  int _generationOf(Map<String, dynamic> envelope) {
-    final generation = envelope['generation'];
-    if (generation == null) return 0;
-    if (generation is int) return generation;
-    if (generation is num && generation == generation.toInt()) {
-      return generation.toInt();
-    }
-    throw const FormatException('Invalid download queue generation');
   }
 
   bool _isSafeQueueDirectory(String directory) {
@@ -351,8 +400,8 @@ class DownloadManager with _DownloadDb implements Listenable {
         followLinks: false,
       );
       if (type != FileSystemEntityType.file) return null;
-      final snapshot =
-          _decodeQueueEnvelope(jsonDecode(await file.readAsString()));
+      final snapshot = DownloadQueueCodec.decodeEnvelope(
+          jsonDecode(await file.readAsString()));
       // A structurally valid envelope can still contain an unusable task. Do
       // this validation before recovery chooses a winner, otherwise a newer
       // bad snapshot could discard an older, fully recoverable backup.
@@ -411,8 +460,8 @@ class DownloadManager with _DownloadDb implements Listenable {
         continue;
       }
       final current = candidates[winner]!;
-      final generation = _generationOf(snapshot);
-      final currentGeneration = _generationOf(current);
+      final generation = DownloadQueueCodec.generationOf(snapshot);
+      final currentGeneration = DownloadQueueCodec.generationOf(current);
       // A committed target wins ties; otherwise prefer .tmp over .bak because
       // the temporary file is written immediately before replacement.
       final winsTie =
@@ -682,6 +731,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       'state': 'committed',
       'generation': generation,
       'downloading': <Map<String, dynamic>>[],
+      'pausedIds': _pausedItemIds.toList(),
     };
     for (var item in downloading) {
       (data['downloading'] as List<Map<String, dynamic>>).add(item.toMap());
@@ -837,7 +887,6 @@ class DownloadManager with _DownloadDb implements Listenable {
     final task = downloading.firstOrNull;
     if (task == null) return;
     if (!_removeDownloadingIdentity(task)) return;
-    final nextTask = downloading.firstOrNull;
     final controlGeneration = _downloadControlGeneration;
     try {
       // Commit the durable comic record before removing the queue snapshot.
@@ -853,13 +902,14 @@ class DownloadManager with _DownloadDb implements Listenable {
       rethrow;
     }
     StateController.findOrNull<DownloadPageLogic>()?.refresh();
-    if (downloading.isEmpty) {
+    _promoteNextRunnableItem();
+    final front = downloading.firstOrNull;
+    if (front == null || _pausedItemIds.contains(front.id)) {
       isDownloading = false;
       await refreshDownloadNotification();
     } else if (isDownloading &&
-        controlGeneration == _downloadControlGeneration &&
-        (nextTask == null || identical(downloading.firstOrNull, nextTask))) {
-      downloading.first.start();
+        controlGeneration == _downloadControlGeneration) {
+      front.start();
     }
   }
 
@@ -891,7 +941,40 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   ///出现错误时调用此函数
+  final List<DateTime> _recentAutoSkips = [];
+
+  bool get _autoSkipBudgetAvailable {
+    final now = DateTime.now();
+    _recentAutoSkips
+        .removeWhere((t) => now.difference(t) > const Duration(seconds: 10));
+    if (_recentAutoSkips.length >= 3) return false;
+    _recentAutoSkips.add(now);
+    return true;
+  }
+
   Future<void> _onError() async {
+    final failedItem = downloading.firstOrNull;
+    if (continueOnItemError && failedItem != null && _autoSkipBudgetAvailable) {
+      // Keep the failing task in the queue as individually paused so its
+      // downloaded progress and retry option stay visible, and advance the
+      // queue to the next runnable task instead of stalling all downloads.
+      _pausedItemIds.add(failedItem.id);
+      await pause();
+      _promoteNextRunnableItem();
+      final next = downloading.firstOrNull;
+      if (next != null && !_pausedItemIds.contains(next.id)) {
+        isDownloading = false;
+        start();
+        return;
+      }
+      _error = true;
+      notifyListeners();
+      await _saveInfo(notify: false);
+      try {
+        await notifications.sendNotification("下载出错".tl, "点击查看详情".tl);
+      } catch (_) {}
+      return;
+    }
     _error = true;
     notifyListeners();
     try {
@@ -916,6 +999,8 @@ class DownloadManager with _DownloadDb implements Listenable {
       return;
     }
     if (isDownloading) return;
+    if (_pausedItemIds.isNotEmpty) _pausedItemIds.clear();
+    _promoteNextRunnableItem();
     final item = downloading.firstOrNull;
     if (item == null) return;
     if (_stopping.contains(item)) {
@@ -932,6 +1017,7 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///取消指定的下载
   Future<void> cancel(String id) async {
+    _pausedItemIds.remove(id);
     final lifecycle = _lifecycleOperation;
     if (lifecycle != null) {
       await lifecycle;

@@ -904,6 +904,7 @@ void main() {
     expect(find.text('Tag(42)'), findsOneWidget);
     expect(find.byTooltip('收藏'), findsOneWidget);
     expect(find.byKey(const Key('hanime-download')), findsOneWidget);
+    expect(find.byKey(const Key('hanime-appbar-download')), findsOneWidget);
     expect(find.byTooltip('分享'), findsOneWidget);
     final button = tester
         .widget<FilledButton>(find.widgetWithText(FilledButton, '暂无可用视频源'));

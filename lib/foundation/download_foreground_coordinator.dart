@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show PlatformException;
+
 import 'download_foreground.dart';
 import 'log.dart';
 
@@ -39,6 +41,7 @@ class DownloadForegroundCoordinator {
   bool _fallbackVisible = false;
   bool _closed = false;
   bool _staleNotification;
+  bool _fallbackCancelWarningLogged = false;
 
   bool get nativeMayOwnNotification => _nativeMayOwn;
   Future<void> get idle => _draining ?? Future<void>.value();
@@ -202,6 +205,20 @@ class DownloadForegroundCoordinator {
     try {
       await _clearFallback();
       _fallbackVisible = false;
+      return true;
+    } on PlatformException catch (error) {
+      // Local notification plugin cancellation is best-effort. Retrying a
+      // PlatformException on every state transition loops forever and blocks
+      // native promotion, so treat it as cleared and warn once concisely.
+      _fallbackVisible = false;
+      if (!_fallbackCancelWarningLogged) {
+        _fallbackCancelWarningLogged = true;
+        LogManager.addLog(
+          LogLevel.warning,
+          'Download foreground',
+          'Fallback cancel failed: PlatformException(${error.code}); state reset',
+        );
+      }
       return true;
     } catch (error, stack) {
       _report(error, stack);

@@ -344,15 +344,13 @@ void main() {
     expect(order.where((call) => call == 'native.stop'), isEmpty);
   });
 
-  test('fallback cancellation failure prevents a new native promotion',
+  test(
+      'fallback cancel PlatformException is idempotent and never blocks promotion or close',
       () async {
-    port.control = (method) async => method != 'start';
+    port.supported = false;
     await notifications.updateDownloadProgress(_progress());
-    await notifications.updateDownloadProgress(null);
-    port.control = null;
-    // Recreate a visible fallback, then fail its removal during stop/resume.
-    port.control = (method) async => method != 'start';
-    await notifications.updateDownloadProgress(_progress());
+    expect(pluginCalls.where((call) => call.method == 'show'), hasLength(1));
+
     pluginReply = (call) async {
       if (call.method == 'cancel') {
         throw PlatformException(code: 'cancel_failed');
@@ -360,10 +358,34 @@ void main() {
       return true;
     };
     await notifications.updateDownloadProgress(null);
-    port.control = null;
-    final starts = order.where((call) => call == 'native.start').length;
     await notifications.updateDownloadProgress(_progress());
-    expect(order.where((call) => call == 'native.start').length, starts);
+    await notifications.updateDownloadProgress(null);
+    // Exactly one cancel per fallback cycle, never repeated on the same state.
+    expect(pluginCalls.where((call) => call.method == 'cancel').length, 2);
+
+    pluginReply = null;
+    port.supported = true;
+    await notifications.updateDownloadProgress(_progress(2));
+    expect(order, contains('native.start'));
+    expect(await notifications.closeDownloadProgress(), isTrue);
+  });
+
+  test('uninitialized plugin clear fallback is idempotent and recovers cleanly',
+      () async {
+    port.supported = false;
+    pluginReply = (call) async {
+      if (call.method == 'initialize') return false;
+      throw PlatformException(code: 'not_initialized');
+    };
+    await notifications.updateDownloadProgress(_progress());
+    await notifications.updateDownloadProgress(null);
+    expect(pluginCalls.where((call) => call.method == 'cancel'), isEmpty);
+
+    pluginReply = null;
+    port.supported = true;
+    await notifications.updateDownloadProgress(_progress(1));
+    expect(order, contains('native.start'));
+    expect(await notifications.closeDownloadProgress(), isTrue);
   });
 
   test('late old timeout cannot invoke the resumed queue callback', () async {

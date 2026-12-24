@@ -1,16 +1,153 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart' hide Cookie;
 import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
-import 'package:pica_comic/network/cloudflare_session.dart';
+import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/pages/webview.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:pica_comic/tools/translations.dart';
 
 import 'cloudflare_verification_regression.dart' as browser;
+import 'support/missav_webview_fixture.dart';
+
+class _SessionAdapter implements HttpClientAdapter {
+  _SessionAdapter(this.status, {this.challenge = false});
+  final int status;
+  final bool challenge;
+  RequestOptions? request;
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    request = options;
+    return ResponseBody.fromString(
+        '<html><body>Video detail</body></html>', status,
+        headers: {
+          Headers.contentTypeHeader: ['text/html'],
+          if (challenge) 'cf-mitigated': ['challenge'],
+        });
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  AppTranslation.translations = const {};
   final uri = Uri.parse('https://missav.ai/ja/new-releases?page=1');
+  group('fresh Cloudflare session confirmation', () {
+    test('browser-verified page closes via WebView session without Dio probe',
+        () async {
+      final withClearance = await verifiedCloudflareCookies(
+        uri: uri,
+        readCookies: () async => [Cookie('cf_clearance', 'old-clearance')],
+        isVerifiedPage: () async => true,
+        allowWithoutClearance: true,
+      );
+      expect(withClearance, hasLength(1));
+      final withoutClearance = await verifiedCloudflareCookies(
+        uri: uri,
+        readCookies: () async => [],
+        isVerifiedPage: () async => true,
+        allowWithoutClearance: true,
+      );
+      expect(withoutClearance, isEmpty);
+    });
+
+    test('unverified challenge page never closes even with old clearance',
+        () async {
+      final cookies = await verifiedCloudflareCookies(
+        uri: uri,
+        readCookies: () async => [Cookie('cf_clearance', 'old-clearance')],
+        isVerifiedPage: () async => false,
+      );
+      expect(cookies, isNull);
+    });
+    test(
+        'challenge error retains the effective request UA after stringification',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final dio = Dio()
+        ..httpClientAdapter = _SessionAdapter(403, challenge: true)
+        ..interceptors.add(CloudflareInterceptor());
+      try {
+        await dio.getUri(uri,
+            options: Options(headers: {'User-Agent': 'detail-UA'}));
+        fail('Expected a challenge');
+      } on CloudflareException catch (error) {
+        final restored = CloudflareException.fromString(error.toString());
+        expect(restored?.requestOptions.headers['User-Agent'], 'detail-UA');
+        expect(restored?.requestOptions.uri, uri);
+      } finally {
+        dio.close(force: true);
+      }
+    });
+    test(
+        'verified UA is reused when the server did not issue a clearance cookie',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final uaUri = Uri.parse('https://ua-cache.example.test/videos/1');
+      await saveCloudflareUserAgent(uaUri, 'verified-UA');
+      final adapter = _SessionAdapter(200);
+      final dio = Dio()
+        ..httpClientAdapter = adapter
+        ..interceptors.add(CloudflareInterceptor());
+      try {
+        await dio.getUri(uaUri,
+            options: Options(headers: {'User-Agent': 'old-UA'}));
+        expect(adapter.request?.headers['User-Agent'], 'verified-UA');
+      } finally {
+        dio.close(force: true);
+      }
+    });
+  });
+  testWidgets(
+      'WebView completion accepts a fresh wrapper and rejects disposed view',
+      (tester) async {
+    final previous = InAppWebViewPlatform.instance;
+    final platform = MissAvTestWebViewPlatform();
+    InAppWebViewPlatform.instance = platform;
+    addTearDown(() {
+      if (previous != null) InAppWebViewPlatform.instance = previous;
+    });
+    InAppWebViewController? created;
+    InAppWebViewController? completed;
+    await tester.pumpWidget(MaterialApp(
+        home: AppWebview(
+      initialUrl: uri.toString(),
+      cacheEnabled: false,
+      showBrowserActions: false,
+      showRefreshButton: true,
+      onStarted: (controller) => created = controller,
+      onLoadStop: (controller) => completed = controller,
+    )));
+    await tester.pump();
+    await tester.pump();
+    final view =
+        tester.widget<InAppWebView>(find.byType(InAppWebView)).platform.params;
+    final wrapper =
+        InAppWebViewController.fromPlatform(platform: platform.controller);
+    expect(identical(created, wrapper), isFalse);
+    view.onLoadStop!(wrapper, WebUri(uri.toString()));
+    expect(identical(completed, created), isTrue,
+        reason: 'plugin callback wrappers may differ for the same native view');
+    expect(view.initialSettings?.cacheEnabled, isFalse);
+    expect(view.initialSettings?.cacheMode, CacheMode.LOAD_NO_CACHE);
+    expect(find.byIcon(Icons.refresh), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    completed = null;
+    view.onLoadStop!(wrapper, WebUri(uri.toString()));
+    expect(completed, isNull,
+        reason: 'late callbacks from a disposed view are ignored');
+  });
   group('Cloudflare browser completion', () {
     for (var i = 0; i < browser.browserCases.length; i++) {
       final index = i;
@@ -96,8 +233,8 @@ void main() {
             isTrue);
         expect(engine.evaluate(fixture(status: 403, text: '{"results":[]}')),
             isFalse);
-        expect(engine.evaluate(fixture(status: 200, text: 'not json')),
-            isFalse);
+        expect(
+            engine.evaluate(fixture(status: 200, text: 'not json')), isFalse);
       } finally {
         engine.close();
         engine.port.close();

@@ -53,3 +53,7 @@ app.*.map.json
 
 # Generated compact source archive.
 /project.tar.gz
+
+# Local release packaging artifacts
+/release/
+/android/build/

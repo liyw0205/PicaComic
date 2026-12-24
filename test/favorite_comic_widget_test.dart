@@ -108,7 +108,8 @@ class _FavoriteDetailPage extends BaseComicPage<ComicInfoData> {
   Widget buildLoading(BuildContext context) => const Text('Loading');
 
   @override
-  Widget buildTitle(ComicPageLogic<ComicInfoData> logic) =>
+  Widget buildTitle(
+          ComicPageLogic<ComicInfoData> logic, BuildContext context) =>
       SliverToBoxAdapter(child: Text('Platform: ${logic.favoriteOnPlatform}'));
 
   @override

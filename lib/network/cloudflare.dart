@@ -22,6 +22,9 @@ export 'cloudflare_session.dart';
 
 class CloudflareException implements DioException {
   final String url;
+  final RequestOptions? originalRequest;
+  final bool challengeHeader;
+  final Response<dynamic>? originalResponse;
 
   @override
   DioExceptionReadableStringBuilder? get stringBuilder => null;
@@ -29,7 +32,10 @@ class CloudflareException implements DioException {
   @override
   set stringBuilder(DioExceptionReadableStringBuilder? value) {}
 
-  const CloudflareException(this.url);
+  const CloudflareException(this.url,
+      {this.originalRequest,
+      this.challengeHeader = false,
+      this.originalResponse});
 
   @override
   String toString() {
@@ -39,7 +45,10 @@ class CloudflareException implements DioException {
   static CloudflareException? fromString(String message) {
     var match = RegExp(r"CloudflareException: (.+)").firstMatch(message);
     if (match == null) return null;
-    return CloudflareException(match.group(1)!);
+    final url = match.group(1)!;
+    return CloudflareException(url,
+        originalRequest: _challengeRequests[url],
+        challengeHeader: _challengeHeaderFlags[url] ?? false);
   }
 
   @override
@@ -60,10 +69,10 @@ class CloudflareException implements DioException {
   String? get message => toString();
 
   @override
-  RequestOptions get requestOptions => RequestOptions();
+  RequestOptions get requestOptions => originalRequest ?? RequestOptions();
 
   @override
-  Response? get response => null;
+  Response? get response => originalResponse;
 
   @override
   StackTrace get stackTrace => StackTrace.empty;
@@ -73,8 +82,16 @@ class CloudflareException implements DioException {
 }
 
 final _cloudflareVerificationCoordinator = CloudflareVerificationCoordinator();
+// Error widgets stringify exceptions. Preserve the fingerprint across that
+// boundary without persisting credentials or placing them in the error text.
+final _challengeRequests = <String, RequestOptions>{};
+final _challengeHeaderFlags = <String, bool>{};
 final _verificationRevisions = <String, int>{};
+final _verifiedUserAgents = <String, String>{};
 int _verificationRevision = 0;
+
+String? verifiedBrowserUserAgentInMemory(Uri uri) =>
+    _verifiedUserAgents[uri.origin];
 
 int cloudflareVerificationRevision(Uri uri) =>
     _verificationRevisions[uri.origin] ?? 0;
@@ -100,6 +117,7 @@ Future<void> saveCloudflareUserAgent(Uri uri, String userAgent) async {
   }
   final preferences = await SharedPreferences.getInstance();
   await preferences.setString(_userAgentKey(uri), value);
+  _verifiedUserAgents[uri.origin] = value;
 }
 
 class CloudflareInterceptor extends Interceptor {
@@ -115,8 +133,28 @@ class CloudflareInterceptor extends Interceptor {
         .where((entry) => entry.key.toLowerCase() == 'cookie')
         .map((entry) => entry.value.toString())
         .join('; ');
-    if (RegExp(r'(?:^|;\s*)cf_clearance=[^;\s]+').hasMatch(cookie)) {
-      String? userAgent = await savedCloudflareUserAgent(options.uri);
+    final hasClearance =
+        RegExp(r'(?:^|;\s*)cf_clearance=[^;\s]+').hasMatch(cookie);
+    // Prefer the persisted verified UA for this origin (kept in memory after
+    // first read), with a short timeout so unavailable plugin channels never
+    // block HTTP requests. Unverified requests keep their own UA.
+    String? saved = _verifiedUserAgents[options.uri.origin];
+    try {
+      final prefs = await SharedPreferences.getInstance()
+          .timeout(const Duration(milliseconds: 600));
+      final value = prefs.getString(_userAgentKey(options.uri));
+      if (value != null && value.trim().isNotEmpty) {
+        saved = value.trim();
+        _verifiedUserAgents[options.uri.origin] = saved;
+      } else {
+        _verifiedUserAgents.remove(options.uri.origin);
+        saved = null;
+      }
+    } catch (_) {
+      // Storage unavailable or slow: fall back to the in-memory value only.
+    }
+    if (hasClearance || saved != null) {
+      String? userAgent = saved;
       userAgent ??= this.userAgent;
       userAgent ??=
           appdata.implicitData.length > 3 ? appdata.implicitData[3] : null;
@@ -154,7 +192,22 @@ class CloudflareInterceptor extends Interceptor {
             'challenge' ||
         (_isConfiguredHost(response.realUri.host) &&
             isCloudflareChallengePage(response.data, response.statusCode))) {
-      return CloudflareException(response.realUri.toString());
+      final url = response.realUri.toString();
+      _challengeRequests.remove(url);
+      _challengeRequests[url] = response.requestOptions;
+      _challengeHeaderFlags.remove(url);
+      _challengeHeaderFlags[url] =
+          response.headers['cf-mitigated']?.firstOrNull?.toLowerCase() ==
+              'challenge';
+      if (_challengeRequests.length > 32) {
+        final oldest = _challengeRequests.keys.first;
+        _challengeRequests.remove(oldest);
+        _challengeHeaderFlags.remove(oldest);
+      }
+      return CloudflareException(url,
+          originalRequest: response.requestOptions,
+          challengeHeader: _challengeHeaderFlags[url] ?? false,
+          originalResponse: response);
     }
     return null;
   }
@@ -172,7 +225,8 @@ Future<void> passCloudflare(
   try {
     await _cloudflareVerificationCoordinator.run(
       uri,
-      () => _passCloudflareOnce(uri),
+      () => _passCloudflareOnce(
+          uri, e.originalRequest ?? _challengeRequests[e.url]),
       onVerified: () {
         _verificationRevisions.remove(uri.origin);
         _verificationRevisions[uri.origin] = ++_verificationRevision;
@@ -188,7 +242,7 @@ Future<void> passCloudflare(
   }
 }
 
-Future<bool> _passCloudflareOnce(Uri uri) async {
+Future<bool> _passCloudflareOnce(Uri uri, RequestOptions? original) async {
   final url = uri.toString();
   final verifiedPageScript = cloudflareVerificationScript(uri);
   final completionGate = CloudflareCompletionGate();
@@ -197,6 +251,8 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
   bool? lastClearancePresent;
   bool? lastPageVerified;
   Timer? sessionPoll;
+  InAppWebViewController? activeController;
+  final statusMessage = ValueNotifier<String>('验证完成后会自动返回并重新加载');
 
   void trace(String event) =>
       Log.info('Cloudflare', '${uri.origin}${uri.path} $event');
@@ -209,7 +265,8 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
   bool saveCookies(List<io.Cookie> cookies) {
     final jar = SingleInstanceCookieJar.instance;
     if (jar == null) return false;
-    jar.saveVerifiedCookies(uri, cookies, replaceNames: const {'cf_clearance'});
+    jar.saveVerifiedCookies(uri, cookies,
+        replaceNames: const {'cf_clearance'}, allowMissingNames: true);
     return true;
   }
 
@@ -230,6 +287,7 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
     }
     sessionSyncInProgress = true;
     try {
+      final ua = await readUserAgent().timeout(const Duration(seconds: 3));
       final cookies = await verifiedCloudflareCookies(
         uri: uri,
         readCookies: () async {
@@ -250,11 +308,14 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
           }
           return result;
         },
+        // WebView-backed sources (e.g. MissAV sessions) pass inside WebView even
+        // when Dio gets 403 or no new clearance cookie was issued.
+        allowWithoutClearance: true,
       );
       if (cookies == null || completionGate.completed || !isCurrent()) return;
-      final ua = await readUserAgent().timeout(const Duration(seconds: 3));
-      if (ua == null ||
-          ua.trim().isEmpty ||
+      final verifiedUA = ua;
+      if (verifiedUA == null ||
+          verifiedUA.trim().isEmpty ||
           completionGate.completed ||
           !isCurrent()) {
         return;
@@ -265,7 +326,7 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
       final previousUA = preferences.getString(_userAgentKey(uri));
       var published = false;
       try {
-        if (!await preferences.setString(_userAgentKey(uri), ua)) {
+        if (!await preferences.setString(_userAgentKey(uri), verifiedUA)) {
           throw StateError('Could not persist browser UA');
         }
         if (completionGate.completed || !isCurrent()) return;
@@ -284,8 +345,9 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
           }
         }
       }
+      _verifiedUserAgents[uri.origin] = verifiedUA;
       if (appdata.implicitData.length > 3) {
-        appdata.implicitData[3] = ua;
+        appdata.implicitData[3] = verifiedUA;
         unawaited(appdata.writeImplicitData().catchError(logSyncFailure));
       }
     } catch (error) {
@@ -301,6 +363,29 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
       close();
     }
   }
+
+  Future<void> commitPage(bool Function() isCurrent, void Function() close) =>
+      syncSession(
+        readCookies: () => activeController == null
+            ? Future<List<io.Cookie>>.value(const <io.Cookie>[])
+            : activeController!.getHttpCookies(url),
+        isVerifiedPage: () async {
+          final controller = activeController;
+          if (controller == null) return false;
+          try {
+            final result = await controller
+                .evaluateJavascript(source: verifiedPageScript)
+                .timeout(const Duration(seconds: 2));
+            return isCurrent() && isCloudflareVerificationResult(result);
+          } catch (_) {
+            return false;
+          }
+        },
+        readUserAgent: () =>
+            activeController?.getUA() ?? Future<String?>.value(),
+        close: close,
+        isCurrent: () => isCurrent() && activeController != null,
+      );
 
   if (App.isDesktop && (await DesktopWebview.isAvailable())) {
     final closed = Completer<void>();
@@ -333,10 +418,14 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
     final navigator = App.navigatorKey.currentState;
     if (navigator == null) return false;
     late final AppPageRoute<void> route;
-    InAppWebViewController? activeController;
     Future<String?> requestUserAgent() async {
       // Match the UA used to make the failed request whenever the caller has
       // one, so the verification page and Dio share the same fingerprint.
+      final requestUA = original?.headers.entries
+          .where((entry) => entry.key.toLowerCase() == 'user-agent')
+          .map((entry) => entry.value.toString())
+          .firstOrNull;
+      if (requestUA?.trim().isNotEmpty == true) return requestUA!.trim();
       try {
         final preferences = await SharedPreferences.getInstance();
         final saved = preferences.getString(_userAgentKey(uri));
@@ -365,33 +454,65 @@ Future<bool> _passCloudflareOnce(Uri uri) async {
           isCurrent: () =>
               route.isActive && identical(activeController, controller),
         ));
+    final userAgentFuture = requestUserAgent();
     route = AppPageRoute<void>(
         builder: (_) => FutureBuilder<String?>(
-          future: requestUserAgent(),
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const Center(child: CircularProgressIndicator());
-            }
-            return AppWebview(
-              initialUrl: url,
-              singlePage: true,
-              userAgent: snapshot.data,
-              pageTitle: "Cloudflare 验证".tl,
-              showBrowserActions: false,
-              onStarted: (controller) {
-                activeController = controller;
-                lastClearancePresent = lastPageVerified = null;
-                trace('controller-ready');
-                sessionPoll?.cancel();
-                sessionPoll = Timer.periodic(
-                    const Duration(seconds: 1), (_) => probe(controller));
+              future: userAgentFuture,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                return Column(children: [
+                  Expanded(
+                      child: AppWebview(
+                    initialUrl: url,
+                    singlePage: true,
+                    userAgent: snapshot.data,
+                    pageTitle: "Cloudflare 验证".tl,
+                    showBrowserActions: false,
+                    cacheEnabled: false,
+                    showRefreshButton: true,
+                    onStarted: (controller) {
+                      activeController = controller;
+                      lastClearancePresent = lastPageVerified = null;
+                      trace('controller-ready');
+                      sessionPoll?.cancel();
+                      sessionPoll = Timer.periodic(
+                          const Duration(seconds: 1), (_) => probe(controller));
+                    },
+                    onTitleChange: (_, controller) => probe(controller),
+                    onLoadStop: probe,
+                    onClose: cancelSession,
+                  )),
+                  Material(
+                      child: SafeArea(
+                          top: false,
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: ValueListenableBuilder<String>(
+                              valueListenable: statusMessage,
+                              builder: (_, message, __) => Row(children: [
+                                Expanded(child: Text(message)),
+                                TextButton(
+                                  onPressed: () => unawaited(() async {
+                                    await commitPage(
+                                        () =>
+                                            route.isActive &&
+                                            activeController != null, () {
+                                      if (route.isActive) App.closeRoute(route);
+                                    });
+                                    if (route.isActive) {
+                                      App.closeRoute(route);
+                                    }
+                                  }()),
+                                  child: const Text('返回重试'),
+                                ),
+                              ]),
+                            ),
+                          )))
+                ]);
               },
-              onTitleChange: (_, controller) => probe(controller),
-              onLoadStop: probe,
-              onClose: cancelSession,
-            );
-          },
-        ));
+            ));
     try {
       await navigator.push(route);
     } finally {

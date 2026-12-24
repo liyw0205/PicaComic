@@ -4,6 +4,20 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:pica_comic/network/cloudflare_session.dart';
+
+enum SourceRetryHint { hardChallenge }
+
+class PageRetryDecision {
+  const PageRetryDecision(
+      {required this.retry,
+      this.delay = Duration.zero,
+      this.hardChallenge = false});
+
+  final bool retry;
+  final Duration delay;
+  final bool hardChallenge;
+}
 
 /// A stable category used by built-in and JavaScript comic sources.
 ///
@@ -322,6 +336,64 @@ class SourceNetworkPolicy {
     if (statusCode == 429) return SourceNetworkErrorKind.rateLimited;
     if (statusCode >= 500) return SourceNetworkErrorKind.server;
     return SourceNetworkErrorKind.client;
+  }
+
+  /// Shared page/download retry policy:
+  /// - explicit CF challenges (`cf-mitigated: challenge` or challenge HTML) get
+  ///   one quick retry for edge-node flaps, then hand off to verification.
+  /// - bare 403s, 429s, 5xxs and transport timeouts get three backoff retries.
+  PageRetryDecision classifyPageRetry({
+    int? statusCode,
+    Object? error,
+    String? body,
+    bool challengeHeader = false,
+    SourceRetryHint? hint,
+    SourceNetworkErrorKind? subKind,
+    required int attempt,
+  }) {
+    if (error != null) {
+      if (error is DioException && error.type == DioExceptionType.cancel) {
+        return const PageRetryDecision(retry: false);
+      }
+      final kind = classify(error);
+      final transient = const {
+        SourceNetworkErrorKind.timeout,
+        SourceNetworkErrorKind.connection,
+        SourceNetworkErrorKind.rateLimited,
+        SourceNetworkErrorKind.server,
+      }.contains(kind);
+      if (!transient) return const PageRetryDecision(retry: false);
+      return _transientPageRetry(attempt, 500);
+    }
+    final challenge = challengeHeader ||
+        hint == SourceRetryHint.hardChallenge ||
+        isCloudflareChallengePage(body, statusCode);
+    if (challenge) {
+      if (attempt >= 1) {
+        return const PageRetryDecision(retry: false, hardChallenge: true);
+      }
+      return const PageRetryDecision(
+          retry: true, delay: Duration(milliseconds: 300), hardChallenge: true);
+    }
+    if (statusCode != null &&
+        statusCode != 403 &&
+        statusCode != 408 &&
+        statusCode != 429 &&
+        statusCode < 500) {
+      return const PageRetryDecision(retry: false);
+    }
+    if (statusCode == null && hint != SourceRetryHint.hardChallenge) {
+      if (subKind == null) return const PageRetryDecision(retry: false);
+    }
+    return _transientPageRetry(attempt, 500);
+  }
+
+  PageRetryDecision _transientPageRetry(int attempt, int baseMs) {
+    if (attempt < 0 || attempt >= 3) {
+      return const PageRetryDecision(retry: false);
+    }
+    return PageRetryDecision(
+        retry: true, delay: Duration(milliseconds: baseMs * (attempt + 1)));
   }
 
   Duration? retryAfter(ResponseBody response) {

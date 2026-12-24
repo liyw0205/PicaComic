@@ -22,6 +22,7 @@ import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/rule34video/rule34video_network.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/show_image_page.dart';
+import 'package:pica_comic/pages/downloading_page.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -702,6 +703,11 @@ class _R34VideoPageState extends State<R34VideoPage> {
             tooltip: '刷新'.tl,
             icon: const Icon(Icons.refresh),
             onPressed: _loading || !_online ? null : () => unawaited(_load())),
+        IconButton(
+            key: const Key('r34-appbar-download'),
+            tooltip: '下载'.tl,
+            icon: const Icon(Icons.download_outlined),
+            onPressed: () => openDownloadManager(context)),
       ]),
       body: SafeArea(top: false, child: _body()));
 

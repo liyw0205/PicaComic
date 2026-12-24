@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/foundation/download_foreground.dart';
 import 'package:pica_comic/foundation/download_foreground_coordinator.dart';
@@ -408,6 +409,30 @@ void main() {
       expect(methods(), ['start']);
       expect(fallback, [_progress(), null]);
       expect(port.calls.single.stamp.run, 2);
+    });
+
+    test(
+        'plugin PlatformException during fallback cleanup resets fallback state',
+        () async {
+      port.supported = false;
+      await coordinator.request(_progress());
+      var clearAttempts = 0;
+      onClear = () async {
+        clearAttempts++;
+        throw PlatformException(code: 'cancel_failed');
+      };
+      await coordinator.request(null);
+      expect(clearAttempts, 1);
+      // Later requests do not loop on a poisoned _fallbackVisible flag.
+      await coordinator.request(_progress(1));
+      await coordinator.request(null);
+      expect(clearAttempts, 2);
+      onClear = null;
+      port.supported = true;
+      await coordinator.request(_progress(2));
+      expect(methods(), ['start']);
+      expect(coordinator.nativeMayOwnNotification, isTrue);
+      expect(await coordinator.close(), isTrue);
     });
 
     test('failed fallback cancellation prevents native promotion', () async {

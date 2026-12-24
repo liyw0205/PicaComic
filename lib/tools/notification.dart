@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:pica_comic/foundation/download_foreground.dart';
 import 'package:pica_comic/foundation/download_foreground_coordinator.dart';
@@ -30,6 +31,7 @@ class Notifications {
   void Function()? _launchListener;
   Future<void>? _launchDetails;
   bool _launchCaptured = false;
+  final Set<String> _loggedFallbackWarnings = {};
 
   int acquireDownloadProgress() => ++_downloadOwner;
 
@@ -199,8 +201,18 @@ class Notifications {
 
   Future<void> _showDownloadFallback(
       DownloadForegroundProgress progress) async {
-    await init();
-    if (!_initialized) throw StateError('Notifications are not initialized');
+    try {
+      await init();
+    } on PlatformException catch (error) {
+      _logFallbackWarningOnce('init-show', 'Initialize notification', error);
+      return;
+    }
+    final plugin = flutterLocalNotificationsPlugin;
+    if (!_initialized || plugin == null) {
+      _logFallbackWarningOnce('uninitialized-show', 'Show download fallback',
+          StateError('Notifications are not initialized'));
+      return;
+    }
     AndroidNotificationDetails androidNotificationDetails =
         AndroidNotificationDetails('download', '下载漫画'.tl,
             channelDescription: '显示下载进度'.tl,
@@ -220,15 +232,43 @@ class Notifications {
         presentBanner: false);
     NotificationDetails notificationDetails =
         NotificationDetails(android: androidNotificationDetails, iOS: ios);
-    await flutterLocalNotificationsPlugin!.show(
-        progressId, progress.title, progress.content, notificationDetails,
-        payload: 'item x');
+    try {
+      await plugin.show(
+          progressId, progress.title, progress.content, notificationDetails,
+          payload: 'item x');
+    } on PlatformException catch (error) {
+      _logFallbackWarningOnce('show', 'Show download fallback', error);
+    }
   }
 
   Future<void> _clearDownloadFallback() async {
-    await init();
-    if (!_initialized) throw StateError('Notifications are not initialized');
-    await flutterLocalNotificationsPlugin!.cancel(progressId);
+    try {
+      await init();
+    } on PlatformException catch (error) {
+      _logFallbackWarningOnce('init-clear', 'Initialize notification', error);
+      return;
+    }
+    final plugin = flutterLocalNotificationsPlugin;
+    // Cancelling an unshown fallback is idempotent. When the plugin failed to
+    // initialize there is no fallback notification owned by this instance.
+    if (!_initialized || plugin == null) return;
+    try {
+      await plugin.cancel(progressId);
+    } on PlatformException catch (error) {
+      _logFallbackWarningOnce('cancel', 'Clear download fallback', error);
+    }
+  }
+
+  void _logFallbackWarningOnce(String key, String operation, Object error) {
+    if (!_loggedFallbackWarnings.add(key)) return;
+    final detail = error is PlatformException
+        ? '${error.runtimeType}(${error.code})'
+        : error.runtimeType.toString();
+    LogManager.addLog(
+      LogLevel.warning,
+      'Notifications',
+      '$operation failed: $detail',
+    );
   }
 
   Future<void> cancelOrdinaryNotifications() async {

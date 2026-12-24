@@ -12,6 +12,7 @@ import 'package:pica_comic/tools/io_extensions.dart';
 import '../base.dart';
 import 'app_dio.dart';
 import 'download.dart';
+import 'file_downloader.dart';
 import 'network_logging.dart';
 
 abstract class DownloadedItem {
@@ -120,6 +121,9 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
   String? directory;
 
+  /// Short, credential-free explanation for the most recent failure (in memory).
+  String? failureReason;
+
   String get path {
     var downloadPath = DownloadManager().path!;
     return "$downloadPath/$directory";
@@ -172,6 +176,8 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   /// retry when error
   Future<void> retry([int? failedRun]) async {
     final run = failedRun ?? _runtimeKey;
+    if (run != _runtimeKey) return;
+    stopRecorder();
     _retryTimes++;
     if (_retryTimes > 4) {
       try {
@@ -374,6 +380,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       links = null;
       _downloading.clear();
       _downloadedNum = 0;
+      resetDownloadedBytes();
       _downloadingEp = 0;
       index = 0;
     }
@@ -514,6 +521,21 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
   ///已下载的图片数量
   int get downloadedPages => _downloadedNum;
+
+  ///预计剩余下载时间；缺少总量、速度或样本时返回 null。
+  int? get estimatedRemainingSeconds {
+    final total = totalPages;
+    final done = downloadedPages;
+    final speed = currentSpeed;
+    if (total <= 0 || done < 0 || done >= total || speed <= 0) return null;
+    if (countsBytes) {
+      return ((total - done) / speed).ceil();
+    }
+    final bytes = downloadedBytes;
+    if (done <= 0 || bytes <= 0) return null;
+    final averageBytesPerUnit = bytes / done;
+    return (((total - done) * averageBytesPerUnit) / speed).ceil();
+  }
 
   ///标题
   String get title;
@@ -719,32 +741,46 @@ class _ImageDownloadWrapper {
 abstract mixin class _TransferSpeedMixin {
   int _bytesSinceLastSecond = 0;
 
-  int _currentSpeed = 0;
+  int _downloadedBytes = 0;
 
-  int get currentSpeed => _currentSpeed;
+  final _speed = DownloadSpeedTracker();
+  bool _externalSamples = false;
+
+  int get currentSpeed => _speed.currentSpeed;
+
+  int get downloadedBytes => _downloadedBytes;
+
+  void resetDownloadedBytes() {
+    _downloadedBytes = 0;
+  }
 
   Timer? timer;
 
   void onData(int length) {
+    if (length <= 0) return;
+    _downloadedBytes += length;
     if (timer == null) return;
     _bytesSinceLastSecond += length;
   }
 
   void onNextSecond(Timer t) {
-    _currentSpeed = _bytesSinceLastSecond;
+    if (!_externalSamples) _speed.recordSample(_bytesSinceLastSecond);
     _bytesSinceLastSecond = 0;
     DownloadManager().notifyListeners();
   }
 
-  void runRecorder() {
-    if (timer != null) {
-      timer!.cancel();
-    }
+  void recordSpeed(int bytesPerSecond) => _speed.recordSample(bytesPerSecond);
+
+  void runRecorder({bool externalSamples = false}) {
+    stopRecorder();
+    _externalSamples = externalSamples;
     timer = Timer.periodic(const Duration(seconds: 1), onNextSecond);
   }
 
   void stopRecorder() {
     timer?.cancel();
     timer = null;
+    _speed.reset();
+    _bytesSinceLastSecond = 0;
   }
 }

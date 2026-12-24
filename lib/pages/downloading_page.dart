@@ -9,6 +9,14 @@ import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/components/components.dart';
 
+/// 打开下载管理器，显示正在下载的任务与进度。
+void openDownloadManager([BuildContext? context]) {
+  final root = App.globalContext;
+  final target = root != null && root.mounted ? root : context;
+  if (target == null) return;
+  unawaited(showPopUpWidget(target, const DownloadingPage()));
+}
+
 class DownloadingPage extends StatefulWidget {
   const DownloadingPage({Key? key}) : super(key: key);
 
@@ -169,55 +177,61 @@ class _DownloadingTile extends StatefulWidget {
   State<_DownloadingTile> createState() => _DownloadingTileState();
 }
 
+/// 将剩余秒数格式化为天:时:分:秒，省略前导的零单位，最少保留分:秒。
+String formatDownloadRemaining(int seconds) {
+  if (seconds < 0) seconds = 0;
+  final days = seconds ~/ Duration.secondsPerDay;
+  final hours = (seconds % Duration.secondsPerDay) ~/ Duration.secondsPerHour;
+  final minutes =
+      (seconds % Duration.secondsPerHour) ~/ Duration.secondsPerMinute;
+  final secs = seconds % Duration.secondsPerMinute;
+  final ss = secs.toString().padLeft(2, '0');
+  if (days > 0) {
+    return '$days:${hours.toString().padLeft(2, '0')}:'
+        '${minutes.toString().padLeft(2, '0')}:$ss';
+  }
+  if (hours > 0) {
+    return '$hours:${minutes.toString().padLeft(2, '0')}:$ss';
+  }
+  return '$minutes:$ss';
+}
+
 class _DownloadingTileState extends State<_DownloadingTile> {
-  late DownloadingItem comic;
-
-  double value = 0.0;
-  int downloadPages = 0;
-  int? pagesCount;
-  int? speed;
-
-  @override
-  initState() {
-    super.initState();
-    comic = widget.comic;
-    updateStatistic();
-  }
-
-  @override
-  void didUpdateWidget(covariant _DownloadingTile oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.comic != comic) {
-      setState(() {
-        comic = widget.comic;
-      });
-    }
-  }
-
-  void updateStatistic() {
-    if (comic != DownloadManager().downloading.first) {
-      return;
-    }
-    comic = DownloadManager().downloading.first;
-    speed = comic.currentSpeed;
-    downloadPages = comic.downloadedPages;
-    pagesCount = comic.totalPages;
-    if (pagesCount == 0) {
-      pagesCount = null;
-    }
-    if (pagesCount != null && pagesCount! > 0) {
-      value = downloadPages / pagesCount!;
-    }
-  }
-
   void updateUi() {
-    setState(() {
-      updateStatistic();
-    });
+    if (mounted) setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
+    final comic = widget.comic;
+    final manager = DownloadManager();
+    final total = comic.totalPages;
+    final done = comic.downloadedPages;
+    final known = total > 0;
+    final value = known ? (done / total).clamp(0.0, 1.0) : null;
+    final percent = value == null ? null : '${(value * 100).round()}%';
+    final isFirst = identical(manager.downloading.firstOrNull, comic);
+    final active = isFirst && manager.isDownloading;
+    final String leftText;
+    if (!known) {
+      if (isFirst && manager.error) {
+        final reason = comic.failureReason;
+        leftText = reason != null && reason.isNotEmpty
+            ? reason
+            : (comic.type.isVideo ? "获取视频信息失败" : "获取图片信息失败").tl;
+      } else {
+        leftText = isFirst
+            ? (comic.type.isVideo ? "获取视频信息..." : "获取图片信息...").tl
+            : '--';
+      }
+    } else if (active) {
+      leftText = '${_bytesToSize(comic.currentSpeed)}/s';
+    } else {
+      leftText = '--';
+    }
+    final eta = active ? comic.estimatedRemainingSeconds : null;
+    final rightText = eta == null ? '--' : formatDownloadRemaining(eta);
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
       child: SizedBox(
@@ -250,39 +264,65 @@ class _DownloadingTileState extends State<_DownloadingTile> {
                     comic.title,
                     style: const TextStyle(
                         fontSize: 14, fontWeight: FontWeight.w500),
-                    maxLines: 3,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
                   const Spacer(),
-                  Text(
-                    getProgressText(),
-                    style: const TextStyle(fontSize: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          leftText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        rightText,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 4),
-                  LinearProgressIndicator(value: value),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 2),
+                  _DownloadProgressBar(value: value, label: percent),
                 ],
               ),
             ),
             const SizedBox(width: 4),
             SizedBox(
-              width: 50,
+              width: 46,
               child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Spacer(),
                   IconButton(
-                    icon: const Icon(Icons.close),
-                    onPressed: widget.cancel,
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    icon: const Icon(Icons.vertical_align_top),
-                    onPressed: () async {
-                      await DownloadManager().moveToFirst(comic);
-                      widget.onComicPositionChange();
+                    key: Key('download-item-toggle-${comic.id}'),
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints(minWidth: 36, minHeight: 36),
+                    tooltip: manager.isItemPaused(comic) ? '继续' : '暂停',
+                    icon: Icon(
+                        manager.isItemPaused(comic)
+                            ? Icons.play_arrow
+                            : Icons.pause,
+                        size: 24),
+                    onPressed: () {
+                      unawaited(manager
+                          .toggleItemPause(comic)
+                          .then((_) => setState(() {})));
+                      setState(() {});
                     },
                   ),
-                  const Spacer(),
+                  IconButton(
+                    key: Key('download-item-cancel-${comic.id}'),
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints(minWidth: 36, minHeight: 36),
+                    tooltip: '取消下载',
+                    icon: const Icon(Icons.close, size: 22),
+                    onPressed: widget.cancel,
+                  ),
                 ],
               ),
             ),
@@ -303,28 +343,56 @@ class _DownloadingTileState extends State<_DownloadingTile> {
       return "${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB";
     }
   }
+}
 
-  String getProgressText() {
-    if (pagesCount == null) {
-      if (comic == DownloadManager().downloading.first) {
-        return (comic.type.isVideo ? "获取视频信息..." : "获取图片信息...").tl;
-      } else {
-        return "";
-      }
-    }
+class _DownloadProgressBar extends StatelessWidget {
+  const _DownloadProgressBar({required this.value, this.label});
 
-    String speedInfo = "";
-    if (speed != null) {
-      speedInfo = "${_bytesToSize(speed!)}/s";
-    }
+  final double? value;
+  final String? label;
 
-    String status = "${"已下载".tl}$downloadPages/$pagesCount";
-
-    if (comic.countsBytes) {
-      status = "${"已下载".tl} ${_bytesToSize(downloadPages)}/"
-          "${_bytesToSize(pagesCount!)}";
-    }
-
-    return "$status  $speedInfo";
+  @override
+  Widget build(BuildContext context) {
+    final progress = value?.clamp(0.0, 1.0);
+    return LayoutBuilder(builder: (context, constraints) {
+      const labelWidth = 48.0;
+      final maxLeft = constraints.maxWidth > labelWidth
+          ? constraints.maxWidth - labelWidth
+          : 0.0;
+      final left = progress == null
+          ? 0.0
+          : (progress * constraints.maxWidth - labelWidth / 2)
+              .clamp(0.0, maxLeft);
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            height: 14,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                if (label != null)
+                  Positioned(
+                    left: left,
+                    top: 0,
+                    width: labelWidth,
+                    child: Text(
+                      label!,
+                      maxLines: 1,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 10, height: 1.2),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(value: progress, minHeight: 6),
+          ),
+        ],
+      );
+    });
   }
 }

@@ -908,7 +908,37 @@ Future<DataImportResult> importDataResult(String? filePath,
   }, suppressSync: true, operationName: 'data-import');
 }
 
-Future<void> saveLog(String log) async {
+Future<String> writeLogToFallbackLocation(String log) async {
+  log = redactLogText(log);
+  final stamp = DateTime.now()
+      .toIso8601String()
+      .replaceAll(':', '-')
+      .replaceAll('.', '-')
+      .substring(0, 19);
+  final fileName = 'pica-logs-$stamp.txt';
+  final candidates = <Directory>[];
+  if (Platform.isAndroid) {
+    candidates.add(Directory('/storage/emulated/0/Download'));
+  }
+  try {
+    final external = await getExternalStorageDirectory();
+    if (external != null) candidates.add(external);
+  } catch (_) {}
+  candidates.add(await getApplicationSupportDirectory());
+  for (final dir in candidates) {
+    try {
+      await dir.create(recursive: true);
+      final file = File('${dir.path}${pathSep}$fileName');
+      await file.writeAsString(log, flush: true);
+      return file.path;
+    } catch (_) {
+      continue;
+    }
+  }
+  throw StateError('No writable directory for log export');
+}
+
+Future<String?> saveLog(String log) async {
   // Keep this boundary defensive: callers outside LogsPage may still pass a
   // raw LogManager string, so exported files must always receive a second
   // redaction pass.
@@ -917,14 +947,22 @@ Future<void> saveLog(String log) async {
   var file = File("$path${pathSep}logs.txt");
   await file.writeAsString(log, flush: true);
   if (App.isMobile) {
-    var params =
-        SaveFileDialogParams(sourceFilePath: "$path${pathSep}logs.txt");
-    await FlutterFileDialog.saveFile(params: params);
+    try {
+      var params = SaveFileDialogParams(sourceFilePath: file.path);
+      final saved = await FlutterFileDialog.saveFile(params: params);
+      if (saved != null && saved.isNotEmpty) return saved;
+    } catch (_) {
+      // Plugin unavailable or failed: fall back to direct file write below.
+    }
+    return writeLogToFallbackLocation(log);
   } else {
     final String? directoryPath = await getDirectoryPath();
     if (directoryPath != null) {
-      await file.copy("$directoryPath${pathSep}logs.txt");
+      final target = "$directoryPath${pathSep}logs.txt";
+      await file.copy(target);
+      return target;
     }
+    return null;
   }
 }
 

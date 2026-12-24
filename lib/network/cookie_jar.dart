@@ -64,15 +64,16 @@ class CookieJarSql {
   /// Publishes verified browser cookies without leaving old named partitions
   /// or allowing an in-flight response to restore a stale copy.
   void saveVerifiedCookies(Uri uri, Iterable<Cookie> cookies,
-      {Set<String> replaceNames = const {}}) {
+      {Set<String> replaceNames = const {}, bool allowMissingNames = false}) {
     final domains = _getAcceptedDomains(uri.host);
     final pending = cookies.toList(growable: false);
     if (pending.any((cookie) =>
         !domains.contains(_normalizeDomain(cookie.domain ?? uri.host)))) {
       throw ArgumentError('Cookies must belong to the verified URI');
     }
-    if (replaceNames.any((name) => !pending
-        .any((cookie) => cookie.name == name && cookie.value.isNotEmpty))) {
+    if (!allowMissingNames &&
+        replaceNames.any((name) => !pending
+            .any((cookie) => cookie.name == name && cookie.value.isNotEmpty))) {
       throw ArgumentError('Named replacements must include a nonempty cookie');
     }
     _transaction(() {

@@ -20,6 +20,7 @@ import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/video/playback_source.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/show_image_page.dart';
+import 'package:pica_comic/pages/downloading_page.dart';
 import 'package:pica_comic/pages/rule34video/playback.dart';
 import 'package:pica_comic/pages/rule34video/player_page.dart';
 import 'package:pica_comic/pages/rule34video/series_session.dart';
@@ -521,7 +522,12 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
                                 icon: const Icon(Icons.refresh),
                                 onPressed: opening
                                     ? null
-                                    : () => unawaited(onRefresh()))
+                                    : () => unawaited(onRefresh())),
+                            IconButton(
+                                key: const Key('hanime-appbar-download'),
+                                tooltip: '下载',
+                                onPressed: () => openDownloadManager(context),
+                                icon: const Icon(Icons.download_outlined)),
                           ]),
                           buildComicInfo(logic, context),
                           buildTags(logic, context),

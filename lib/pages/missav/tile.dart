@@ -52,6 +52,7 @@ class MissAvVideoTile extends ComicTile {
           child: Center(child: Icon(Icons.movie_outlined)))
       : AnimatedImage(
           image: CachedImageProvider(video.cover, headers: missAvImageHeaders),
+          cacheWidth: 480,
           fit: BoxFit.cover);
   @override
   FavoriteItem? get favoriteItem => FavoriteItem(

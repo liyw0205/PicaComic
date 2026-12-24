@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:pica_comic/foundation/log.dart';
-import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/network/download_progress.dart';
@@ -21,6 +20,8 @@ import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
 import 'package:pica_comic/network/rule34video/stream_relay.dart';
 import 'package:pica_comic/network/video/playback_source.dart';
+import 'package:pica_comic/network/video_download_http.dart';
+import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 
 const extraVideoFileName = 'video.mp4';
@@ -213,7 +214,7 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
   List<String> _tags;
   final String _quality;
   String _actualQuality;
-  int _bytes = 0, _total = 0, _speed = 0, _generation = 0;
+  int _bytes = 0, _total = 0, _generation = 0;
   int _resourcesDone = 0, _resourcesTotal = 0;
   Future<void>? _work, _stopping;
   FileDownloader? _downloader;
@@ -221,6 +222,7 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
   R34StreamRelay? _relay;
 
   bool get _isHls => sourceKey == jableKey;
+  static const int mp4MaxConcurrent = 1;
   String get quality => _quality;
 
   @override
@@ -243,7 +245,7 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
   @override
   int get downloadedPages => _isHls ? _resourcesDone : _bytes;
   @override
-  int get currentSpeed => _speed;
+  int get downloadedBytes => _bytes;
   @override
   Future<Map<int, List<String>>> getLinks() =>
       throw UnsupportedError('Videos have no image pages');
@@ -265,33 +267,66 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
   @visibleForTesting
   Future<String?> loadProxy() => getProxy();
 
+  Map<String, String> get _hlsHeaders {
+    if (!_isHls) return headers;
+    final origin = switch (sourceKey) {
+      hanimeKey => hanimeBaseUrl,
+      iwaraKey => iwaraBaseUrl,
+      _ => jableBaseUrl,
+    };
+    final base = hlsCrossSiteHeaders(sourceOrigin: origin);
+    return {...headers, ...base};
+  }
+
   @visibleForTesting
   Future<String> loadPlaylist(Uri url, CancelToken token) async {
-    final dio = logDio(BaseOptions(headers: headers));
-    try {
-      final response = await dio.get<String>(url.toString(),
-          cancelToken: token,
-          options: Options(responseType: ResponseType.plain));
-      if (response.data == null || response.data!.length > 8 * 1024 * 1024) {
-        throw const FormatException('Invalid playlist size');
-      }
-      return response.data!;
-    } finally {
-      dio.close(force: true);
-    }
+    return fetchVideoPlaylist(
+        url: url,
+        headers: _hlsHeaders,
+        cancelToken: token,
+        sourceOrigin: _originForSource,
+        challengeHosts: const {
+          'jable.tv',
+          'hanime1.me',
+          'iwara.tv',
+          'iwara.ai'
+        });
   }
+
+  String get _originForSource => switch (sourceKey) {
+        hanimeKey => hanimeBaseUrl,
+        iwaraKey => iwaraBaseUrl,
+        _ => jableBaseUrl,
+      };
 
   @visibleForTesting
   FileDownloader createDownloader(
           String url, String destination, String? proxy, String resumeKey) =>
       FileDownloader(url, destination, proxy,
-          headers: headers, resumeKey: resumeKey, maxConcurrent: 1);
+          headers: {
+            ...headers,
+            if (_isHls)
+              ...hlsCrossSiteHeaders(
+                  sourceOrigin: _originForSource, targetUrl: url)
+          },
+          resumeKey: resumeKey,
+          maxConcurrent: 1,
+          shareCookies: true,
+          challengeHosts: const {
+            'jable.tv',
+            'hanime1.me',
+            'iwara.tv',
+            'iwara.ai',
+            'surrit.com',
+            'doodstream.com'
+          });
 
   bool _current(int run) => run == _generation;
 
   @override
   void start() {
     if (_work != null && _stopping == null) return;
+    runRecorder(externalSamples: true);
     final run = ++_generation;
     unawaited(_begin(run));
   }
@@ -313,9 +348,11 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
       }
       if (!_current(run)) return;
       _requests = null;
-      _speed = 0;
+      stopRecorder();
       if (failure != null) {
-        Log.error('Download', 'Video download failed: ${failure.runtimeType}');
+        failureReason = describeVideoDownloadFailure(failure);
+        Log.error('Download',
+            'Video download failed: ${safeNetworkError(failure)}; reason=${failure is VideoTransportException ? failure.summary : failureReason}');
         await onError?.call();
       } else if (identical(DownloadManager().downloading.firstOrNull, this)) {
         await onFinish?.call();
@@ -324,6 +361,7 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
       Log.error(
           'Download', 'Video queue callback failed: ${error.runtimeType}');
       if (_current(run)) {
+        stopRecorder();
         try {
           await onError?.call();
         } catch (_) {}
@@ -351,14 +389,25 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
     if (!_current(run)) return;
     final fresh = await loadVideo(token);
     if (!_current(run)) return;
-    if (fresh.error ||
-        fresh.data.sourceKey != sourceKey ||
-        fresh.data.id != videoId) {
-      throw StateError('Video page unavailable');
+    if (fresh.error) {
+      final msg = fresh.errorMessageWithoutNull;
+      final summary = msg.contains('CloudflareException')
+          ? '需 CF 验证后重试'
+          : (msg.startsWith('HTTP ') ? '详情 $msg' : '获取视频信息失败');
+      throw VideoTransportException(summary,
+          cloudflare: msg.contains('CloudflareException'));
+    }
+    if (fresh.data.sourceKey != sourceKey || fresh.data.id != videoId) {
+      throw const VideoTransportException('视频信息已失效，请刷新详情页重试');
     }
     _refreshMetadata(fresh.data);
     if (fresh.data.sources.isEmpty) {
       throw const FormatException('Missing video stream');
+    }
+    if (sourceKey == iwaraKey &&
+        fresh.data.sources
+            .every((s) => s.label.trim().toLowerCase() == 'preview')) {
+      throw const VideoTransportException('返回的是预览片段而非正片，请稍后重试');
     }
     final selected = _isHls
         ? null
@@ -369,11 +418,59 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
     if (_isHls || (selected != null && isHlsStream(selected.url))) {
       await _downloadHls(run, token, fresh.data, initialUrl: selected?.url);
     } else {
-      if (selected == null) {
-        throw const FormatException('Missing video stream');
-      }
-      await _downloadMp4(run, token, selected);
+      await _downloadMp4WithRefresh(run, token, fresh.data, selected);
     }
+  }
+
+  @visibleForTesting
+  Future<void> debugTransferOnce() async {
+    if (directory == null) await onStart();
+    return _transfer(_generation, _requests ??= CancelToken());
+  }
+
+  Future<void> _downloadMp4WithRefresh(int run, CancelToken token,
+      PlayableVideo initial, VideoStream? selected) async {
+    var source = selected;
+    Object? lastFailure;
+    for (var round = 0; round < 3; round++) {
+      if (!_current(run)) return;
+      if (source == null) {
+        lastFailure = const VideoTransportException('没有可下载的视频流');
+      } else {
+        try {
+          await _downloadMp4(run, token, source);
+          return;
+        } catch (error) {
+          if (!_current(run) || token.isCancelled) rethrow;
+          lastFailure = error;
+        }
+      }
+      // Signed MP4 URLs (Iwara short-lived hashes, Hanime secure= tokens) expire
+      // quickly; refresh the page and keep partial .part checkpoint files.
+      if (round < 2) {
+        Log.info('VideoDownload',
+            'Refreshing $sourceKey MP4 link after failure (round ${round + 1})');
+        final refreshed = await loadVideo(token);
+        if (!_current(run)) return;
+        if (refreshed.error) {
+          lastFailure = refreshed.errorMessageWithoutNull.contains('Cloudflare')
+              ? const VideoTransportException('需 CF 验证后重试', cloudflare: true)
+              : VideoTransportException(
+                  '换链失败：${refreshed.errorMessageWithoutNull}');
+          continue;
+        }
+        _refreshMetadata(refreshed.data);
+        source = pickR34Source([
+          for (final item in refreshed.data.sources)
+            VideoStream(item.label, item.url)
+        ], source?.label ?? _quality);
+        source ??= refreshed.data.sources.isEmpty
+            ? null
+            : VideoStream(refreshed.data.sources.first.label,
+                refreshed.data.sources.first.url);
+      }
+    }
+    if (lastFailure != null) throw lastFailure;
   }
 
   void _refreshMetadata(PlayableVideo video) {
@@ -407,6 +504,7 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
         relay.uri.toString(), temporary.path, null,
         client: ProxyHttpOverrides(null).createHttpClient(null),
         headers: headers,
+        maxConcurrent: mp4MaxConcurrent,
         resumeKey: '$id:${source.label}');
     var finished = false;
     try {
@@ -414,7 +512,7 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
         if (!_current(run)) return;
         _bytes = status.downloadedBytes;
         _total = status.totalBytes;
-        _speed = status.bytesPerSecond;
+        recordSpeed(status.bytesPerSecond);
         if (status.isFinished) finished = true;
         await updateInfo?.call();
       }
@@ -448,28 +546,36 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
               variants.first;
       url = selected.url;
       _actualQuality = '${selected.height}p';
-      _bytes = _total = 0;
       playlist = await loadPlaylist(url, token);
       if (!_current(run)) return;
     } else {
       _actualQuality = 'HLS';
     }
     final plan = MissAvHlsPlan(playlist, url);
-    _resourcesDone = 0;
+    final folder = await resolveReusableHlsFolder(Directory(path),
+        qualityLabel: _actualQuality.isNotEmpty ? _actualQuality : _quality);
     _resourcesTotal = plan.resources.length;
-    final folder = Directory('$path/hls-${plan.fingerprint}');
-    await folder.create(recursive: true);
+    if (!_current(run)) return;
+    var doneCount = 0, doneBytes = 0;
+    for (final resource in plan.resources) {
+      final file = File('${folder.path}/${resource.name}');
+      final len = file.existsSync() ? file.lengthSync() : 0;
+      if (len > 0 && (!resource.key || len == 16)) {
+        doneCount++;
+        doneBytes += len;
+      }
+    }
+    _resourcesDone = doneCount;
+    _bytes = doneBytes;
+    _total = doneBytes;
+    await updateInfo?.call();
     if (!_current(run)) return;
     final proxy = await loadProxy();
     if (!_current(run)) return;
-    _bytes = _total = 0;
     for (final resource in plan.resources) {
       final file = File('${folder.path}/${resource.name}');
       final cachedLength = await file.exists() ? await file.length() : 0;
       if (cachedLength > 0 && (!resource.key || cachedLength == 16)) {
-        _bytes += cachedLength;
-        _total += cachedLength;
-        _resourcesDone++;
         continue;
       }
       if (!_current(run)) return;
@@ -485,7 +591,7 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
           if (!_current(run)) return;
           _bytes = previous + status.downloadedBytes;
           _total = previous + status.totalBytes;
-          _speed = status.bytesPerSecond;
+          recordSpeed(status.bytesPerSecond);
           length = status.downloadedBytes;
           finished =
               status.isFinished && status.downloadedBytes == status.totalBytes;
@@ -517,7 +623,7 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
   @override
   Future<void> pause() {
     ++_generation;
-    _speed = 0;
+    stopRecorder();
     if (_stopping != null) return _stopping!;
     final work = _work, downloader = _downloader, relay = _relay;
     _requests?.cancel('Video download paused');

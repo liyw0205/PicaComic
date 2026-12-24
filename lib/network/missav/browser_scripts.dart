@@ -185,15 +185,23 @@ const missAvBrowseSnapshot = _missAvDocumentGuard +
   if(state.pending || state.foreign || state.challenge || state.error)
     return JSON.stringify({...state,url:location.href});
   const listRoot=window.__picaMissAvRecommendationHost || document;
-  const cards = [...listRoot.querySelectorAll('.thumbnail.group')];
+  const isRealCard = el => {
+    if (!window.__picaMissAvRecommendationsMode) return true;
+    const hrefs = [...(el.localName==='a'?[el]:[]), ...el.querySelectorAll('a[href]')]
+      .map(a => a.getAttribute('href') || '')
+      .filter(h => h && !h.startsWith('javascript:') && h !== '#');
+    return hrefs.length > 0;
+  };
+  const cards = [...listRoot.querySelectorAll('.thumbnail.group')].filter(isRealCard);
   const owners = [...document.querySelectorAll('[x-data]')]
     .map(e => {try{return {element:e,data:window.Alpine?.$data(e)};}catch{return {};}}).filter(x => x.data);
   const controls = [...document.querySelectorAll('button,a')].filter(e =>
     [...e.attributes].some(a => /^(?:@|x-on:)/.test(a.name) && /loadMore/.test(a.value))
       && !e.disabled && e.getClientRects().length);
   const host = owners.find(x => x.element===window.__picaMissAvRecommendationHost) ||
-    (window.__picaMissAvRecommendationsMode ? undefined :
-      owners.find(x => typeof x.data.loadMore === 'function'));
+    (window.__picaMissAvRecommendationsMode
+      ? owners.find(x => 'recommendItems' in (x.data || {}))
+      : owners.find(x => typeof x.data.loadMore === 'function'));
   const canLoadMore=!!host && typeof host.data?.loadMore==='function';
   const loading = !!host && Object.entries(host.data).some(([k,v]) =>
     /loading/i.test(k) && (v === true || Array.isArray(v) && v.some(v => v === true)));

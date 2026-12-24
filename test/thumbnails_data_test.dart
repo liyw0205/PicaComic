@@ -44,7 +44,7 @@ class _ThumbnailPage extends BaseComicPage<List<String>> {
   Widget buildLoading(BuildContext context) => const Text('Loading');
 
   @override
-  Widget buildTitle(ComicPageLogic<List<String>> logic) =>
+  Widget buildTitle(ComicPageLogic<List<String>> logic, BuildContext context) =>
       const SliverToBoxAdapter(child: SizedBox.shrink());
 
   @override

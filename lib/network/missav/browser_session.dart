@@ -43,7 +43,9 @@ class MissAvBrowserConnection {
       required this.fetch,
       this.readMedia,
       this.readRecommendations,
-      this.invalidate});
+      this.invalidate,
+      this.detailVideoId});
+  final String? detailVideoId;
   final Object owner;
   final ComicSource source;
   final bool Function() isCurrent;
@@ -170,6 +172,19 @@ class MissAvBrowserSessions {
     for (final connection in removed) {
       await connection.invalidate?.call();
     }
+  }
+
+  MissAvBrowserConnection? forDetailVideo(ComicSource source, String videoId) {
+    for (final connection in _connections.values.toList().reversed) {
+      if (!connection.isCurrent()) {
+        _connections.remove(connection.owner);
+      } else if (identical(connection.source, source) &&
+          connection.detailVideoId == videoId &&
+          connection.readRecommendations != null) {
+        return connection;
+      }
+    }
+    return null;
   }
 
   MissAvBrowserConnection? forSource(ComicSource source) {

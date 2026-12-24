@@ -387,6 +387,7 @@ video_url_text: '720p', preview_url: '' };</script>'''));
       'download controls enqueue one original video task with selected quality',
       (tester) async {
     await mount(tester);
+    expect(find.byKey(const Key('r34-appbar-download')), findsOneWidget);
     await tester.ensureVisible(find.byKey(const Key('r34-detail-download')));
     final quality = tester.widget<DropdownButton<String>>(
         find.byKey(const Key('r34-download-quality')));

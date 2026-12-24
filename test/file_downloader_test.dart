@@ -7,6 +7,9 @@ import 'package:image/image.dart' as image;
 import 'package:pica_comic/foundation/image_manager.dart' show ImageManager;
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/network/download_progress.dart';
+import 'package:pica_comic/network/file_downloader.dart';
+import 'package:pica_comic/tools/download_residue_cleaner.dart';
+import 'package:pica_comic/network/download_queue_codec.dart';
 
 import 'file_downloader_regression.dart';
 
@@ -51,6 +54,101 @@ class _LinksFixtureDownloadingItem extends DownloadingItem {
 }
 
 void main() {
+  group('transfer speed samples', () {
+    test('brief zeros smooth speed but repeated zeros cannot postpone expiry',
+        () {
+      var elapsed = Duration.zero;
+      final speed = DownloadSpeedTracker(elapsed: () => elapsed);
+      speed.recordSample(0);
+      speed.recordSample(-200);
+      expect(speed.currentSpeed, 0);
+      speed.recordSample(1000);
+      expect(speed.currentSpeed, 1000);
+      elapsed = const Duration(milliseconds: 500);
+      speed.recordSample(2000);
+      expect(speed.currentSpeed, inExclusiveRange(1000, 2000));
+      elapsed = const Duration(milliseconds: 1500);
+      speed.recordSample(0);
+      expect(speed.currentSpeed, greaterThan(0));
+      elapsed = const Duration(milliseconds: 2400);
+      speed.recordSample(-1);
+      expect(speed.currentSpeed, greaterThan(0));
+      elapsed = const Duration(milliseconds: 2500);
+      expect(speed.currentSpeed, 0,
+          reason:
+              'expiry is measured from positive data, not from zero events');
+      speed.recordSample(300);
+      expect(speed.currentSpeed, 300,
+          reason: 'stale samples do not smooth recovery');
+      speed.reset();
+      expect(speed.currentSpeed, 0);
+      speed.recordSample(600);
+      expect(speed.currentSpeed, 600,
+          reason: 'pause/retry discards old samples');
+      elapsed = const Duration(seconds: 10);
+      expect(speed.currentSpeed, 0,
+          reason: 'silence also expires without events');
+    });
+    test('comic recorder rejects invalid deltas and resets on pause and retry',
+        () async {
+      final item = _LinksFixtureDownloadingItem([]);
+      addTearDown(item.stopRecorder);
+      item.runRecorder();
+      item.onData(1200);
+      item.onData(-100);
+      item.onData(0);
+      item.onNextSecond(item.timer!);
+      expect(item.downloadedBytes, 1200);
+      expect(item.currentSpeed, 1200);
+      item.onNextSecond(item.timer!);
+      expect(item.currentSpeed, greaterThan(0),
+          reason: 'one empty tick is brief');
+      await item.pause();
+      expect(item.currentSpeed, 0);
+      expect(item.downloadedBytes, 1200,
+          reason: 'pause preserves byte progress');
+      item.runRecorder();
+      item.onNextSecond(item.timer!);
+      expect(item.currentSpeed, 0,
+          reason: 'resume has no leftover byte sample');
+      item.recordSpeed(700);
+      final retry = item.retry();
+      expect(item.currentSpeed, 0, reason: 'retry resets before its delay');
+      expect(item.downloadedBytes, 1200);
+      await retry;
+    });
+  });
+
+  test('subsecond file transfer reports a positive terminal speed', () async {
+    final temp = await Directory.systemTemp.createTemp('file-speed-');
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() async {
+      HttpOverrides.global = previous;
+      await server.close(force: true);
+      await temp.delete(recursive: true);
+    });
+    server.listen((request) async {
+      final response = request.response;
+      response.contentLength = 188;
+      if (request.method != 'HEAD') {
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        response.add(List.filled(188, 0x47));
+      }
+      await response.close();
+    });
+    final file = File('${temp.path}/segment.ts');
+    final downloader = FileDownloader(
+        'http://127.0.0.1:${server.port}/segment', file.path, null);
+    final statuses = await downloader.start().toList();
+    expect(statuses.last.isFinished, isTrue);
+    expect(statuses.last.downloadedBytes, 188);
+    expect(statuses.last.bytesPerSecond, greaterThan(0),
+        reason: 'small HLS resources finish before the first one-second timer');
+    expect(await file.length(), 188);
+  });
+
   for (final scenario in fileDownloadCases) {
     test(scenario, () async {
       final overrides = HttpOverrides.current;
@@ -280,5 +378,63 @@ void main() {
       throwsA(isA<FormatException>()),
     );
     expect(item.links, isNull);
+  });
+
+  group('download residue cleaner', () {
+    test('removes only stale hls and temporary files outside active queue',
+        () async {
+      final root = await Directory.systemTemp.createTemp('dl-residue-');
+      addTearDown(() => root.delete(recursive: true));
+      // Active task folder must stay untouched
+      final activeTask = Directory('${root.path}/active_task');
+      await Directory('${activeTask.path}/hls-720').create(recursive: true);
+      await File('${activeTask.path}/hls-720/resource-000000.bin')
+          .writeAsBytes(List.filled(100, 1));
+      // Stale orphan task folder
+      final stale = Directory('${root.path}/old_video');
+      await Directory('${stale.path}/hls-abcd1234').create(recursive: true);
+      await File('${stale.path}/hls-abcd1234/resource-000000.bin')
+          .writeAsBytes(List.filled(200, 2));
+      await File('${stale.path}/video.mp4.part')
+          .writeAsBytes(List.filled(50, 3));
+      await File('${stale.path}/video.mp4').writeAsBytes(List.filled(80, 4));
+      await File('${stale.path}/video.m3u8').writeAsString('#EXTM3U');
+
+      final report = await DownloadResidueCleaner.scan(
+        root: root,
+        activeTaskDirectories: {activeTask.path},
+      );
+      expect(report.totalBytes, 250);
+      expect(report.fileCount, 2);
+      await DownloadResidueCleaner.clean(report);
+      expect(await File('${stale.path}/video.mp4').exists(), isTrue);
+      expect(await File('${stale.path}/video.m3u8').exists(), isTrue);
+      expect(await Directory('${stale.path}/hls-abcd1234').exists(), isFalse);
+      expect(
+          await File('${activeTask.path}/hls-720/resource-000000.bin').exists(),
+          isTrue);
+    });
+  });
+
+  group('DownloadQueueCodec', () {
+    test('validates version and generation and restores matching paused ids',
+        () {
+      expect(() => DownloadQueueCodec.decodeEnvelope('bad'), throwsFormatException);
+      expect(
+          () => DownloadQueueCodec.decodeEnvelope({
+                'version': 99,
+                'downloading': [],
+              }),
+          throwsFormatException);
+      final env = DownloadQueueCodec.decodeEnvelope({
+        'version': 1,
+        'state': 'committed',
+        'generation': 42,
+        'pausedIds': ['a', 'b', 'c'],
+        'downloading': [],
+      });
+      expect(DownloadQueueCodec.generationOf(env), 42);
+      expect(DownloadQueueCodec.restorePausedIds(env, ['a', 'c']), {'a', 'c'});
+    });
   });
 }

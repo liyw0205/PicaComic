@@ -7,7 +7,47 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:pica_comic/network/http_client.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/foundation/runtime_metrics.dart';
+import 'package:pica_comic/network/video_download_http.dart';
+
+/// Smooth brief empty samples without keeping a stalled transfer alive.
+/// A monotonic clock also expires speed when no status event arrives at all.
+class DownloadSpeedTracker {
+  DownloadSpeedTracker({Duration Function()? elapsed})
+      : _elapsed = elapsed ?? _monotonicClock();
+
+  static Duration Function() _monotonicClock() {
+    final clock = Stopwatch()..start();
+    return () => clock.elapsed;
+  }
+
+  final Duration Function() _elapsed;
+  Duration? _lastPositive;
+  int _speed = 0;
+
+  int get currentSpeed {
+    final last = _lastPositive;
+    if (last == null || _elapsed() - last >= const Duration(seconds: 2)) {
+      _speed = 0;
+    }
+    return _speed;
+  }
+
+  void recordSample(int bytesPerSecond) {
+    final previous = currentSpeed;
+    if (bytesPerSecond <= 0) return;
+    _speed = previous == 0
+        ? bytesPerSecond
+        : ((previous + bytesPerSecond * 3) / 4).round();
+    _lastPositive = _elapsed();
+  }
+
+  void reset() {
+    _lastPositive = null;
+    _speed = 0;
+  }
+}
 
 class FileDownloader {
   final String url;
@@ -16,20 +56,27 @@ class FileDownloader {
   final int maxConcurrent;
   final String? resumeKey;
   final bool _hasClient;
+  final bool shareCookies;
 
   FileDownloader(this.url, this.savePath, this.proxy,
       {this.maxConcurrent = 4,
       this.resumeKey,
+      this.shareCookies = false,
+      Set<String> challengeHosts = const {},
       HttpClient? client,
       Map<String, String> headers = const {}})
       : _hasClient = client != null {
-    if (maxConcurrent < 1)
+    if (maxConcurrent < 1) {
       throw ArgumentError.value(maxConcurrent, 'maxConcurrent');
+    }
     _dio.options.headers.addAll(headers);
     _dio.options.headers['Accept-Encoding'] = 'identity';
     if (client != null) {
       _dio.httpClientAdapter =
           IOHttpClientAdapter(createHttpClient: () => client);
+    }
+    if (shareCookies) {
+      attachVideoSessionInterceptors(_dio, challengeHosts: challengeHosts);
     }
   }
 
@@ -44,7 +91,10 @@ class FileDownloader {
   final _blocks = <_DownloadBlock>[];
   int _fileSize = 0;
   int _currentBytes = 0;
-  int _lastBytes = 0;
+  int _receivedBytes = 0;
+  int _lastReceivedBytes = 0;
+  final _speedClock = Stopwatch();
+  Duration _lastSpeedSample = Duration.zero;
   String? _validator;
   bool _canceled = false;
   bool _started = false;
@@ -79,6 +129,16 @@ class FileDownloader {
           speed,
           finished);
 
+  int _sampleSpeed() {
+    final now = _speedClock.elapsed;
+    final micros = (now - _lastSpeedSample).inMicroseconds;
+    final bytes = _receivedBytes - _lastReceivedBytes;
+    _lastReceivedBytes = _receivedBytes;
+    _lastSpeedSample = now;
+    if (bytes <= 0 || micros <= 0) return 0;
+    return max(1, (bytes * Duration.microsecondsPerSecond / micros).round());
+  }
+
   void _checkCancelled() {
     if (_canceled) {
       throw DioException(
@@ -87,11 +147,38 @@ class FileDownloader {
     }
   }
 
-  Future<Response<ResponseBody>> _get([Map<String, String>? headers]) =>
-      _dio.get<ResponseBody>(url,
-          cancelToken: _cancel,
-          options:
-              Options(responseType: ResponseType.stream, headers: headers));
+  Future<Response<ResponseBody>> _get([Map<String, String>? headers]) async {
+    final response = await _dio.get<ResponseBody>(url,
+        cancelToken: _cancel,
+        options: Options(responseType: ResponseType.stream, headers: headers));
+    await _rejectChallengeResponse(response);
+    return response;
+  }
+
+  Future<void> _rejectChallengeResponse(Response<ResponseBody> response) async {
+    if (shareCookies) {
+      if (response.headers.value('cf-mitigated') == 'challenge') {
+        await response.data?.stream.listen((_) {}).cancel();
+        throw CloudflareException(url);
+      }
+      final type = response.headers.value('content-type') ?? '';
+      if (type.contains('text/html')) {
+        final bytes = <int>[];
+        final stream = response.data?.stream;
+        if (stream != null) {
+          await for (final chunk in stream) {
+            bytes.addAll(chunk);
+            if (bytes.length > 65536) break;
+          }
+        }
+        if (isCloudflareChallengePage(bytes, response.statusCode)) {
+          throw CloudflareException(url);
+        }
+        throw FormatException(
+            'Expected media stream, got HTML (${response.statusCode})');
+      }
+    }
+  }
 
   Future<void> _download(StreamController<DownloadingStatus> controller) async {
     final metric = RuntimeMetrics.start('download.file');
@@ -102,6 +189,9 @@ class FileDownloader {
       _checkCancelled();
       try {
         final head = await _dio.head(url, cancelToken: _cancel);
+        if (shareCookies && head.headers.value('cf-mitigated') == 'challenge') {
+          throw CloudflareException(url);
+        }
         _fileSize =
             int.tryParse(head.headers.value('content-length') ?? '') ?? 0;
         final etag = head.headers.value('etag');
@@ -112,10 +202,10 @@ class FileDownloader {
         if (!const {405, 501}.contains(e.response?.statusCode)) rethrow;
       }
       _checkCancelled();
+      _speedClock.start();
       timer = Timer.periodic(const Duration(seconds: 1), (_) {
         if (!_canceled && !controller.isClosed) {
-          controller.add(_status(false, _currentBytes - _lastBytes));
-          _lastBytes = _currentBytes;
+          controller.add(_status(false, _sampleSpeed()));
         }
       });
       if (_fileSize <= 0) {
@@ -182,7 +272,7 @@ class FileDownloader {
         if (failure != null) {
           controller.addError(failure, failureStack);
         } else {
-          controller.add(_status(true));
+          controller.add(_status(true, _sampleSpeed()));
         }
       }
       _running = false;
@@ -212,6 +302,7 @@ class FileDownloader {
     if (await _statusFile.exists()) await _statusFile.delete();
     await for (final data in response.data!.stream) {
       _checkCancelled();
+      _receivedBytes += data.length;
       await _file!.writeFrom(data);
       _currentBytes += data.length;
       if (expected >= 0 && _currentBytes > expected) {
@@ -376,6 +467,7 @@ class FileDownloader {
       received += data.length;
       if (received > block.end - start)
         throw const FormatException('Range overflow');
+      _receivedBytes += data.length;
       buffer.add(data);
       if (buffer.length >= 256 * 1024)
         await _writeBlock(block, buffer.takeBytes());

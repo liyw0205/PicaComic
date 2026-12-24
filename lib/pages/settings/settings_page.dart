@@ -43,6 +43,7 @@ import '../../foundation/read_progress_filter.dart';
 import '../../foundation/reader_settings.dart';
 import '../../network/cookie_jar.dart';
 import '../../network/download.dart';
+import '../../tools/download_residue_cleaner.dart';
 import '../../network/eh_network/eh_main_network.dart';
 import '../../network/eh_network/tag_settings.dart';
 import '../../network/eh_network/tag_stack.dart';
@@ -587,6 +588,35 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
         ));
   }
 
+  Future<void> _cleanDownloadResidues(BuildContext context) async {
+    final manager = DownloadManager();
+    final downloadPath = manager.path;
+    if (downloadPath == null) {
+      showToast(message: '下载目录尚未初始化'.tl);
+      return;
+    }
+    final activeDirs = <String>{
+      for (final item in manager.downloading)
+        if (item.path.isNotEmpty) item.path,
+    };
+    final report = await DownloadResidueCleaner.scan(
+      root: Directory(downloadPath),
+      activeTaskDirectories: activeDirs,
+    );
+    if (!context.mounted) return;
+    if (report.isEmpty) {
+      showToast(message: '没有可清理的下载残留'.tl);
+      return;
+    }
+    showConfirmDialog(context, '清理下载残留'.tl,
+        '发现 ${report.fileCount} 个残留文件，约 ${bytesLengthToReadableSize(report.totalBytes)}。是否清理？',
+        () {
+      unawaited(DownloadResidueCleaner.clean(report).then((count) {
+        showToast(message: '已清理 $count 个残留文件'.tl);
+      }));
+    });
+  }
+
   Widget buildAppSettings() {
     return Column(
       children: [
@@ -664,6 +694,24 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
               }
             });
           },
+        ),
+        SwitchListTile(
+          key: const Key('download-continue-on-item-error'),
+          title: Text('单个下载失败不暂停队列'.tl),
+          subtitle: Text('某个任务下载失败时跳过它并继续后面的任务'.tl),
+          value: appdata.settings.length <= 111 || appdata.settings[111] != '0',
+          onChanged: (value) {
+            appdata.settings[111] = value ? '1' : '0';
+            unawaited(appdata.updateSettings());
+            setState(() {});
+          },
+        ),
+        ListTile(
+          key: const Key('clean-download-residue'),
+          leading: const Icon(Icons.cleaning_services_outlined),
+          title: Text('清理下载残留'.tl),
+          subtitle: Text('清理暂停或旧下载遗留的分片和临时文件'.tl),
+          onTap: () => unawaited(_cleanDownloadResidues(context)),
         ),
         ListTile(
           leading: const Icon(Icons.delete_forever),

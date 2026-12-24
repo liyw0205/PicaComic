@@ -117,12 +117,22 @@ class MyLogInterceptor implements Interceptor {
   @override
   void onResponse(
       Response<dynamic> response, ResponseInterceptorHandler handler) {
+    final ok = response.statusCode != null && response.statusCode! < 400;
+    final uri = response.realUri;
+    final isImageAsset = RegExp(r'\.(jpe?g|png|webp|gif|avif|ico|woff2?|ttf)$')
+            .hasMatch(uri.path.toLowerCase()) ||
+        const {'d.surrit.com', 'img.picacomic.com'}.contains(uri.host) &&
+            ok &&
+            (response.data is! String);
+    if (isImageAsset) {
+      // Keep image/cover cache traffic from flooding the diagnostic log.
+      handler.next(response);
+      return;
+    }
     final headers = safeNetworkHeaders(response.headers.map);
     final content = networkPayloadSummary(response.data);
     LogManager.addLog(
-        (response.statusCode != null && response.statusCode! < 400)
-            ? LogLevel.info
-            : LogLevel.error,
+        ok ? LogLevel.info : LogLevel.error,
         "Network",
         "Response ${safeNetworkUrl(response.realUri.toString())} ${response.statusCode}\n"
             "headers:\n$headers\n$content");

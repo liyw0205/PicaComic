@@ -14,7 +14,8 @@ class JableParser {
 
   static final _hlsVariable =
       RegExp(r'''var\s+hlsUrl\s*=\s*['"]([^'"]+)['"]''');
-  static final _hlsUrl = RegExp(r'''https://[^\s"'<>]+\.m3u8''');
+  static final _hlsUrl =
+      RegExp(r'''https://[^\s"'<>\\]+?\.m3u8(?:\?[^\s"'<>\\]*)?''');
   static final _isoDate = RegExp(r'\d{4}-\d{2}-\d{2}');
 
   static String text(Element? element) =>
@@ -92,7 +93,8 @@ class JableParser {
       if (title.isEmpty) continue;
       videos.add(JableVideoBrief(
         title: title,
-        cover: _image(card.querySelector('.img-box img') ?? card.querySelector('img')),
+        cover: _image(
+            card.querySelector('.img-box img') ?? card.querySelector('img')),
         id: id,
         duration: text(card.querySelector('.absolute-bottom-right .label') ??
             card.querySelector('.label')),
@@ -132,8 +134,9 @@ class JableParser {
             '';
     if (title.isEmpty) throw const FormatException('Missing Jable video');
 
-    final stream = _hlsVariable.firstMatch(source)?.group(1) ??
+    final rawStream = _hlsVariable.firstMatch(source)?.group(1) ??
         _hlsUrl.firstMatch(source)?.group(0);
+    final stream = rawStream?.replaceAll('&amp;', '&');
     final streamUrl = mediaUrl(stream);
     if (streamUrl.isEmpty) throw const FormatException('Missing Jable stream');
 
@@ -156,7 +159,8 @@ class JableParser {
         ];
 
     final date = _isoDate
-        .firstMatch(text(document.querySelector('.header-right .inactive-color')))
+        .firstMatch(
+            text(document.querySelector('.header-right .inactive-color')))
         ?.group(0);
 
     final related = <JableVideoBrief>[];

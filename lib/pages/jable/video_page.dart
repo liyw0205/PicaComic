@@ -20,6 +20,7 @@ import 'package:pica_comic/pages/rule34video/playback.dart';
 import 'package:pica_comic/pages/rule34video/player_page.dart';
 import 'package:pica_comic/pages/rule34video/viewing_session.dart';
 import 'package:pica_comic/pages/show_image_page.dart';
+import 'package:pica_comic/pages/downloading_page.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -470,7 +471,12 @@ class _JableDetail extends BaseComicPage<JableVideo> {
                                 icon: const Icon(Icons.refresh),
                                 onPressed: opening
                                     ? null
-                                    : () => unawaited(onRefresh()))
+                                    : () => unawaited(onRefresh())),
+                            IconButton(
+                                key: const Key('jable-appbar-download'),
+                                tooltip: '下载'.tl,
+                                onPressed: () => openDownloadManager(context),
+                                icon: const Icon(Icons.download_outlined)),
                           ]),
                           buildComicInfo(logic, context),
                           buildTags(logic, context),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:pica_comic/base.dart';
@@ -9,6 +11,8 @@ import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/source_network_policy.dart';
 import 'package:pica_comic/network/video/playback_source.dart';
+import 'package:pica_comic/network/video_download_http.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import 'models.dart';
 import 'parser.dart';
@@ -69,13 +73,134 @@ class JableNetwork implements VideoPlaybackSource {
   @override
   String playbackIdentity(String id) => normalizeJableId(id);
 
-  static Future<Res<String>> _loadPage(
+  static const int maxPageRetries = 3;
+
+  static Future<Res<String>> _loadPage(Uri uri, CancelToken? cancelToken) =>
+      loadPageWithRetries(() => _loadPageOnce(uri, cancelToken),
+          cancelToken: cancelToken, fallbackUri: uri);
+
+  /// Retry challenge-shaped page responses before showing a verification page.
+  ///
+  /// Jable's edge sometimes returns a transient 403/CF challenge for a page
+  /// that succeeds moments later. These are network issues, not proof that
+  /// the user must solve a challenge, so retry a few times first.
+  @visibleForTesting
+  static Future<Res<String>> loadPageWithRetries(
+    Future<Res<String>> Function() load, {
+    CancelToken? cancelToken,
+    Future<void> Function(Duration)? delay,
+    Future<Res<String>> Function()? browserFallback,
+    Uri? fallbackUri,
+  }) async {
+    var result = await load();
+    for (var attempt = 0; attempt < maxPageRetries + 1; attempt++) {
+      if (!result.error || cancelToken?.isCancelled == true) return result;
+      final decision = _retryDecisionFor(result, attempt);
+      if (!decision.retry) break;
+      await (delay ??
+          (duration) => Future<void>.delayed(duration))(decision.delay);
+      if (cancelToken?.isCancelled == true) {
+        return const Res.error('Cancelled');
+      }
+      Log.info('Jable', 'Page request retry ${attempt + 1}');
+      result = await load();
+    }
+    if (result.error && cancelToken?.isCancelled != true) {
+      final uri = fallbackUri;
+      final fallback = browserFallback ??
+          (uri != null
+              ? () => _loadPageViaBrowser(uri, cancelToken)
+              : debugBrowserFallback);
+      if (fallback != null && _looksLikeAccessChallenge(result)) {
+        try {
+          final viaBrowser =
+              await (browserFallback != null ? browserFallback() : fallback())
+                  .timeout(const Duration(seconds: 30));
+          if (!viaBrowser.error && (viaBrowser.data).isNotEmpty) {
+            Log.info('Jable', 'Page loaded via browser fallback after retries');
+            return viaBrowser;
+          }
+        } catch (_) {}
+      }
+    }
+    return result;
+  }
+
+  static bool _looksLikeAccessChallenge(Res<String> result) {
+    final message = result.errorMessage ?? '';
+    final status = result.subData;
+    return message.contains('Cloudflare') ||
+        message.contains('403') ||
+        status == SourceRetryHint.hardChallenge ||
+        status == SourceNetworkErrorKind.authentication;
+  }
+
+  static Future<Res<String>> Function()? debugBrowserFallback;
+
+  static Future<Res<String>> _loadPageViaBrowser(
+      Uri uri, CancelToken? cancelToken) async {
+    if (cancelToken?.isCancelled == true) return const Res.error('Cancelled');
+    final completer = Completer<Res<String>>();
+    HeadlessInAppWebView? headless;
+    Future<void> finish(Res<String> value) async {
+      if (completer.isCompleted) return;
+      completer.complete(value);
+      try {
+        await headless?.dispose();
+      } catch (_) {}
+    }
+
+    final ua = verifiedUserAgentFor(uri) ?? webUA;
+    headless = HeadlessInAppWebView(
+      initialUrlRequest: URLRequest(url: WebUri(uri.toString())),
+      initialSettings: InAppWebViewSettings(
+        userAgent: ua,
+        javaScriptEnabled: true,
+        thirdPartyCookiesEnabled: true,
+      ),
+      onLoadStop: (controller, url) async {
+        final html = await controller.evaluateJavascript(
+            source: 'document.documentElement.outerHTML') as String?;
+        final title = await controller.getTitle() ?? '';
+        final challenge = title.contains('Just a moment') ||
+            (html?.contains('cf-chl-') == true &&
+                html?.contains('Just a moment') == true);
+        if (!challenge && html != null && html.length > 2000) {
+          await finish(Res(html));
+        }
+      },
+    );
+    try {
+      unawaited(headless.run());
+      return await completer.future;
+    } finally {
+      await headless.dispose().catchError((_) {});
+    }
+  }
+
+  static PageRetryDecision _retryDecisionFor(Res<String> result, int attempt) {
+    final sub = result.subData;
+    final message = result.errorMessage ?? '';
+    final isCfError = message.contains('CloudflareException');
+    return SourceNetworkPolicy.instance.classifyPageRetry(
+      challengeHeader: sub == SourceRetryHint.hardChallenge,
+      hint: sub is SourceRetryHint ? sub : null,
+      subKind: sub is SourceNetworkErrorKind ? sub : null,
+      statusCode: sub is SourceNetworkErrorKind
+          ? (sub == SourceNetworkErrorKind.authentication ? 403 : null)
+          : (isCfError ? 403 : null),
+      attempt: attempt,
+    );
+  }
+
+  static Future<Res<String>> _loadPageOnce(
       Uri uri, CancelToken? cancelToken) async {
     final dio = logDio(BaseOptions(
       responseType: ResponseType.plain,
       extra: {
         'sourceKey': jableKey,
-        CookieManagerSql.responseGuardKey: () => cancelToken?.isCancelled != true,
+        CookieManagerSql.responseGuardKey: () =>
+            cancelToken?.isCancelled != true,
       },
       connectTimeout: const Duration(seconds: 20),
       receiveTimeout: const Duration(seconds: 30),
@@ -91,14 +216,18 @@ class JableNetwork implements VideoPlaybackSource {
     dio.interceptors
         .add(CloudflareInterceptor(challengeHosts: const {'jable.tv'}));
     try {
-      final response = await dio.get<String>(uri.toString(),
-          cancelToken: cancelToken);
+      final response =
+          await dio.get<String>(uri.toString(), cancelToken: cancelToken);
       if (response.realUri.origin != uri.origin) {
         return const Res.error('Unexpected Jable redirect');
       }
       return Res(response.data ?? '');
     } on CloudflareException catch (error) {
-      return Res.error(error.toString());
+      return Res(null,
+          errorMessage: error.toString(),
+          subData: error.challengeHeader
+              ? SourceRetryHint.hardChallenge
+              : SourceNetworkErrorKind.authentication);
     } on DioException catch (error) {
       if (error.type == DioExceptionType.cancel) {
         return const Res.error('Cancelled');

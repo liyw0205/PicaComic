@@ -619,4 +619,74 @@ void main() {
     expect(recovered['state'], 'healthy');
     expect(recovered['cooldownRemainingMs'], 0);
   });
+
+  group('tiered source retry policy', () {
+    final policy = SourceNetworkPolicy();
+    test('hard CF challenge retries once quickly instead of three slow rounds',
+        () {
+      final d = policy.classifyPageRetry(
+          statusCode: 403, challengeHeader: true, attempt: 0);
+      expect(d.retry, isTrue);
+      expect(d.delay, const Duration(milliseconds: 300));
+      final next = policy.classifyPageRetry(
+          statusCode: 403, challengeHeader: true, attempt: 1);
+      expect(next.retry, isFalse);
+    });
+
+    test('bare 403, 429, 5xx and transport timeouts retry up to three times',
+        () {
+      for (final status in [403, 429, 502]) {
+        final delays = <Duration>[];
+        for (var attempt = 0; attempt < 4; attempt++) {
+          final d =
+              policy.classifyPageRetry(statusCode: status, attempt: attempt);
+          if (d.retry) delays.add(d.delay);
+        }
+        expect(delays, const [
+          Duration(milliseconds: 500),
+          Duration(milliseconds: 1000),
+          Duration(milliseconds: 1500),
+        ]);
+      }
+      final transport = policy.classifyPageRetry(
+          error: DioException(
+              requestOptions: RequestOptions(path: 'https://a.test'),
+              type: DioExceptionType.connectionTimeout),
+          attempt: 2);
+      expect(transport.retry, isTrue);
+      expect(
+          policy
+              .classifyPageRetry(
+                  error: DioException(
+                      requestOptions: RequestOptions(path: 'https://a.test'),
+                      type: DioExceptionType.cancel),
+                  attempt: 0)
+              .retry,
+          isFalse);
+      expect(
+          policy.classifyPageRetry(statusCode: 404, attempt: 0).retry, isFalse);
+    });
+
+    test('HTML body challenge on CDN hosts is recognized even without header',
+        () {
+      expect(
+          policy
+              .classifyPageRetry(
+                statusCode: 403,
+                body:
+                    '<html><title>Just a moment...</title><script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script></html>',
+                attempt: 0,
+              )
+              .retry,
+          isTrue);
+      final hard = policy.classifyPageRetry(
+        statusCode: 403,
+        attempt: 1,
+        body:
+            '<html><title>Just a moment...</title><script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script></html>',
+      );
+      expect(hard.retry, isFalse);
+      expect(hard.hardChallenge, isTrue);
+    });
+  });
 }

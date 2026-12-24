@@ -28,6 +28,7 @@ import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/favorites/local_favorites.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
+import 'package:pica_comic/pages/downloading_page.dart';
 import 'package:pica_comic/pages/search_result_page.dart';
 import 'package:pica_comic/tools/tags_translation.dart';
 import 'package:pica_comic/pages/favorites/reading_mark_editor.dart';
@@ -1289,7 +1290,7 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
               return SmoothCustomScrollView(
                 controller: logic.controller,
                 slivers: [
-                  buildTitle(logic),
+                  buildTitle(logic, context),
                   buildComicInfo(logic, context),
                   buildTags(logic, context),
                   ...buildEpisodeInfo(context),
@@ -1368,7 +1369,7 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
     );
   }
 
-  Widget buildTitle(ComicPageLogic<T> logic) {
+  Widget buildTitle(ComicPageLogic<T> logic, BuildContext context) {
     return SliverAppbar(
       title: AnimatedOpacity(
         opacity: logic.showAppbarTitle ? 1.0 : 0.0,
@@ -1376,6 +1377,11 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
         child: Text(title!),
       ),
       actions: [
+        IconButton(
+            key: const Key('detail-appbar-download'),
+            tooltip: "下载".tl,
+            onPressed: () => openDownloadManager(context),
+            icon: const Icon(Icons.download_outlined)),
         IconButton(
             onPressed: showMoreActions, icon: const Icon(Icons.more_horiz))
       ],
