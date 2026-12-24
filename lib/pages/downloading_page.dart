@@ -197,6 +197,8 @@ String formatDownloadRemaining(int seconds) {
 }
 
 class _DownloadingTileState extends State<_DownloadingTile> {
+  bool _expanded = false;
+
   void updateUi() {
     if (mounted) setState(() {});
   }
@@ -232,100 +234,166 @@ class _DownloadingTileState extends State<_DownloadingTile> {
     final eta = active ? comic.estimatedRemainingSeconds : null;
     final rightText = eta == null ? '--' : formatDownloadRemaining(eta);
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
-      child: SizedBox(
-        height: 114,
-        width: double.infinity,
-        child: Row(
-          children: [
-            Container(
+    final isPaused = manager.isItemPaused(comic);
+    final failed =
+        comic.failureReason != null && comic.failureReason!.isNotEmpty;
+    final canRetry = failed || (!active && manager.error && isFirst);
+    final summaryText = known
+        ? (comic.countsBytes
+            ? '${_bytesToSize(comic.downloadedBytes)} / ${_bytesToSize(total)}'
+            : '$done/$total 项 · ${_bytesToSize(comic.downloadedBytes)}')
+        : '已下载 ${_bytesToSize(comic.downloadedBytes)}';
+
+    final cardContent = SizedBox(
+      height: 114,
+      width: double.infinity,
+      child: Row(
+        children: [
+          Container(
+            width: 84,
+            height: double.infinity,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              color: context.colorScheme.secondaryContainer,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: AnimatedImage(
+              image: CachedImageProvider(comic.cover,
+                  headers: {"User-Agent": webUA}),
               width: 84,
               height: double.infinity,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
-                color: context.colorScheme.secondaryContainer,
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: AnimatedImage(
-                image: CachedImageProvider(comic.cover,
-                    headers: {"User-Agent": webUA}),
-                width: 84,
-                height: double.infinity,
-                fit: BoxFit.cover,
-              ),
+              fit: BoxFit.cover,
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    comic.title,
-                    style: const TextStyle(
-                        fontSize: 14, fontWeight: FontWeight.w500),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const Spacer(),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          leftText,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        rightText,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  comic.title,
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w500),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const Spacer(),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        leftText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 12),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  _DownloadProgressBar(value: value, label: percent),
-                ],
-              ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      rightText,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                _DownloadProgressBar(value: value, label: percent),
+              ],
             ),
-            const SizedBox(width: 4),
-            SizedBox(
-              width: 46,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  IconButton(
-                    key: Key('download-item-toggle-${comic.id}'),
-                    padding: EdgeInsets.zero,
-                    constraints:
-                        const BoxConstraints(minWidth: 36, minHeight: 36),
-                    tooltip: manager.isItemPaused(comic) ? '继续' : '暂停',
-                    icon: Icon(
-                        manager.isItemPaused(comic)
-                            ? Icons.play_arrow
-                            : Icons.pause,
-                        size: 24),
-                    onPressed: () {
-                      unawaited(manager
-                          .toggleItemPause(comic)
-                          .then((_) => setState(() {})));
-                      setState(() {});
-                    },
-                  ),
-                  IconButton(
-                    key: Key('download-item-cancel-${comic.id}'),
-                    padding: EdgeInsets.zero,
-                    constraints:
-                        const BoxConstraints(minWidth: 36, minHeight: 36),
-                    tooltip: '取消下载',
-                    icon: const Icon(Icons.close, size: 22),
-                    onPressed: widget.cancel,
-                  ),
-                ],
-              ),
+          ),
+          const SizedBox(width: 4),
+          SizedBox(
+            width: 46,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IconButton(
+                  key: Key('download-item-toggle-${comic.id}'),
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
+                  tooltip: manager.isItemPaused(comic) ? '继续' : '暂停',
+                  icon: Icon(
+                      manager.isItemPaused(comic)
+                          ? Icons.play_arrow
+                          : Icons.pause,
+                      size: 24),
+                  onPressed: () {
+                    unawaited(manager
+                        .toggleItemPause(comic)
+                        .then((_) => setState(() {})));
+                    setState(() {});
+                  },
+                ),
+                IconButton(
+                  key: Key('download-item-cancel-${comic.id}'),
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
+                  tooltip: '取消下载',
+                  icon: const Icon(Icons.close, size: 22),
+                  onPressed: widget.cancel,
+                ),
+              ],
             ),
+          ),
+        ],
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => setState(() => _expanded = !_expanded),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            cardContent,
+            if (_expanded)
+              Container(
+                margin: const EdgeInsets.only(top: 6),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: context.colorScheme.surfaceContainerHighest
+                      .withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('已下载：$summaryText',
+                        style: const TextStyle(fontSize: 12)),
+                    if (known)
+                      Text(
+                          '进度：${comic.countsBytes ? '${(value! * 100).toStringAsFixed(1)}%' : '$done / $total 分片或页'}',
+                          style: const TextStyle(fontSize: 12)),
+                    if (comic.failureReason?.isNotEmpty == true)
+                      Text('失败原因：${comic.failureReason}',
+                          style: TextStyle(
+                              fontSize: 12, color: context.colorScheme.error)),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        if (failed || isPaused || canRetry)
+                          TextButton.icon(
+                            key: Key('download-item-retry-${comic.id}'),
+                            onPressed: () =>
+                                unawaited(manager.retrySingleItem(comic)),
+                            icon: const Icon(Icons.refresh, size: 16),
+                            label: Text(failed || canRetry ? '重试' : '立即下载'),
+                          ),
+                        TextButton(
+                          onPressed: () async {
+                            await manager.moveToFirst(comic);
+                            widget.onComicPositionChange();
+                          },
+                          child: const Text('优先下载'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
           ],
         ),
       ),

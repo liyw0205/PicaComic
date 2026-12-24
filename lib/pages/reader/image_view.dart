@@ -122,48 +122,51 @@ extension ImageExt on ComicReadingPage {
             fit: getFit(),
             controller: logic.photoViewControllers[index],
             errorBuilder: (_, error, s, retry) {
+              final brief = describeReaderImageError(error);
+              final textColor = logic.setting(81) == '1' ? Colors.white : null;
               return Center(
-                child: SizedBox(
-                  height: 300,
-                  width: 400,
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
                   child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Expanded(
-                        child: Center(
-                          child: Text(
-                            error.toString(),
-                            style: TextStyle(
-                                color: logic.setting(81) == '1'
-                                    ? Colors.white
-                                    : null),
-                            maxLines: 3,
+                      Icon(Icons.broken_image_outlined,
+                          size: 36, color: textColor),
+                      const SizedBox(height: 8),
+                      Text(
+                        brief,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: textColor, fontSize: 14),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 12,
+                        children: [
+                          TextButton.icon(
+                            onPressed: () {
+                              TapController.ignoreNextTap = true;
+                              retry();
+                            },
+                            icon: const Icon(Icons.refresh, size: 18),
+                            label: const Text('重试'),
                           ),
-                        ),
-                      ),
-                      const SizedBox(
-                        height: 4,
-                      ),
-                      MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: Listener(
-                          onPointerDown: (details) {
-                            TapController.ignoreNextTap = true;
-                            retry();
-                          },
-                          child: const SizedBox(
-                            width: 84,
-                            height: 36,
-                            child: Center(
-                              child: Text(
-                                "Retry",
-                                style: TextStyle(color: Colors.blue),
-                              ),
-                            ),
+                          TextButton.icon(
+                            onPressed: () async {
+                              TapController.ignoreNextTap = true;
+                              final provider = imageProvider;
+                              if (provider != null) {
+                                try {
+                                  await provider.evict();
+                                } catch (_) {}
+                              }
+                              retry();
+                            },
+                            icon: const Icon(Icons.autorenew, size: 18),
+                            label: const Text('清缓存重试'),
                           ),
-                        ),
-                      ),
-                      const SizedBox(
-                        height: 16,
+                        ],
                       ),
                     ],
                   ),

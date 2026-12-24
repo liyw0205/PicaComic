@@ -10,6 +10,8 @@ import 'package:pica_comic/network/download_progress.dart';
 import 'package:pica_comic/network/file_downloader.dart';
 import 'package:pica_comic/tools/download_residue_cleaner.dart';
 import 'package:pica_comic/network/download_queue_codec.dart';
+import 'package:pica_comic/tools/network_connectivity_probe.dart';
+import 'package:pica_comic/tools/source_health_checker.dart';
 
 import 'file_downloader_regression.dart';
 
@@ -419,7 +421,8 @@ void main() {
   group('DownloadQueueCodec', () {
     test('validates version and generation and restores matching paused ids',
         () {
-      expect(() => DownloadQueueCodec.decodeEnvelope('bad'), throwsFormatException);
+      expect(() => DownloadQueueCodec.decodeEnvelope('bad'),
+          throwsFormatException);
       expect(
           () => DownloadQueueCodec.decodeEnvelope({
                 'version': 99,
@@ -435,6 +438,57 @@ void main() {
       });
       expect(DownloadQueueCodec.generationOf(env), 42);
       expect(DownloadQueueCodec.restorePausedIds(env, ['a', 'c']), {'a', 'c'});
+    });
+  });
+
+  group('connectivity and source health probes', () {
+    test(
+        'NetworkConnectivityProbe classifies ok, cloudflare, blocked and timeout',
+        () async {
+      final results = await NetworkConnectivityProbe.probeAll(
+        fetcher: (uri) async {
+          if (uri.host.contains('missav')) {
+            return (
+              statusCode: 403,
+              body: '<script>window._cf_chl_opt=1</script>',
+              cfMitigated: null
+            );
+          }
+          if (uri.host.contains('jable')) {
+            throw Exception('timeout');
+          }
+          if (uri.host.contains('iwara')) {
+            return (statusCode: 429, body: '', cfMitigated: null);
+          }
+          return (statusCode: 200, body: '<html>ok</html>', cfMitigated: null);
+        },
+      );
+      final byName = {for (final r in results) r.name: r};
+      expect(byName['MissAV']!.status, 'cloudflare');
+      expect(byName['Jable']!.status, 'failed');
+      expect(byName['Iwara']!.status, 'blocked');
+      expect(byName['Picacg']!.status, 'ok');
+    });
+
+    test('SourceHealthChecker updates items and redacts report', () async {
+      final updates = <int>[];
+      final items = await SourceHealthChecker.runAll(
+        enabledKeys: ['missav', 'jable'],
+        probe: (item) async {
+          item.state = item.key == 'missav'
+              ? SourceHealthState.challenge
+              : SourceHealthState.healthy;
+          item.milliseconds = 123;
+          return item;
+        },
+        onUpdate: (list) => updates.add(list.length),
+      );
+      expect(items, hasLength(2));
+      expect(updates, isNotEmpty);
+      final report = SourceHealthChecker.formatReport(
+          items, 'http://user:secret@127.0.0.1:8080');
+      expect(report, isNot(contains('secret')));
+      expect(report, contains('MissAV'));
     });
   });
 }

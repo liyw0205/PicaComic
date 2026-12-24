@@ -98,6 +98,7 @@ class MainActivity: FlutterFragmentActivity() {
             when (call.method) {
                 "getProxy" -> res.success(getProxy())
                 "isVpnActive" -> res.success(isVpnActive())
+                "isOnWifi" -> res.success(isOnWifi())
                 else -> res.notImplemented()
             }
         }
@@ -320,6 +321,17 @@ class MainActivity: FlutterFragmentActivity() {
             false
         }
     }
+    private fun isOnWifi(): Boolean {
+        return try {
+            val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
 }
 
 class VolumeListen{

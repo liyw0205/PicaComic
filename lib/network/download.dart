@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
@@ -882,6 +883,73 @@ class DownloadManager with _DownloadDb implements Listenable {
     return id;
   }
 
+  bool get wifiOnlyEnabled =>
+      appdata.settings.length > 112 && appdata.settings[112] == '1';
+
+  @visibleForTesting
+  Future<bool> Function()? wifiChecker;
+
+  Future<bool> isCurrentlyOnWifi() async {
+    if (wifiChecker != null) return wifiChecker!();
+    if (!App.isAndroid) return true;
+    try {
+      final value =
+          await const MethodChannel('com.github.pacalini.pica_comic/proxy')
+              .invokeMethod<bool>('isOnWifi')
+              .timeout(const Duration(seconds: 2));
+      return value == true;
+    } catch (_) {
+      // If platform channel unavailable, do not block downloads.
+      return true;
+    }
+  }
+
+  Future<void> retrySingleItem(DownloadingItem item) async {
+    if (!downloading.any((q) => identical(q, item))) return;
+    _pausedItemIds.remove(item.id);
+    item.failureReason = null;
+    _error = false;
+    _recentAutoSkips.clear();
+    _batchSummarySent = false;
+    _promoteNextRunnableItem(prefer: item);
+    if (isDownloading) {
+      await pause();
+    }
+    start();
+  }
+
+  void _recordBatchCompletion() {
+    _completedBatchCount++;
+    _maybeNotifyBatchSummary();
+  }
+
+  void _maybeNotifyBatchSummary() {
+    final remaining = downloading.isNotEmpty;
+    final activeOrRunnable = isDownloading &&
+        downloading.any((item) => !_pausedItemIds.contains(item.id));
+    if (!remaining &&
+        !_batchSummarySent &&
+        (_completedBatchCount > 0 || _failedBatchCount > 0)) {
+      _batchSummarySent = true;
+      final ok = _completedBatchCount;
+      final fail = _failedBatchCount;
+      _completedBatchCount = 0;
+      _failedBatchCount = 0;
+      unawaited(notifications.sendUnimportantNotification('下载队列已结束'.tl,
+          fail > 0 ? '完成 $ok 个，失败 $fail 个，点击查看详情'.tl : '已完成 $ok 个任务'.tl));
+    } else if (!activeOrRunnable &&
+        _failedBatchCount > 0 &&
+        !_batchSummarySent) {
+      _batchSummarySent = true;
+      final ok = _completedBatchCount;
+      final fail = _failedBatchCount;
+      _completedBatchCount = 0;
+      _failedBatchCount = 0;
+      unawaited(notifications.sendUnimportantNotification(
+          '下载已暂停（有失败任务）'.tl, '完成 $ok 个，失败 $fail 个'.tl));
+    }
+  }
+
   ///当一个下载任务完成时, 调用此函数
   Future<void> _onFinish() async {
     final task = downloading.firstOrNull;
@@ -902,6 +970,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       rethrow;
     }
     StateController.findOrNull<DownloadPageLogic>()?.refresh();
+    _recordBatchCompletion();
     _promoteNextRunnableItem();
     final front = downloading.firstOrNull;
     if (front == null || _pausedItemIds.contains(front.id)) {
@@ -909,6 +978,21 @@ class DownloadManager with _DownloadDb implements Listenable {
       await refreshDownloadNotification();
     } else if (isDownloading &&
         controlGeneration == _downloadControlGeneration) {
+      unawaited(_startFrontAfterWifiCheck(front));
+    }
+    _maybeNotifyBatchSummary();
+  }
+
+  Future<void> _startFrontAfterWifiCheck(DownloadingItem front) async {
+    if (wifiOnlyEnabled) {
+      final onWifi = await isCurrentlyOnWifi();
+      if (!onWifi && isDownloading) {
+        await _pauseInternal();
+        notifyListeners();
+        return;
+      }
+    }
+    if (isDownloading && identical(downloading.firstOrNull, front)) {
       front.start();
     }
   }
@@ -942,6 +1026,9 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///出现错误时调用此函数
   final List<DateTime> _recentAutoSkips = [];
+  int _completedBatchCount = 0;
+  int _failedBatchCount = 0;
+  bool _batchSummarySent = false;
 
   bool get _autoSkipBudgetAvailable {
     final now = DateTime.now();
@@ -953,6 +1040,7 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   Future<void> _onError() async {
+    _failedBatchCount++;
     final failedItem = downloading.firstOrNull;
     if (continueOnItemError && failedItem != null && _autoSkipBudgetAvailable) {
       // Keep the failing task in the queue as individually paused so its
@@ -991,6 +1079,28 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///开始或继续下载
   void start() {
+    if (wifiOnlyEnabled) {
+      unawaited(_enforceWifiBeforeStart());
+      return;
+    }
+    _startInternal();
+  }
+
+  Future<void> _enforceWifiBeforeStart() async {
+    final onWifi = await isCurrentlyOnWifi();
+    if (wifiOnlyEnabled && !onWifi) {
+      Log.info(
+          'Download', 'Wi-Fi-only mode: download start deferred until Wi-Fi');
+      isDownloading = false;
+      notifyListeners();
+      return;
+    }
+    _startInternal();
+  }
+
+  void _startInternal() {
+    _batchSummarySent = false;
+    _failedBatchCount = 0;
     if (_lifecycleOperation != null) {
       if (_preserveLifecycleEnqueues) {
         _startRequestedAfterLifecycle = true;

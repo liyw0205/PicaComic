@@ -545,6 +545,7 @@ class ComicReadingPage extends StatelessWidget {
       } else {
         logic.urls = res.data;
         logic.refreshTranslations();
+        _scheduleNextChapterPrefetch(logic, readingData, chapter);
       }
       logic.isLoading = false;
       logic.update();
@@ -940,4 +941,48 @@ class ComicReadingPage extends StatelessWidget {
     }
     return null;
   }
+}
+
+void _scheduleNextChapterPrefetch(
+    dynamic logic, ReadingData readingData, int currentChapter) {
+  if (!readingData.hasEp) return;
+  final total =
+      readingData.eps?.length ?? readingData.chapterReadScope?.length ?? 0;
+  if (total <= 0 || currentChapter >= total) return;
+  final preloadSetting = int.tryParse(logic.setting(28) as String) ?? 0;
+  if (preloadSetting <= 0) return;
+  final nextChapter = currentChapter + 1;
+  if (readingData.downloaded && readingData.checkEpDownloaded(nextChapter)) {
+    return;
+  }
+  final expectedGeneration = logic.loadGeneration as int;
+  final expectedOrder = logic.order as int;
+  Timer(const Duration(seconds: 3), () async {
+    if (logic.loadGeneration != expectedGeneration ||
+        logic.order != expectedOrder ||
+        logic.isLoading == true) {
+      return;
+    }
+    try {
+      final res = await readingData.loadEp(nextChapter);
+      if (res.error) return;
+      if (logic.loadGeneration != expectedGeneration ||
+          logic.order != expectedOrder) {
+        return;
+      }
+      final urls = res.data;
+      final limit = urls.length < 5 ? urls.length : 5;
+      for (var i = 0; i < limit; i++) {
+        if (logic.loadGeneration != expectedGeneration ||
+            logic.order != expectedOrder) {
+          return;
+        }
+        final stream = readingData.loadImageNetwork(nextChapter, i, urls[i]);
+        await for (final progress in stream) {
+          if (progress.currentBytes == progress.expectedBytes) break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      }
+    } catch (_) {}
+  });
 }

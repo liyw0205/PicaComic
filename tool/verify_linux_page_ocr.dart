@@ -73,7 +73,11 @@ Future<void> ensureLinuxOcrModels(Directory directory,
         }
         await part.rename(file.path);
       } finally {
-        if (await part.exists()) await part.delete();
+        try {
+          await part.delete();
+        } on FileSystemException {
+          // Cleanup must not mask the download/verification error above.
+        }
       }
     }
   } finally {

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
 import 'package:flutter/material.dart';
+import 'package:pica_comic/tools/translations.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/components/components.dart';
@@ -449,6 +450,14 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     if (_activeSubtitleText != previous) setState(() {});
   }
 
+  void _cycleSpeed() {
+    final speeds = MissAvPlaybackStore.speeds;
+    final idx = speeds.indexWhere((s) => (s - _preferences.speed).abs() < 0.01);
+    final next = speeds[(idx + 1) % speeds.length];
+    _setSpeed(next);
+    showToast(message: '倍速 ${next}x');
+  }
+
   Widget _moreMenu({bool fullscreen = false}) => PopupMenuButton<String>(
       tooltip: '更多',
       onSelected: (value) {
@@ -458,6 +467,12 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
           _retry();
         } else if (value == 'fullscreen') {
           _fullscreenChanged(true);
+        } else if (value == 'rewind') {
+          unawaited(_playerCommand('seek', -10.0));
+        } else if (value == 'forward') {
+          unawaited(_playerCommand('seek', 10.0));
+        } else if (value == 'speedCycle') {
+          _cycleSpeed();
         }
       },
       itemBuilder: (_) => [
@@ -470,6 +485,26 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
                 child: ListTile(
                     leading: Icon(Icons.closed_caption_outlined),
                     title: Text('字幕设置'))),
+            if (_ready && _hasMedia) ...[
+              PopupMenuItem(
+                  value: 'rewind',
+                  child: ListTile(
+                      dense: true,
+                      leading: Icon(Icons.replay_10),
+                      title: Text('快退 10 秒'.tl))),
+              PopupMenuItem(
+                  value: 'forward',
+                  child: ListTile(
+                      dense: true,
+                      leading: Icon(Icons.forward_10),
+                      title: Text('快进 10 秒'.tl))),
+              PopupMenuItem(
+                  value: 'speedCycle',
+                  child: ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.speed),
+                      title: Text('切换倍速（当前 ${_preferences.speed}x）'.tl))),
+            ],
             if (!fullscreen) ...[
               const PopupMenuDivider(),
               const PopupMenuItem(
@@ -926,7 +961,22 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
                     style: _videoTitleStyle(context),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis),
-                actions: [_moreMenu()]),
+                actions: [
+                    if (_ready && _hasMedia) ...[
+                      IconButton(
+                          key: const Key('missav-player-speed'),
+                          tooltip: '切换倍速',
+                          icon: Text('${_preferences.speed}x',
+                              style: const TextStyle(fontSize: 13)),
+                          onPressed: _cycleSpeed),
+                      IconButton(
+                          key: const Key('missav-player-fullscreen'),
+                          tooltip: '全屏',
+                          icon: const Icon(Icons.fullscreen),
+                          onPressed: () => _fullscreenChanged(true)),
+                    ],
+                    _moreMenu()
+                  ]),
         body: SafeArea(
             top: !_fullscreen,
             bottom: !_fullscreen,
@@ -968,6 +1018,29 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
                     top: 8,
                     right: 8,
                     child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      if (_ready && _hasMedia) ...[
+                        IconButton(
+                            key: const Key('missav-fs-rewind'),
+                            tooltip: '快退 10 秒',
+                            icon: const Icon(Icons.replay_10,
+                                color: Colors.white),
+                            onPressed: () =>
+                                unawaited(_playerCommand('seek', -10.0))),
+                        IconButton(
+                            key: const Key('missav-fs-forward'),
+                            tooltip: '快进 10 秒',
+                            icon: const Icon(Icons.forward_10,
+                                color: Colors.white),
+                            onPressed: () =>
+                                unawaited(_playerCommand('seek', 10.0))),
+                        TextButton(
+                            key: const Key('missav-fs-speed'),
+                            onPressed: _cycleSpeed,
+                            child: Text('${_preferences.speed}x',
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold))),
+                      ],
                       _moreMenu(fullscreen: true),
                       IconButton.filledTonal(
                           tooltip: '退出全屏',

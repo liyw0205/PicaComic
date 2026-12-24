@@ -206,3 +206,27 @@ class _DisplayImageCompleter extends ImageStreamCompleter {
     }
   }
 }
+
+/// Human-readable short reason for a failed reader page, avoiding long
+/// exception strings or raw stack traces on the page canvas.
+String describeReaderImageError(Object? error) {
+  final text = error?.toString().toLowerCase() ?? '';
+  if (text.contains('timed out') || text.contains('timeout')) {
+    return '加载超时，请检查网络或代理后重试';
+  }
+  if (text.contains('403') ||
+      text.contains('401') ||
+      text.contains('expired')) {
+    return '图片链接失效或被拒绝（403/401），建议清缓存重试';
+  }
+  if (text.contains('429')) {
+    return '请求过于频繁（429），请稍后重试';
+  }
+  if (text.contains('404')) {
+    return '图片来源不存在（404）';
+  }
+  if (text.contains('certificate') || text.contains('handshake')) {
+    return '安全证书校验失败，请检查网络代理';
+  }
+  return '图片加载失败，请重试或清缓存重试';
+}

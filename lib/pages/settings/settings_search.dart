@@ -371,6 +371,8 @@ final _settingsSearchIndex = <SettingsSearchEntry>[
   SettingsSearchEntry(
       title: "清理下载残留", category: 5, keywords: ["分片", "临时文件", "残留"]),
   SettingsSearchEntry(
+      title: "仅在 Wi-Fi 下下载", category: 5, keywords: ["Wi-Fi", "流量", "网络"]),
+  SettingsSearchEntry(
       title: "单个下载失败不暂停队列", category: 5, keywords: ["下载失败", "继续下载", "队列"]),
 
   const SettingsSearchEntry(title: "删除所有数据", category: 5),
@@ -402,6 +404,8 @@ final _settingsSearchIndex = <SettingsSearchEntry>[
   // Network
   const SettingsSearchEntry(
       title: "设置代理", category: 6, keywords: ["HTTP", "SOCKS5"]),
+  const SettingsSearchEntry(
+      title: "源健康自检", category: 6, keywords: ["检测", "视频源"]),
   const SettingsSearchEntry(
       title: "VPN自动切换", category: 6, keywords: ["代理", "VPN"]),
   const SettingsSearchEntry(

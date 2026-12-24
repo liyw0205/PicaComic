@@ -35,6 +35,8 @@ class _ProxySettingDialogState extends State<ProxySettingDialog> {
   var fullAddressEdited = false;
   var testingAvailable = false;
   var testingQuality = false;
+  var testingSources = false;
+  String? sourcesResult;
   String? availableResult;
   String? qualityResult;
 
@@ -240,6 +242,62 @@ class _ProxySettingDialogState extends State<ProxySettingDialog> {
       return (ms: null, error: message);
     } finally {
       client.close(force: true);
+    }
+  }
+
+  Future<({int statusCode, String body, String? cfMitigated})>
+      _fetchSourceViaProxy(AppProxyConfig config, Uri url) async {
+    final overrides = ProxyHttpOverrides(config.proxyRule, config);
+    final client = overrides.createHttpClient(null);
+    try {
+      final request =
+          await client.getUrl(url).timeout(const Duration(seconds: 8));
+      request.headers.set(HttpHeaders.userAgentHeader, webUA);
+      request.headers.set(HttpHeaders.acceptHeader, "text/html,*/*");
+      request.followRedirects = true;
+      final response =
+          await request.close().timeout(const Duration(seconds: 8));
+      final body = await response
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join()
+          .timeout(const Duration(seconds: 5));
+      final cf = response.headers.value('cf-mitigated');
+      return (statusCode: response.statusCode, body: body, cfMitigated: cf);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _testAllSources() async {
+    final config = await _testConfig();
+    if (!mounted) return;
+    if (config == null) {
+      _showInvalidTestProxy();
+      return;
+    }
+    setState(() {
+      testingSources = true;
+      sourcesResult = null;
+    });
+    try {
+      final results = await NetworkConnectivityProbe.probeAll(
+        fetcher: (uri) => _fetchSourceViaProxy(config, uri),
+      );
+      if (!mounted) return;
+      final okCount = results.where((r) => r.isOk).length;
+      final summary = results.map((r) {
+        final tag = r.status == 'cloudflare'
+            ? '盾'
+            : (r.isOk ? '${r.milliseconds}ms' : '失败');
+        return '${r.name}: $tag';
+      }).join('  ');
+      setState(() {
+        sourcesResult = '$okCount/${results.length} 直连可达（不含 CF 盾）\n$summary';
+      });
+    } catch (_) {
+      if (mounted) setState(() => sourcesResult = '测试失败'.tl);
+    } finally {
+      if (mounted) setState(() => testingSources = false);
     }
   }
 
@@ -496,9 +554,28 @@ class _ProxySettingDialogState extends State<ProxySettingDialog> {
                           ? "质量测试".tl
                           : "${"质量测试".tl}: $qualityResult"),
                     ),
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      key: const Key('proxy-source-probe-button'),
+                      onPressed: testingSources ? null : _testAllSources,
+                      icon: testingSources
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.public),
+                      label: Text('各源测速'.tl),
+                    ),
                   ],
                 ),
               ),
+              if (sourcesResult != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(sourcesResult!,
+                      style: const TextStyle(fontSize: 12)),
+                ),
             ],
           ),
         ),

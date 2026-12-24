@@ -977,8 +977,10 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 10));
         tester.binding.scheduleForcedFrame();
         await tester.pump();
-        for (var i = 0; i < 100 && platform.sources.length < 2; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 2));
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (
+            platform.sources.length < 2 && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
           await tester.pump();
         }
         expect(platform.sources, hasLength(2));

@@ -44,6 +44,8 @@ import '../../foundation/reader_settings.dart';
 import '../../network/cookie_jar.dart';
 import '../../network/download.dart';
 import '../../tools/download_residue_cleaner.dart';
+import '../../tools/network_connectivity_probe.dart';
+import 'source_health_panel.dart';
 import '../../network/eh_network/eh_main_network.dart';
 import '../../network/eh_network/tag_settings.dart';
 import '../../network/eh_network/tag_stack.dart';
@@ -702,6 +704,17 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           value: appdata.settings.length <= 111 || appdata.settings[111] != '0',
           onChanged: (value) {
             appdata.settings[111] = value ? '1' : '0';
+            unawaited(appdata.updateSettings());
+            setState(() {});
+          },
+        ),
+        SwitchListTile(
+          key: const Key('download-wifi-only'),
+          title: Text('仅在 Wi-Fi 下下载'.tl),
+          subtitle: Text('离开 Wi-Fi 时自动暂停下载队列，回到 Wi-Fi 后手动继续'.tl),
+          value: appdata.settings.length > 112 && appdata.settings[112] == '1',
+          onChanged: (value) {
+            appdata.settings[112] = value ? '1' : '0';
             unawaited(appdata.updateSettings());
             setState(() {});
           },

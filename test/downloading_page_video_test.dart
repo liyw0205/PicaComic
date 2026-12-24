@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:pica_comic/pages/reader/reader_image_display.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -273,4 +274,43 @@ void main() {
         ..clearLiveImages();
     });
   }
+
+  test('reader image error description classifies common failure reasons', () {
+    expect(describeReaderImageError('connection timed out'), contains('超时'));
+    expect(
+        describeReaderImageError('DioException status:403'), contains('403'));
+    expect(describeReaderImageError('HTTP 429 too many'), contains('429'));
+    expect(describeReaderImageError('socket closed'), contains('重试'));
+  });
+
+  testWidgets('download tile expands to show byte summary and retry action',
+      (tester) async {
+    final item = _ProgressItem(
+        total: 100, downloaded: 25, speed: 10, id: 'expand-item-test')
+      ..failureReason = '需 CF 验证后重试';
+    final manager = DownloadManager();
+    final previous = List<DownloadingItem>.of(manager.downloading);
+    final wasDownloading = manager.isDownloading;
+    manager.downloading
+      ..clear()
+      ..add(item);
+    manager.isDownloading = false;
+    addTearDown(() {
+      manager.downloading
+        ..clear()
+        ..addAll(previous);
+      manager.isDownloading = wasDownloading;
+    });
+    await _primeCover(tester);
+    await tester.pumpWidget(const MaterialApp(home: DownloadingPage()));
+    expect(find.byKey(Key('download-item-retry-${item.id}')), findsNothing);
+    await tester.tap(find.byKey(Key('download-item-toggle-${item.id}')).first,
+        warnIfMissed: false);
+    // Tap on card area (title) to expand details
+    await tester.tap(find.text(item.title).first);
+    await tester.pump();
+    expect(find.byKey(Key('download-item-retry-${item.id}')), findsOneWidget);
+    expect(find.textContaining('失败原因'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
 }

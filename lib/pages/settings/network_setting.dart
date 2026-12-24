@@ -48,6 +48,15 @@ class _NetworkSettingsState extends State<NetworkSettings> {
           },
         ),
         ListTile(
+          key: const Key('source-health-entry'),
+          leading: const Icon(Icons.monitor_heart_outlined),
+          title: Text("源健康自检".tl),
+          subtitle: Text("一键检测各源可达性、Cloudflare 验证与解析状态".tl),
+          trailing: const Icon(Icons.arrow_right),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => const SourceHealthPanel())),
+        ),
+        ListTile(
           leading: const Icon(Icons.vpn_key),
           title: Text("VPN自动切换".tl),
           subtitle: Text("检测到 VPN 时自动关闭代理，断开后恢复".tl),
