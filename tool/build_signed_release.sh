@@ -191,7 +191,12 @@ for abi in abis:
         ['/root/workspace/pica-build-bin/aapt2', 'dump', 'badging', str(src)],
         capture_output=True, text=True)
     line = badging.stdout.splitlines()[0]
-    assert "versionCode='4478'" in line and "versionName='5.0.5'" in line, line
+    import re as _re
+    pub = (root / 'pubspec.yaml').read_text()
+    vm = _re.search(r'^version:\s*([0-9.]+)\+(\d+)', pub, _re.M)
+    assert vm, 'Cannot read version from pubspec.yaml'
+    expected_name, expected_code = vm.group(1), vm.group(2)
+    assert f"versionCode='{expected_code}'" in line and f"versionName='{expected_name}'" in line, line
 
     shutil.copyfile(src, dst)
     def sha(path):
