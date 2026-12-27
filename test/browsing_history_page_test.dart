@@ -10,6 +10,7 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/pages/history_page.dart';
@@ -154,7 +155,52 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.count(browsing: true), 0);
     expect(store.findSync('read')!.page, 17);
-    expect(find.text('没有找到漫画'), findsOneWidget);
+    expect(find.text('暂无记录'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('history filter separates comics and videos evenly',
+      (tester) async {
+    await tester.runAsync(() async {
+      await store.addBrowsingHistory(History(
+          const HistoryType(missavSourceId),
+          DateTime(2026, 1, 2),
+          'Video record',
+          '',
+          'video-cover',
+          0,
+          0,
+          'video-target'));
+    });
+    await open(tester);
+    expect(find.text('浏览记录(3)'), findsOneWidget);
+    expect(find.text('Unread comic'), findsOneWidget);
+    expect(find.text('Video record'), findsOneWidget);
+    await tester.tap(find.text('视频'));
+    await tester.pumpAndSettle();
+    expect(find.text('Video record'), findsOneWidget);
+    expect(find.text('Unread comic'), findsNothing);
+    expect(find.text('Read comic'), findsNothing);
+    expect(find.text('浏览记录(1)'), findsOneWidget);
+    await tester.tap(find.text('漫画'));
+    await tester.pumpAndSettle();
+    expect(find.text('Video record'), findsNothing);
+    expect(find.text('Unread comic'), findsOneWidget);
+    expect(find.text('Read comic'), findsOneWidget);
+    expect(find.text('浏览记录(2)'), findsOneWidget);
+    await tester.tap(find.text('全部'));
+    await tester.pumpAndSettle();
+    expect(find.text('Video record'), findsOneWidget);
+    expect(find.text('Unread comic'), findsOneWidget);
+    expect(find.text('浏览记录(3)'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    await open(tester, browsing: false);
+    expect(find.text('历史记录(1)'), findsOneWidget);
+    expect(find.byKey(const Key('history-kind-filter')), findsOneWidget);
+    expect(find.text('全部'), findsOneWidget);
+    expect(find.text('漫画'), findsOneWidget);
+    expect(find.text('视频'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

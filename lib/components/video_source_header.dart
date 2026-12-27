@@ -120,34 +120,71 @@ class VideoSourceFilterButton<T> extends StatelessWidget {
         button: true,
         label: label,
         value: options[value] ?? label,
-        child: InkWell(
+        child: Material(
+          color: isOpen
+              ? colors.primaryContainer.withOpacity(0.6)
+              : colors.surfaceContainerHighest.withOpacity(0.4),
           borderRadius: BorderRadius.circular(6),
-          onTap: onPressed,
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 36),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            decoration: BoxDecoration(
-              border: Border.all(color: colors.outlineVariant),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(icon, size: 16, color: colors.onSurfaceVariant),
-              const SizedBox(width: 4),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 120),
-                child: Text(options[value] ?? label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: textStyle),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onPressed,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 34, maxHeight: 34),
+              padding: const EdgeInsets.symmetric(horizontal: 9),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(6),
               ),
-              Icon(isOpen ? Icons.arrow_drop_up : Icons.arrow_drop_down,
-                  size: 18, color: colors.onSurfaceVariant),
-            ]),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(icon, size: 15, color: colors.primary),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 116),
+                    child: Text(options[value] ?? label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textStyle?.copyWith(
+                          fontWeight: FontWeight.w500,
+                          color: colors.onSurface,
+                        )),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Icon(isOpen ? Icons.expand_less : Icons.expand_more,
+                    size: 16, color: colors.onSurfaceVariant),
+              ]),
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+class VideoSourceLabeledMenu<T> extends StatelessWidget {
+  const VideoSourceLabeledMenu({
+    required this.options,
+    required this.selected,
+    required this.onSelected,
+    required this.icon,
+    this.label,
+    super.key,
+  });
+
+  final Map<T, String> options;
+  final T selected;
+  final ValueChanged<T> onSelected;
+  final IconData icon;
+  final String? label;
+
+  @override
+  Widget build(BuildContext context) => VideoSourceFilterButton<T>(
+        label: label ?? options[selected] ?? '',
+        icon: icon,
+        value: selected,
+        options: options,
+        onSelected: onSelected,
+      );
 }
 
 class VideoSourceExpandMenu<T> extends StatelessWidget {
@@ -416,6 +453,81 @@ class _VideoSourceFiltersMenuState extends State<VideoSourceFiltersMenu> {
   }
 }
 
+/// Compact, horizontally scrollable text tabs for in-source sections such as
+/// 最近更新 / 热门 / 新片. Selecting an item updates the source page in place.
+class SourceSectionChips<T> extends StatelessWidget {
+  const SourceSectionChips({
+    required this.options,
+    required this.selected,
+    required this.onSelected,
+    super.key,
+  });
+
+  final Map<T, String> options;
+  final T selected;
+  final ValueChanged<T> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final entry in options.entries)
+            Builder(builder: (context) {
+              final isSelected = entry.key == selected;
+              return Semantics(
+                button: true,
+                selected: isSelected,
+                label: entry.value,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () {
+                    if (!isSelected) onSelected(entry.key);
+                  },
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          entry.value,
+                          maxLines: 1,
+                          softWrap: false,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight:
+                                isSelected ? FontWeight.w600 : FontWeight.w400,
+                            color: isSelected
+                                ? colors.primary
+                                : colors.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          width: isSelected ? 20 : 0,
+                          height: 3,
+                          decoration: BoxDecoration(
+                            color: colors.primary,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+}
+
 class WrappingSourceTabs<T> extends StatelessWidget {
   const WrappingSourceTabs(
       {required this.labels,
@@ -453,4 +565,151 @@ class WrappingSourceTabs<T> extends StatelessWidget {
           ],
         ),
       );
+}
+
+/// One-row in-source section selector: leading items use plain text with an
+/// underline on the selected one (matching Jable's tabs), while overflow
+/// options fold into a trailing icon button that opens the grid popup.
+/// Optional [trailing] widgets (e.g. sort button) share this single row.
+class SourceQuickSelectBar<T> extends StatelessWidget {
+  const SourceQuickSelectBar({
+    required this.options,
+    required this.selected,
+    required this.onSelected,
+    this.maxInline = 3,
+    this.icon = Icons.expand_more,
+    this.menuKey,
+    this.trailing,
+    this.padding = const EdgeInsets.symmetric(horizontal: 12),
+    super.key,
+  });
+
+  final Map<T, String> options;
+  final T selected;
+  final ValueChanged<T> onSelected;
+  final int maxInline;
+  final IconData icon;
+  final Key? menuKey;
+  final Widget? trailing;
+  final EdgeInsetsGeometry padding;
+
+  List<MapEntry<T, String>> get _inlineEntries {
+    final entries = options.entries.toList();
+    final head = entries.take(maxInline).toList();
+    final selectedEntry = entries.where((e) => e.key == selected).firstOrNull;
+    if (selectedEntry != null && !head.any((e) => e.key == selected)) {
+      // Show the selected non-head option in the last inline slot so users
+      // always see what they picked.
+      if (head.length >= maxInline && maxInline > 0) {
+        head[maxInline - 1] = selectedEntry;
+      } else {
+        head.add(selectedEntry);
+      }
+    }
+    return head;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final inline = _inlineEntries;
+    final inlineKeys = {for (final e in inline) e.key};
+    final overflowOptions = Map.fromEntries(
+        options.entries.where((e) => !inlineKeys.contains(e.key)));
+    final hasOverflow = overflowOptions.isNotEmpty;
+    final selectedInOverflow = overflowOptions.containsKey(selected);
+
+    return Padding(
+      padding: padding,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 42),
+        child: Row(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final entry in inline)
+                      Semantics(
+                        button: true,
+                        selected: entry.key == selected,
+                        label: entry.value,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: () {
+                            if (entry.key != selected) onSelected(entry.key);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 9, vertical: 6),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  entry.value,
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: entry.key == selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                    color: entry.key == selected
+                                        ? colors.primary
+                                        : colors.onSurfaceVariant,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                AnimatedContainer(
+                                  duration: const Duration(milliseconds: 160),
+                                  width: entry.key == selected ? 18 : 0,
+                                  height: 2.5,
+                                  decoration: BoxDecoration(
+                                    color: colors.primary,
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            // The overflow trigger stays pinned on the right and never
+            // scrolls off-screen even when inline labels are wide.
+            if (hasOverflow)
+              VideoSourceGridMenu<T>(
+                key: menuKey,
+                label: '全部选项',
+                options: overflowOptions,
+                selected: selected,
+                onSelected: onSelected,
+                buttonBuilder: (context, onPressed, isOpen) => IconButton(
+                  key: const Key('source-quick-more'),
+                  tooltip: '更多',
+                  onPressed: onPressed,
+                  visualDensity: VisualDensity.compact,
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(32, 32),
+                    fixedSize: const Size(32, 32),
+                    foregroundColor: selectedInOverflow || isOpen
+                        ? colors.primary
+                        : colors.onSurfaceVariant,
+                  ),
+                  icon: Icon(isOpen ? Icons.expand_less : icon, size: 20),
+                ),
+              ),
+            if (trailing != null) ...[
+              const SizedBox(width: 8),
+              trailing!,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }

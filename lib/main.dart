@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:pica_comic/network/iwara/iwara_web_bridge.dart';
 
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:dynamic_color/dynamic_color.dart';
@@ -420,7 +421,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
               );
             };
             if (widget != null) {
-              widget = OverlayWidget(widget);
+              widget = IwaraWebBridgeHost(child: OverlayWidget(widget));
               if (App.isDesktop) {
                 widget = AppShortcuts(
                   child: WindowFrame(widget),

@@ -1,6 +1,6 @@
 part of 'components.dart';
 
-class NetworkError extends StatelessWidget {
+class NetworkError extends StatefulWidget {
   const NetworkError({
     super.key,
     required this.message,
@@ -15,8 +15,65 @@ class NetworkError extends StatelessWidget {
   final bool withAppbar;
 
   @override
+  State<NetworkError> createState() => _NetworkErrorState();
+}
+
+class _NetworkErrorState extends State<NetworkError> {
+  final _retryOwner = Object();
+  Uri? _challengeUri;
+  late final DateTime _mountedAt = DateTime.now();
+
+  @override
+  void initState() {
+    super.initState();
+    _registerChallenge();
+  }
+
+  @override
+  void didUpdateWidget(covariant NetworkError oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.message != widget.message ||
+        oldWidget.retry != widget.retry) {
+      _releaseChallenge();
+      _registerChallenge();
+    }
+  }
+
+  void _registerChallenge() {
+    final message = widget.message;
+    final exception = CloudflareException.fromString(message);
+    if (exception == null) return;
+    // Error widgets often mount while the root overlay is already building.
+    // Register after that frame rather than notifying its ancestor mid-build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.message != message) return;
+      final center = CloudflareChallengeCenter.instance;
+      center.enqueue(exception, pageErrorSince: _mountedAt);
+      final uri = Uri.parse(exception.url);
+      _challengeUri = uri;
+      center.bindRetry(uri, _retryOwner, () {
+        if (mounted && widget.message == message) widget.retry?.call();
+      });
+    });
+  }
+
+  void _releaseChallenge() {
+    final uri = _challengeUri;
+    if (uri != null) {
+      CloudflareChallengeCenter.instance.releaseRetry(uri, _retryOwner);
+      _challengeUri = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _releaseChallenge();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    var cfe = CloudflareException.fromString(message);
+    var cfe = CloudflareException.fromString(widget.message);
     Widget body = Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -28,28 +85,31 @@ class NetworkError extends StatelessWidget {
           const SizedBox(
             height: 4,
           ),
-          Text(
-            cfe == null ? message : "需要进行Cloudflare验证".tl,
-            textAlign: TextAlign.center,
-            maxLines: 3,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Text(
+              cfe == null ? widget.message : "需要完成 Cloudflare 验证后重试".tl,
+              textAlign: TextAlign.center,
+              maxLines: 3,
+            ),
           ),
-          if (retry != null)
+          if (widget.retry != null && cfe == null)
             const SizedBox(
               height: 4,
             ),
-          if (retry != null)
-            if (cfe != null)
-              FilledButton(
-                onPressed: () => unawaited(passCloudflare(
-                    CloudflareException.fromString(message)!, retry!)),
-                child: Text('继续'.tl),
-              )
-            else
-              FilledButton(onPressed: retry, child: Text('重试'.tl))
+          if (widget.retry != null && cfe == null)
+            FilledButton(onPressed: widget.retry, child: Text('重试'.tl)),
+          if (cfe != null)
+            FilledButton(
+              key: const Key('cloudflare-inline-verify'),
+              onPressed: () =>
+                  unawaited(passCloudflare(cfe, widget.retry ?? () {})),
+              child: Text("验证并重试".tl),
+            ),
         ],
       ),
     );
-    if (withAppbar) {
+    if (widget.withAppbar) {
       body = Column(
         children: [
           const Appbar(title: Text("")),

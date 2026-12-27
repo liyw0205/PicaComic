@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart'
@@ -78,7 +76,9 @@ class IwaraNetwork implements VideoPlaybackSource {
   /// page also applies to Dio requests. Using a desktop Chrome UA here while
   /// the verification page reports an Android WebView UA leaves the two sides
   /// with different fingerprints, so the clearance never helps.
-  static Future<String> _userAgent() async {
+  /// User agent shared by Dio, the hidden bridge and Cloudflare verification.
+  /// A clearance cookie is bound to this browser fingerprint.
+  static Future<String> userAgent() async {
     final cached = _defaultUserAgent;
     if (cached != null && cached.isNotEmpty) return cached;
     try {
@@ -91,60 +91,37 @@ class IwaraNetwork implements VideoPlaybackSource {
   }
 
   static Future<Map<String, String>> _apiHeaders() async => {
-        'User-Agent': await _userAgent(),
+        'User-Agent': await userAgent(),
         'Accept': 'application/json, text/plain, */*',
         'Origin': iwaraBaseUrl,
         'Referer': '$iwaraBaseUrl/',
         'X-Site': iwaraSiteHost,
       };
 
-  /// Retry a challenge-shaped response once through a plain HTTP request.
-  ///
-  /// Iwara's edge occasionally reports `cf-mitigated: challenge` or a bare
-  /// 403 for a request that succeeds right after; those are transient rate
-  /// limits, not real challenges, so a quick retry avoids a pointless
-  /// verification page. Real challenges keep failing and fall through.
-  static Future<Res<String>?> _retryChallenge(
-      Uri uri, Map<String, String> headers, CancelToken? cancelToken) async {
-    if (cancelToken?.isCancelled == true) return null;
-    await Future<void>.delayed(const Duration(milliseconds: 600));
-    final dio = logDio(BaseOptions(
-      responseType: ResponseType.plain,
-      extra: {
-        'sourceKey': iwaraKey,
-        CookieManagerSql.responseGuardKey: () => cancelToken?.isCancelled != true,
-      },
-      connectTimeout: const Duration(seconds: 20),
-      receiveTimeout: const Duration(seconds: 30),
-      validateStatus: (status) => status != null && status < 600,
-      headers: headers,
-    ));
-    final jar = SingleInstanceCookieJar.instance;
-    if (jar != null) dio.interceptors.add(CookieManagerSql(jar));
-    try {
-      final response = await dio.get<String>(uri.toString(),
-          cancelToken: cancelToken);
-      final status = response.statusCode ?? 0;
-      final body = response.data ?? '';
-      final mitigated = response.headers['cf-mitigated']?.any(
-              (value) => value.toLowerCase().contains('challenge')) ==
-          true;
-      if (status >= 200 &&
-          status < 300 &&
-          !mitigated &&
-          !IwaraParser.isChallengeOrHtml(body)) {
-        Log.info('Iwara', 'Challenge retry succeeded for ${uri.path}');
-        return Res(body);
-      }
-      return null;
-    } on DioException catch (error) {
-      if (error.type == DioExceptionType.cancel) return null;
-      return null;
-    } catch (_) {
-      return null;
-    } finally {
-      dio.close(force: true);
+  @visibleForTesting
+  static Res<String> resolveDocument(CloudflareException error,
+      IwaraBrowserResult rendered, CloudflareChallengeCenter center) {
+    if (IwaraBrowserDocument.isUsable(rendered)) {
+      return Res(rendered.body!);
     }
+    if (!rendered.challenge) return const Res.error('Iwara 页面加载失败，请重试');
+    // Iwara's edge 403 challenge is a pseudo-verification: the bridge and
+    // retry paths keep the source usable, so never surface a CF shield or the
+    // "click the edge shield" prompt for it.
+    return const Res.error('Iwara 网络请求受阻，请稍后重试');
+  }
+
+  static Future<Res<String>> _readDocument(CloudflareException error, Uri uri,
+      Map<String, String> headers, CancelToken? token) async {
+    if (token?.isCancelled == true) return const Res.error('Cancelled');
+    final rendered = await IwaraBrowserDocument.fetch(
+        uri: uri,
+        userAgent: headers['User-Agent'] ?? webUA,
+        cancelToken: token);
+    if (token?.isCancelled == true) return const Res.error('Cancelled');
+    Log.info('Iwara',
+        'WebView ${uri.path} json=${rendered.body != null} challenge=${rendered.challenge}');
+    return resolveDocument(error, rendered, CloudflareChallengeCenter.instance);
   }
 
   static Future<Res<String>> _loadJson(
@@ -153,7 +130,8 @@ class IwaraNetwork implements VideoPlaybackSource {
       responseType: ResponseType.plain,
       extra: {
         'sourceKey': iwaraKey,
-        CookieManagerSql.responseGuardKey: () => cancelToken?.isCancelled != true,
+        CookieManagerSql.responseGuardKey: () =>
+            cancelToken?.isCancelled != true,
       },
       connectTimeout: const Duration(seconds: 20),
       receiveTimeout: const Duration(seconds: 30),
@@ -162,44 +140,13 @@ class IwaraNetwork implements VideoPlaybackSource {
     ));
     final jar = SingleInstanceCookieJar.instance;
     if (jar != null) dio.interceptors.add(CookieManagerSql(jar));
-    dio.interceptors
-        .add(CloudflareInterceptor(challengeHosts: const {'iwara.tv'}));
+    dio.interceptors.add(CloudflareInterceptor(
+        challengeHosts: const {'iwara.tv'}, enqueueChallenge: false));
     try {
-      final response = await dio.get<String>(uri.toString(),
-          cancelToken: cancelToken);
+      final response =
+          await dio.get<String>(uri.toString(), cancelToken: cancelToken);
       final status = response.statusCode ?? 0;
       final body = response.data ?? '';
-      final mitigated = response.headers['cf-mitigated']?.any(
-              (value) => value.toLowerCase().contains('challenge')) ==
-          true;
-      final documentedApiError = _isDocumentedApiError(body);
-      // Some responses carry the challenge as HTML with a 200/403 status
-      // instead of the cf-mitigated header.
-      if (mitigated ||
-          (status == 403 && !documentedApiError) ||
-          (IwaraParser.isChallengeOrHtml(body) &&
-              const {'403', '429', '503'}.contains('$status'))) {
-        // The API may still be perfectly readable in the browser WebView even
-        // though the raw HTTP response reports a challenge. Prefer that real
-        // document over showing a verification page that has nothing to solve.
-        Log.info('Iwara', 'Cloudflare challenge reported; reading $uri via WebView');
-        final retried = await _retryChallenge(uri, headers, cancelToken);
-        if (retried != null) return retried;
-        final rendered = await IwaraBrowserDocument.fetch(
-          uri: uri,
-          userAgent: headers['User-Agent'] ?? webUA,
-          cancelToken: cancelToken,
-        );
-        if (cancelToken?.isCancelled == true) {
-          return const Res.error('Cancelled');
-        }
-        if (IwaraBrowserDocument.isUsable(rendered)) {
-          Log.info('Iwara', 'WebView returned readable document');
-          return Res(rendered.body!);
-        }
-        Log.warning('Iwara', 'WebView showed a real challenge');
-        return Res.error(CloudflareException(uri.toString()).toString());
-      }
       // The API reports failures as JSON with 4xx/5xx; keep the body so the
       // parser can surface the documented error code.
       if (status >= 500 && IwaraParser.isChallengeOrHtml(body)) {
@@ -212,27 +159,11 @@ class IwaraNetwork implements VideoPlaybackSource {
       }
       return Res(body);
     } on CloudflareException catch (error) {
-      Log.info('Iwara', 'Cloudflare exception; reading $uri via WebView');
-      final rendered = await IwaraBrowserDocument.fetch(
-        uri: uri,
-        userAgent: headers['User-Agent'] ?? webUA,
-        cancelToken: cancelToken,
-      );
-      if (IwaraBrowserDocument.isUsable(rendered)) {
-        return Res(rendered.body!);
-      }
-      return Res.error(error.toString());
+      return _readDocument(error, uri, headers, cancelToken);
     } on DioException catch (error) {
-      if (error.error is CloudflareException) {
-        final rendered = await IwaraBrowserDocument.fetch(
-          uri: uri,
-          userAgent: headers['User-Agent'] ?? webUA,
-          cancelToken: cancelToken,
-        );
-        if (IwaraBrowserDocument.isUsable(rendered)) {
-          return Res(rendered.body!);
-        }
-        return Res.error(error.error.toString());
+      final cause = error.error;
+      if (cause is CloudflareException) {
+        return _readDocument(cause, uri, headers, cancelToken);
       }
       if (error.type == DioExceptionType.cancel) {
         return const Res.error('Cancelled');
@@ -247,21 +178,8 @@ class IwaraNetwork implements VideoPlaybackSource {
     }
   }
 
-  static bool _isDocumentedApiError(String body) {
-    final value = body.trimLeft();
-    if (!value.startsWith('{')) return false;
-    try {
-      final decoded = jsonDecode(value);
-      if (decoded is! Map) return false;
-      final message = decoded['message'];
-      return message is String && message.startsWith('errors.');
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<Res<String>> _request(Uri uri, Map<String, String> headers,
-      CancelToken? token) async {
+  Future<Res<String>> _request(
+      Uri uri, Map<String, String> headers, CancelToken? token) async {
     if (!isAvailable) return const Res.error(unavailableMessage);
     if (token?.isCancelled == true) return const Res.error('Cancelled');
     final result = await _loader(uri, headers, token);
@@ -331,12 +249,13 @@ class IwaraNetwork implements VideoPlaybackSource {
       String? tag,
       CancelToken? cancelToken}) async {
     try {
-      final result =
-          await _request(listUri(page, sort, tag: tag), await _apiHeaders(), cancelToken);
+      final result = await _request(
+          listUri(page, sort, tag: tag), await _apiHeaders(), cancelToken);
       if (result.error) {
         return Res.fromErrorRes(result, subData: result.subData);
       }
-      final (videos, pages) = IwaraParser.list(result.data, page, limit: pageSize);
+      final (videos, pages) =
+          IwaraParser.list(result.data, page, limit: pageSize);
       return Res(videos, subData: pages);
     } on FormatException catch (error) {
       Log.warning('Iwara', 'List parsing failed: ${error.message}');
@@ -350,12 +269,13 @@ class IwaraNetwork implements VideoPlaybackSource {
       {IwaraSearchSort sort = IwaraSearchSort.relevance,
       CancelToken? cancelToken}) async {
     try {
-      final result =
-          await _request(searchUri(keyword, page, sort), await _apiHeaders(), cancelToken);
+      final result = await _request(
+          searchUri(keyword, page, sort), await _apiHeaders(), cancelToken);
       if (result.error) {
         return Res.fromErrorRes(result, subData: result.subData);
       }
-      final (videos, pages) = IwaraParser.list(result.data, page, limit: pageSize);
+      final (videos, pages) =
+          IwaraParser.list(result.data, page, limit: pageSize);
       return Res(videos, subData: pages);
     } on FormatException catch (error) {
       Log.warning('Iwara', 'Search parsing failed: ${error.message}');
@@ -389,10 +309,8 @@ class IwaraNetwork implements VideoPlaybackSource {
       if (version == null) {
         return const Res.error('Iwara 播放签名参数异常');
       }
-      final sources = await _request(
-          Uri.parse(fileUrl),
-          {...(await _apiHeaders()), 'X-Version': version},
-          cancelToken);
+      final sources = await _request(Uri.parse(fileUrl),
+          {...(await _apiHeaders()), 'X-Version': version}, cancelToken);
       if (sources.error) {
         return Res.fromErrorRes(sources, subData: sources.subData);
       }

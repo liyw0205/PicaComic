@@ -10,6 +10,7 @@ import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/missav/download.dart';
@@ -59,7 +60,6 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
   MissAvVideo? _video;
   String? _error, _favoriteError;
   bool _loading = true, _saving = false, _favoriteAdded = false;
-  bool _verifyingCloudflare = false;
   int _generation = 0;
   CancelToken? _request;
   bool _rendered = false;
@@ -172,19 +172,6 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
     if (mounted && _network.available) await _load();
   }
 
-  Future<void> _verifyCloudflare() async {
-    final challenge = CloudflareException.fromString(_error ?? '');
-    if (challenge == null || _verifyingCloudflare) return;
-    setState(() => _verifyingCloudflare = true);
-    var verified = false;
-    try {
-      await passCloudflare(challenge, () => verified = true);
-    } finally {
-      if (mounted) setState(() => _verifyingCloudflare = false);
-    }
-    if (mounted && verified) await _load();
-  }
-
   Future<void> _save() async {
     final video = _video;
     final itemId = video?.itemId;
@@ -201,6 +188,21 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
     setState(() {
       _saving = false;
       _favoriteAdded = !result.error;
+      _favoriteError = result.errorMessage;
+    });
+  }
+
+  Future<void> _removeSave() async {
+    final video = _video;
+    final itemId = video?.itemId;
+    if (_saving || itemId == null || !_network.available) return;
+    setState(() => _saving = true);
+    final result = await _network.removeFavoriteFromDetail(
+        itemId: itemId, referer: video!.url);
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      if (!result.error) _favoriteAdded = false;
       _favoriteError = result.errorMessage;
     });
   }
@@ -280,7 +282,12 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => CloudflareScopeMarker.sources(
+        {missavKey},
+        child: _buildPage(context),
+      );
+
+  Widget _buildPage(BuildContext context) => Scaffold(
           body: Stack(children: [
         Positioned.fill(
             child: _loading
@@ -296,14 +303,6 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
                               onPressed: _login,
                               icon: const Icon(Icons.login),
                               label: const Text('登录')),
-                        if (CloudflareException.fromString(_error!) != null)
-                          TextButton.icon(
-                              onPressed: _verifyingCloudflare
-                                  ? null
-                                  : () => unawaited(_verifyCloudflare()),
-                              icon: const Icon(Icons.verified_user_outlined),
-                              label:
-                                  Text(_verifyingCloudflare ? '正在验证' : '网页验证')),
                       ])
                     : _video == null
                         ? const SizedBox()
@@ -326,6 +325,7 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
                             onRefresh: _load,
                             onPlay: _play,
                             onSave: _save,
+                            onCancelSave: _removeSave,
                             onDownload: _download,
                             preparingDownload: _preparingDownload,
                             downloadError: _downloadError,
@@ -383,6 +383,7 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
       required this.onRefresh,
       required this.onPlay,
       required this.onSave,
+      required this.onCancelSave,
       required this.onDownload,
       required this.onLogin,
       required this.onLanguage,
@@ -411,7 +412,12 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   final String? downloadError;
   final bool offline;
   final File? localCover;
-  final Future<void> Function() onRefresh, onPlay, onSave, onLogin, onDownload;
+  final Future<void> Function() onRefresh,
+      onPlay,
+      onSave,
+      onCancelSave,
+      onLogin,
+      onDownload;
   final VoidCallback onTogglePreview;
   final ValueChanged<String> onLanguage;
   final ValueChanged<MissAvLink> onLink;
@@ -420,8 +426,6 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   String get title => video.brief.title;
   @override
   bool get videoDetailLayout => true;
-  @override
-  double get videoCoverAspectRatio => 3 / 4;
   @override
   String get id => video.brief.id;
   @override
@@ -469,13 +473,35 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   @override
   Future<Res<MissAvVideo>> loadData() async => Res(video);
   @override
-  Future<bool> loadFavorite(MissAvVideo data) async => favoriteAdded;
+  Future<bool> loadFavorite(MissAvVideo data) async =>
+      favoriteAdded ||
+      (await LocalFavoritesManager()
+              .find(data.brief.id, FavoriteType(missavSourceId)))
+          .isNotEmpty;
   @override
   void read(History? history) => unawaited(onPlay());
   @override
   void download() => unawaited(onDownload());
   @override
-  void openFavoritePanel() => unawaited(onSave());
+  void openFavoritePanel() => favoriteComic(videoFavoriteWidget(
+        localFavoriteItem: toLocalFavoriteItem(),
+        havePlatformFavorite: !offline && video.itemId != null,
+        favoriteOnPlatform: favoriteAdded,
+        platformName: 'MissAV',
+        setFavorite: (value) {},
+        addPlatformFavorite: video.itemId == null
+            ? null
+            : () async {
+                await onSave();
+                return Res(favoriteAdded);
+              },
+        cancelPlatformFavorite: video.itemId == null
+            ? null
+            : () async {
+                await onCancelSave();
+                return Res(!favoriteAdded);
+              },
+      ));
   @override
   FavoriteItem toLocalFavoriteItem() => FavoriteItem.fromBaseComic(video.brief);
 
@@ -545,9 +571,8 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
           child: SizedBox(
               width: width,
               height: height,
-              child: Stack(fit: StackFit.expand, children: [
-                Image.file(localCover!, fit: BoxFit.contain),
-              ])));
+              child: VideoCover(
+                  image: FileImage(localCover!), shrinkToFit: false)));
     if (offline) return SizedBox(width: width, height: height);
     if (cover == null) return super.buildCover(context, logic, height, width);
     final hasGifPreview = _isMissAvGifPreview(previewUrl, previewMimeType);
@@ -563,18 +588,18 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
                 borderRadius: BorderRadius.circular(8),
                 child: Stack(fit: StackFit.expand, children: [
                   if (previewing && hasGifPreview)
-                    AnimatedImage(
+                    VideoCover(
                         key: const Key('missav-cover-gif-preview'),
                         image: CachedImageProvider(previewUrl!,
                             headers: missAvImageHeaders),
-                        fit: BoxFit.contain)
+                        shrinkToFit: false)
                   else
                     Hero(
                         tag: 'image$tag',
-                        child: AnimatedImage(
+                        child: VideoCover(
                             image: CachedImageProvider(cover!,
                                 headers: missAvImageHeaders),
-                            fit: BoxFit.contain)),
+                            shrinkToFit: false)),
                   if (hasGifPreview)
                     Positioned(
                         left: 4,
@@ -597,41 +622,22 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
           crossAxisAlignment:
               center ? CrossAxisAlignment.center : CrossAxisAlignment.start,
           children: [
-            Wrap(spacing: 8, children: [
-              _action(context, favoriteAdded ? '已收藏' : '收藏',
-                  key: const Key('missav-favorite'),
-                  icon: favoriteAdded
-                      ? Icons.collections_bookmark
-                      : Icons.collections_bookmark_outlined,
-                  busy: saving,
-                  onTap:
-                      saving || favoriteAdded || video.itemId == null || offline
-                          ? null
-                          : onSave),
-              _action(context, '分享',
-                  key: const Key('missav-share'),
-                  icon: Icons.share,
-                  onTap: () =>
-                      Share.share('${video.brief.title}\n${video.url}')),
-            ]),
-            Wrap(spacing: 12, runSpacing: 8, children: [
-              FilledButton.icon(
-                  key: const Key('missav-play'),
-                  onPressed: onPlay,
-                  icon: const Icon(Icons.play_arrow),
-                  label: const Text('播放')),
-              OutlinedButton.icon(
-                  key: const Key('missav-download'),
-                  onPressed: offline || !network.available || preparingDownload
-                      ? null
-                      : onDownload,
-                  icon: preparingDownload
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.download),
-                  label: Text(offline ? '已下载' : '下载')),
-            ]),
+            VideoDetailActions(
+                playKey: const Key('missav-play'),
+                onPlay: onPlay,
+                downloadKey: const Key('missav-download'),
+                downloaded: offline,
+                preparingDownload: preparingDownload,
+                onDownload: offline || !network.available ? null : onDownload,
+                favoriteKey: const Key('missav-favorite'),
+                favoriteAdded: favoriteAdded,
+                saving: saving,
+                onFavorite: favoriteAdded || video.itemId == null || offline
+                    ? null
+                    : onSave,
+                shareKey: const Key('missav-share'),
+                onShare: () => unawaited(
+                    Share.share('${video.brief.title}\n${video.url}'))),
             if (downloadError != null)
               SizedBox(
                   height: 160,
@@ -651,32 +657,6 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
                     label: const Text('登录')),
             ],
           ]);
-
-  Widget _action(BuildContext context, String label,
-          {required Key key,
-          required IconData icon,
-          Future<dynamic> Function()? onTap,
-          bool busy = false}) =>
-      SizedBox(
-          width: 64,
-          height: 72,
-          child: InkWell(
-              key: key,
-              onTap: onTap == null ? null : () => unawaited(onTap()),
-              borderRadius: BorderRadius.circular(8),
-              child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    busy
-                        ? const SizedBox.square(
-                            dimension: 24,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : Icon(icon,
-                            size: 24,
-                            color: Theme.of(context).colorScheme.primary),
-                    const SizedBox(height: 8),
-                    Text(label),
-                  ])));
 
   @override
   Widget? recommendationBuilder(MissAvVideo data) => offline

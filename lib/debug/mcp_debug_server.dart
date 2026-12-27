@@ -1,12 +1,18 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/pages/accounts_page.dart';
+import 'package:pica_comic/pages/favorites/network_favorite_page.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/pages/iwara/login.dart' as iwara_login;
+import 'package:pica_comic/network/nhentai_network/login.dart' as nh_login;
 import 'package:pica_comic/debug/mcp_route_observer.dart';
 import 'package:pica_comic/debug/mcp_webview_session.dart';
 import 'package:pica_comic/foundation/app.dart';
@@ -40,6 +46,8 @@ class McpDebugLogEntry {
     this.rpcMethod,
     this.tool,
     this.error,
+    this.paramsSummary,
+    this.resultSummary,
   });
 
   final DateTime time;
@@ -50,6 +58,10 @@ class McpDebugLogEntry {
   final int status;
   final int durationMs;
   final String? error;
+  final String? paramsSummary;
+  final String? resultSummary;
+
+  String get actionLabel => tool ?? rpcMethod ?? httpMethod;
 
   Map<String, dynamic> toJson() => {
         'time': time.toIso8601String(),
@@ -60,7 +72,41 @@ class McpDebugLogEntry {
         'status': status,
         'durationMs': durationMs,
         if (error != null && error!.isNotEmpty) 'error': error,
+        if (paramsSummary != null && paramsSummary!.isNotEmpty)
+          'params': paramsSummary,
+        if (resultSummary != null && resultSummary!.isNotEmpty)
+          'result': resultSummary,
       };
+
+  /// Human-readable line for copy/export, similar to the main app logs.
+  String get formattedLine {
+    final buffer = StringBuffer()
+      ..write('[$time] $actionLabel')
+      ..write(
+          ' ($httpMethod${rpcMethod != null && tool != null ? ' $rpcMethod' : ''})')
+      ..write(' -> $status');
+    buffer.write(' · ${durationMs}ms');
+    if (client.isNotEmpty) buffer.write(' · 来源 $client');
+    if (paramsSummary != null && paramsSummary!.isNotEmpty) {
+      buffer.write('\n  参数: $paramsSummary');
+    }
+    if (error != null && error!.isNotEmpty) {
+      buffer.write('\n  错误: $error');
+    } else if (resultSummary != null && resultSummary!.isNotEmpty) {
+      buffer.write('\n  结果: $resultSummary');
+    }
+    return buffer.toString();
+  }
+}
+
+/// Formats MCP request logs for export/copy as readable plain text.
+String formatMcpLogsForExport(Iterable<McpDebugLogEntry> entries) {
+  final lines = entries
+      .toList()
+      .reversed
+      .map((entry) => entry.formattedLine)
+      .join('\n\n');
+  return 'PicaComic MCP 请求日志（共 ${entries.length} 条，导出时间 ${DateTime.now().toIso8601String()}）\n\n$lines\n';
 }
 
 /// Starts or stops the local MCP server together with its Android notification.
@@ -100,8 +146,7 @@ class McpDebugManager {
     return true;
   }
 
-  static Future<bool> setLanEnabled(bool enabled,
-      {bool restart = true}) async {
+  static Future<bool> setLanEnabled(bool enabled, {bool restart = true}) async {
     appdata.settings[mcpDebugLanSettingIndex] = enabled ? '1' : '0';
     await appdata.updateSettings(false);
     if (!restart) return true;
@@ -182,16 +227,13 @@ class McpDebugServer extends ChangeNotifier {
     notifyListeners();
     try {
       final preferences = await SharedPreferences.getInstance();
-      var token = preferences.getString(_mcpTokenKey);
-      if (token == null) {
-        token = _generateToken();
-        await preferences.setString(_mcpTokenKey, token);
-      }
+      // Token defaults to empty (no auth required) unless the user sets one.
+      final token = preferences.getString(_mcpTokenKey) ?? '';
       final savedPort = preferences.getInt(_mcpPortKey);
       final lan = lanEnabled;
       final bindHost = lan ? '0.0.0.0' : '127.0.0.1';
-      final server = await _bind(
-          savedPort, lan ? InternetAddress.anyIPv4 : InternetAddress.loopbackIPv4);
+      final server = await _bind(savedPort,
+          lan ? InternetAddress.anyIPv4 : InternetAddress.loopbackIPv4);
       _server = server;
       _token = token;
       _port = server.port;
@@ -217,7 +259,7 @@ class McpDebugServer extends ChangeNotifier {
         rpcMethod: 'start',
         status: HttpStatus.ok,
         durationMs: 0,
-        error: 'listening on $bindHost:${server.port}',
+        resultSummary: 'listening on $bindHost:${server.port}',
       ));
       notifyListeners();
       return _address;
@@ -238,8 +280,7 @@ class McpDebugServer extends ChangeNotifier {
     Object? lastError;
     for (final candidate in candidates) {
       try {
-        return await HttpServer.bind(bindAddress, candidate,
-            shared: false);
+        return await HttpServer.bind(bindAddress, candidate, shared: false);
       } catch (error) {
         lastError = error;
       }
@@ -269,8 +310,7 @@ class McpDebugServer extends ChangeNotifier {
       host: host,
       port: port,
       path: '/mcp',
-      queryParameters:
-          token == null || token.isEmpty ? null : {'token': token},
+      queryParameters: token == null || token.isEmpty ? null : {'token': token},
     ).toString();
   }
 
@@ -335,11 +375,6 @@ class McpDebugServer extends ChangeNotifier {
     notifyListeners();
   }
 
-  static String _generateToken() {
-    final random = Random.secure();
-    return List.generate(32, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
-  }
-
   static Future<List<String>> _findLanAddresses() async {
     try {
       final interfaces = await NetworkInterface.list(
@@ -362,7 +397,9 @@ class McpDebugServer extends ChangeNotifier {
           priority = 40;
         }
         for (final address in interface.addresses) {
-          if (address.isLoopback || address.isLinkLocal || address.rawAddress.length != 4) {
+          if (address.isLoopback ||
+              address.isLinkLocal ||
+              address.rawAddress.length != 4) {
             continue;
           }
           if (seen.add(address.address)) {
@@ -383,6 +420,8 @@ class McpDebugServer extends ChangeNotifier {
     String? rpcMethod;
     String? tool;
     String? logError;
+    String? paramsSummary;
+    String? resultSummary;
     request.response.headers
       ..set('Access-Control-Allow-Origin', '*')
       ..set('Access-Control-Allow-Headers',
@@ -435,29 +474,38 @@ class McpDebugServer extends ChangeNotifier {
       } on FormatException {
         logError = 'Parse error';
         request.response.headers.contentType = ContentType.json;
-        request.response.write(jsonEncode(_rpcError(null, -32700, 'Parse error')));
+        request.response
+            .write(jsonEncode(_rpcError(null, -32700, 'Parse error')));
         await request.response.close();
         return;
       }
       Object? response;
       if (decoded is List) {
         response = [];
+        final summaries = <String>[];
         for (final item in decoded) {
           if (item is Map) {
             final requestMap = Map<String, dynamic>.from(item);
             final info = _rpcInfo(requestMap);
             rpcMethod ??= info.$1;
             tool ??= info.$2;
+            paramsSummary ??= _summarizeParams(requestMap['params']);
             final result = await _handleRpc(requestMap);
-            if (result != null) (response as List).add(result);
+            if (result != null) {
+              (response as List).add(result);
+              summaries.add(_summarizeResult(result));
+            }
           }
         }
+        resultSummary = summaries.join(' | ');
       } else if (decoded is Map) {
         final requestMap = Map<String, dynamic>.from(decoded);
         final info = _rpcInfo(requestMap);
         rpcMethod = info.$1;
         tool = info.$2;
+        paramsSummary = _summarizeParams(requestMap['params']);
         response = await _handleRpc(requestMap);
+        if (response != null) resultSummary = _summarizeResult(response);
       } else {
         response = _rpcError(null, -32600, 'Invalid Request');
       }
@@ -478,8 +526,8 @@ class McpDebugServer extends ChangeNotifier {
       try {
         request.response.statusCode = HttpStatus.internalServerError;
         request.response.headers.contentType = ContentType.json;
-        request.response.write(jsonEncode(_rpcError(
-            null, -32603, 'Internal error: ${error.runtimeType}')));
+        request.response.write(jsonEncode(
+            _rpcError(null, -32603, 'Internal error: ${error.runtimeType}')));
         await request.response.close();
       } catch (_) {
         // The socket was already closed.
@@ -495,9 +543,63 @@ class McpDebugServer extends ChangeNotifier {
           status: request.response.statusCode,
           durationMs: DateTime.now().difference(started).inMilliseconds,
           error: logError,
+          paramsSummary: paramsSummary,
+          resultSummary: resultSummary,
         ));
       }
     }
+  }
+
+  static String? _summarizeParams(Object? params) {
+    if (params == null) return null;
+    if (params is Map) {
+      final args = params['arguments'];
+      if (args is Map) {
+        if (args.isEmpty) return '无参数';
+        final text = jsonEncode(args);
+        return text.length > 400 ? '${text.substring(0, 400)}…' : text;
+      }
+      final rest = Map.of(params)..remove('name');
+      if (rest.isEmpty && params['name'] != null) return null;
+      final text = jsonEncode(rest.isEmpty ? params : rest);
+      return text.length > 400 ? '${text.substring(0, 400)}…' : text;
+    }
+    final text = params.toString();
+    return text.length > 400 ? '${text.substring(0, 400)}…' : text;
+  }
+
+  static String _summarizeResult(Object? response) {
+    if (response is List) {
+      return response.map(_summarizeResult).take(4).join(' | ');
+    }
+    if (response is Map) {
+      final error = response['error'];
+      if (error is Map) return '错误: ${error['message']}';
+      final result = response['result'];
+      if (result is Map) {
+        if (result.containsKey('tools') && result['tools'] is List) {
+          return '返回 ${(result['tools'] as List).length} 个工具';
+        }
+        if (result['content'] is List) {
+          final content = result['content'] as List;
+          if (content.isNotEmpty && content.first is Map) {
+            final text = content.first['text']?.toString() ?? '';
+            final clean = text.replaceAll('\n', ' ');
+            final prefix = result['isError'] == true ? '失败: ' : '';
+            return '$prefix$clean'.length > 240
+                ? '${'$prefix$clean'.substring(0, 240)}…'
+                : '$prefix$clean';
+          }
+        }
+        return jsonEncode(result);
+      }
+      if (result != null) {
+        final text = result.toString();
+        return text.length > 200 ? '${text.substring(0, 200)}…' : text;
+      }
+    }
+    final text = response?.toString() ?? '';
+    return text.length > 200 ? '${text.substring(0, 200)}…' : text;
   }
 
   static (String?, String?) _rpcInfo(Map<String, dynamic> request) {
@@ -550,7 +652,8 @@ class McpDebugServer extends ChangeNotifier {
     if (token.isEmpty) return true;
     final queryToken = request.uri.queryParameters['token'] ?? '';
     final header = request.headers.value('authorization') ?? '';
-    final supplied = header.startsWith('Bearer ') ? header.substring(7) : queryToken;
+    final supplied =
+        header.startsWith('Bearer ') ? header.substring(7) : queryToken;
     if (supplied.length != token.length) return false;
     var difference = 0;
     for (var i = 0; i < token.length; i++) {
@@ -599,7 +702,9 @@ class McpDebugServer extends ChangeNotifier {
         case 'tools/list':
           return _rpcResult(id, {'tools': _toolDefinitions});
         case 'tools/call':
-          final map = params is Map ? Map<String, dynamic>.from(params) : <String, dynamic>{};
+          final map = params is Map
+              ? Map<String, dynamic>.from(params)
+              : <String, dynamic>{};
           final name = map['name'];
           final arguments = map['arguments'] is Map
               ? Map<String, dynamic>.from(map['arguments'] as Map)
@@ -670,7 +775,43 @@ class McpDebugServer extends ChangeNotifier {
             'id': _integerProperty('语义节点 id'),
             'contains': {'type': 'boolean', 'description': '是否按包含文本匹配'},
             'longPress': {'type': 'boolean', 'description': '是否执行长按'},
+            'x': {'type': 'number', 'description': '逻辑像素横坐标（传入时按坐标真实点击）'},
+            'y': {'type': 'number', 'description': '逻辑像素纵坐标（与 x 一起传入）'},
           }),
+        },
+        {
+          'name': 'app_swipe',
+          'description': '按逻辑像素坐标执行真实滑动手势（可拉开/关闭抽屉、滑动页面）。',
+          'inputSchema': _objectSchema(
+            properties: {
+              'x1': {'type': 'number', 'description': '起点横坐标'},
+              'y1': {'type': 'number', 'description': '起点纵坐标'},
+              'x2': {'type': 'number', 'description': '终点横坐标'},
+              'y2': {'type': 'number', 'description': '终点纵坐标'},
+              'durationMs':
+                  _integerProperty('滑动时长毫秒，默认 300', minimum: 50, maximum: 2000),
+            },
+            required: ['x1', 'y1', 'x2', 'y2'],
+          ),
+        },
+        {
+          'name': 'app_screenshot',
+          'description': '截取当前 App Flutter 页面画面并返回 PNG 图片，便于直接查看界面状态。',
+          'inputSchema': _objectSchema(properties: {}),
+        },
+        {
+          'name': 'app_routes',
+          'description': '查看当前根导航器与弹层的路由栈状态，便于排查多层页面叠加问题。',
+          'inputSchema': _objectSchema(properties: {}),
+        },
+        {
+          'name': 'app_webview_eval',
+          'description':
+              '在当前 App 页面内嵌的登录 WebView（如 Iwara 登录页内嵌浏览器）执行 JS 并返回结果，不影响页面。',
+          'inputSchema': _objectSchema(
+            properties: {'source': _stringProperty('JS 表达式或脚本')},
+            required: ['source'],
+          ),
         },
         {
           'name': 'app_type',
@@ -679,7 +820,9 @@ class McpDebugServer extends ChangeNotifier {
             'text': _stringProperty('要输入的文字'),
             'label': _stringProperty('输入框文本或提示'),
             'id': _integerProperty('语义节点 id'),
-          }, required: ['text']),
+          }, required: [
+            'text'
+          ]),
         },
         {
           'name': 'app_scroll',
@@ -693,18 +836,23 @@ class McpDebugServer extends ChangeNotifier {
             'count': _integerProperty('滚动次数', minimum: 1, maximum: 10),
             'label': _stringProperty('目标节点文本'),
             'id': _integerProperty('语义节点 id'),
-          }, required: ['direction']),
+          }, required: [
+            'direction'
+          ]),
         },
         {
           'name': 'app_open',
           'description':
-              '打开应用页面：home/settings/sources/logs/categories/jable/iwara/jable_search/iwara_search/search/source_video/webview。',
+              '打开应用页面：home/settings/accounts/login/iwara_favorites/sources/logs/categories/jable/iwara/jable_search/iwara_search/search/source_video/webview。',
           'inputSchema': _objectSchema(properties: {
             'target': _stringProperty('页面名称'),
             'keyword': _stringProperty('搜索关键词，或 source_video 的视频 id'),
             'url': _stringProperty('webview 页面初始 URL'),
-            'source': _stringProperty('source_video 的来源：jable 或 iwara'),
-          }, required: ['target']),
+            'source': _stringProperty(
+                'source_video 的来源 jable/iwara，或 login 的来源 iwara/nhentai'),
+          }, required: [
+            'target'
+          ]),
         },
         {
           'name': 'app_back',
@@ -721,7 +869,10 @@ class McpDebugServer extends ChangeNotifier {
               'description': '来源 key',
             },
             'enabled': {'type': 'boolean', 'description': '是否启用'},
-          }, required: ['source', 'enabled']),
+          }, required: [
+            'source',
+            'enabled'
+          ]),
         },
         {
           'name': 'app_logs',
@@ -747,15 +898,18 @@ class McpDebugServer extends ChangeNotifier {
           'description': '设置 MCP Token；设置为空字符串时不使用 Token 校验。',
           'inputSchema': _objectSchema(properties: {
             'token': _stringProperty('Token，留空表示禁用校验'),
-          }, required: ['token']),
+          }, required: [
+            'token'
+          ]),
         },
         {
           'name': 'mcp_set_lan',
-          'description':
-              '设置 MCP 局域网访问；关闭时仅监听 127.0.0.1，开启时监听 0.0.0.0。',
+          'description': '设置 MCP 局域网访问；关闭时仅监听 127.0.0.1，开启时监听 0.0.0.0。',
           'inputSchema': _objectSchema(properties: {
             'enabled': {'type': 'boolean', 'description': '是否允许局域网访问'},
-          }, required: ['enabled']),
+          }, required: [
+            'enabled'
+          ]),
         },
         {
           'name': 'webview_open',
@@ -769,21 +923,27 @@ class McpDebugServer extends ChangeNotifier {
           'description': '在当前 WebView 调试页导航到 URL。',
           'inputSchema': _objectSchema(properties: {
             'url': _stringProperty('HTTP/HTTPS URL'),
-          }, required: ['url']),
+          }, required: [
+            'url'
+          ]),
         },
         {
           'name': 'webview_eval',
           'description': '在当前 WebView 中执行 JavaScript 并返回结果。',
           'inputSchema': _objectSchema(properties: {
             'source': _stringProperty('JavaScript 表达式或脚本'),
-          }, required: ['source']),
+          }, required: [
+            'source'
+          ]),
         },
         {
           'name': 'webview_click',
           'description': '在 WebView 中点击匹配 CSS selector 的元素。',
           'inputSchema': _objectSchema(properties: {
             'selector': _stringProperty('CSS selector'),
-          }, required: ['selector']),
+          }, required: [
+            'selector'
+          ]),
         },
         {
           'name': 'webview_text',
@@ -827,6 +987,22 @@ class McpDebugServer extends ChangeNotifier {
           return _textTool(await _uiSnapshot(arguments));
         case 'app_tap':
           return _textTool(await _tap(arguments));
+        case 'app_swipe':
+          return _textTool(await _swipe(arguments));
+        case 'app_screenshot':
+          return await _appScreenshot();
+        case 'app_routes':
+          return _textTool(_appRoutes());
+        case 'app_webview_eval':
+          final controller =
+              iwara_login.IwaraEmailLoginPage.debugActiveController;
+          if (controller == null) {
+            return _textTool(
+                {'ok': false, 'message': '当前 App 内没有已注册的登录 WebView'});
+          }
+          final value = await controller.evaluateJavascript(
+              source: _requiredString(arguments, 'source'));
+          return _textTool({'ok': true, 'result': _jsonSafe(value)});
         case 'app_type':
           return _textTool(await _type(arguments));
         case 'app_scroll':
@@ -858,7 +1034,8 @@ class McpDebugServer extends ChangeNotifier {
           await _settle();
           return _textTool(await McpWebViewSession.instance.status());
         case 'webview_navigate':
-          await McpWebViewSession.instance.navigate(_requiredString(arguments, 'url'));
+          await McpWebViewSession.instance
+              .navigate(_requiredString(arguments, 'url'));
           await _settle();
           return _textTool(await McpWebViewSession.instance.status());
         case 'webview_eval':
@@ -983,10 +1160,8 @@ class McpDebugServer extends ChangeNotifier {
       'screen': media == null
           ? null
           : {
-              'width': media.physicalSize.width /
-                  media.devicePixelRatio,
-              'height': media.physicalSize.height /
-                  media.devicePixelRatio,
+              'width': media.physicalSize.width / media.devicePixelRatio,
+              'height': media.physicalSize.height / media.devicePixelRatio,
               'dpr': media.devicePixelRatio,
             },
       'sources': {
@@ -998,8 +1173,7 @@ class McpDebugServer extends ChangeNotifier {
       },
       'routes': McpDebugRouteObserver.instance.snapshot,
       'webview': await McpWebViewSession.instance.status(),
-      'semanticsEnabled':
-          _semanticsOwner() != null,
+      'semanticsEnabled': _semanticsOwner() != null,
     };
   }
 
@@ -1025,8 +1199,7 @@ class McpDebugServer extends ChangeNotifier {
     };
   }
 
-  Future<Map<String, dynamic>> _setMcpToken(
-      Map<String, dynamic> args) async {
+  Future<Map<String, dynamic>> _setMcpToken(Map<String, dynamic> args) async {
     final token = args['token'];
     if (token is! String) throw ArgumentError('缺少参数 token');
     final address = await McpDebugServer.instance.setToken(token);
@@ -1057,9 +1230,8 @@ class McpDebugServer extends ChangeNotifier {
       ..._mcpStatus(),
       'ok': true,
       'restarting': McpDebugServer.instance.running,
-      'note': McpDebugServer.instance.running
-          ? '监听地址将在当前请求完成后切换'
-          : '监听地址将在下次启动时生效',
+      'note':
+          McpDebugServer.instance.running ? '监听地址将在当前请求完成后切换' : '监听地址将在下次启动时生效',
     };
   }
 
@@ -1142,9 +1314,8 @@ class McpDebugServer extends ChangeNotifier {
       if (found) return;
       final data = node.getSemanticsData();
       final flags = data.flagsCollection;
-      final usable = !node.isInvisible &&
-          !flags.isHidden &&
-          actions.any(data.hasAction);
+      final usable =
+          !node.isInvisible && !flags.isHidden && actions.any(data.hasAction);
       if (usable) {
         final labels = [data.label, data.value, data.hint, data.identifier]
             .map((entry) => entry.trim().toLowerCase())
@@ -1155,7 +1326,8 @@ class McpDebugServer extends ChangeNotifier {
         } else if (labels.any((entry) => entry == wantedLabel)) {
           exact = node;
           found = true;
-        } else if (contains && labels.any((entry) => entry.contains(wantedLabel))) {
+        } else if (contains &&
+            labels.any((entry) => entry.contains(wantedLabel))) {
           containsMatch ??= node;
         }
       }
@@ -1209,18 +1381,28 @@ class McpDebugServer extends ChangeNotifier {
   }
 
   Future<Map<String, dynamic>> _tap(Map<String, dynamic> args) async {
+    if (args['x'] is num && args['y'] is num) {
+      final point =
+          Offset((args['x'] as num).toDouble(), (args['y'] as num).toDouble());
+      await _injectTapGesture(point);
+      await _settle();
+      return {'ok': true, 'mode': 'coordinate', 'x': point.dx, 'y': point.dy};
+    }
     final owner = _semanticsOwner();
     if (owner == null) {
       throw StateError('语义树未启用');
     }
     final node = _resolveNode(args, actions: {
-      args['longPress'] == true ? SemanticsAction.longPress : SemanticsAction.tap,
+      args['longPress'] == true
+          ? SemanticsAction.longPress
+          : SemanticsAction.tap,
     });
     if (node == null) {
       throw StateError('未找到可点击的节点');
     }
-    final action =
-        args['longPress'] == true ? SemanticsAction.longPress : SemanticsAction.tap;
+    final action = args['longPress'] == true
+        ? SemanticsAction.longPress
+        : SemanticsAction.tap;
     owner.performAction(node.id, action);
     await _settle();
     return {'ok': true, 'nodeId': node.id, 'action': action.name};
@@ -1262,18 +1444,157 @@ class McpDebugServer extends ChangeNotifier {
     return {'ok': true, 'nodeId': node.id, 'count': count};
   }
 
+  Future<void> _injectTapGesture(Offset position) async {
+    final binding = GestureBinding.instance;
+    binding.handlePointerEvent(PointerDownEvent(position: position));
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    binding.handlePointerEvent(PointerUpEvent(position: position));
+  }
+
+  Future<Map<String, dynamic>> _swipe(Map<String, dynamic> args) async {
+    final start = Offset(
+      (args['x1'] as num).toDouble(),
+      (args['y1'] as num).toDouble(),
+    );
+    final end = Offset(
+      (args['x2'] as num).toDouble(),
+      (args['y2'] as num).toDouble(),
+    );
+    final durationMs = (args['durationMs'] as num?)?.toInt() ?? 300;
+    final steps = math.max(4, (durationMs / 16).ceil());
+    final binding = GestureBinding.instance;
+    binding.handlePointerEvent(PointerDownEvent(position: start));
+    for (var i = 1; i <= steps; i++) {
+      await Future<void>.delayed(Duration(milliseconds: durationMs ~/ steps));
+      binding.handlePointerEvent(
+          PointerMoveEvent(position: Offset.lerp(start, end, i / steps)!));
+    }
+    binding.handlePointerEvent(PointerUpEvent(position: end));
+    await _settle();
+    return {
+      'ok': true,
+      'x1': start.dx,
+      'y1': start.dy,
+      'x2': end.dx,
+      'y2': end.dy
+    };
+  }
+
+  Future<Map<String, dynamic>> _appScreenshot() async {
+    try {
+      final root = WidgetsBinding.instance.rootElement;
+      if (root == null) return _textTool({'ok': false, 'message': '无根渲染树'});
+      RenderRepaintBoundary? boundary;
+      void search(Element el) {
+        if (boundary != null) return;
+        final renderObject = el.renderObject;
+        if (renderObject is RenderRepaintBoundary &&
+            renderObject.size.width > 200 &&
+            renderObject.size.height > 200) {
+          boundary = renderObject;
+          return;
+        }
+        el.visitChildElements(search);
+      }
+
+      search(root);
+      if (boundary == null) {
+        return _textTool({'ok': false, 'message': '未找到 RepaintBoundary'});
+      }
+      final image = await boundary!.toImage(pixelRatio: 1.5);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      if (byteData == null) {
+        return _textTool({'ok': false, 'message': '截图编码失败'});
+      }
+      return {
+        'content': [
+          {
+            'type': 'image',
+            'data': base64Encode(byteData.buffer.asUint8List()),
+            'mimeType': 'image/png',
+          },
+          {
+            'type': 'text',
+            'text': jsonEncode({
+              'ok': true,
+              'width': boundary!.size.width,
+              'height': boundary!.size.height,
+              'routes': McpDebugRouteObserver.instance.snapshot,
+            }),
+          },
+        ],
+        'isError': false,
+      };
+    } catch (e) {
+      return _textTool({'ok': false, 'message': '截图失败: $e'});
+    }
+  }
+
+  Map<String, dynamic> _appRoutes() {
+    final nav = App.navigatorKey.currentState;
+    final routes = <Map<String, dynamic>>[];
+    if (nav != null) {
+      final context = nav.context as Element;
+      // Inspect widget tree NavigatorState states to expose nested navigators too.
+      void visit(Element el, int depth) {
+        if (depth > 12) return;
+        if (el is StatefulElement && el.state is NavigatorState) {
+          final n = el.state as NavigatorState;
+          final list = <String>[];
+          if (n.mounted) {
+            list.add('canPop:${n.canPop()}');
+          }
+          routes.add({
+            'depth': depth,
+            'isRootNavigator': identical(n, nav),
+            'mountedRoutes': list,
+          });
+        }
+        el.visitChildElements((child) => visit(child, depth + 1));
+      }
+
+      visit(context, 0);
+    }
+    return {
+      'ok': true,
+      'observedRoutes': McpDebugRouteObserver.instance.snapshot,
+      'navigators': routes,
+    };
+  }
+
   Future<Map<String, dynamic>> _open(Map<String, dynamic> args) async {
     final target = _requiredString(args, 'target').toLowerCase();
     final navigator = App.navigatorKey.currentState;
     if (navigator == null) throw StateError('应用导航未就绪');
-    void push(Widget page) => unawaited(navigator.push(
-        MaterialPageRoute<void>(builder: (_) => page)));
+    void push(Widget page) => unawaited(
+        navigator.push(MaterialPageRoute<void>(builder: (_) => page)));
     switch (target) {
       case 'home':
         navigator.popUntil((route) => route.isFirst);
         break;
       case 'settings':
         push(const SettingsPage());
+        break;
+      case 'accounts':
+        push(const AccountsPage());
+        break;
+      case 'iwara_favorites':
+        final data = ComicSource.find('iwara')?.favoriteData;
+        if (data == null) throw StateError('Iwara favoriteData unavailable');
+        push(NetworkFavoritePage(data));
+        break;
+      case 'login':
+        final loginSource =
+            (args['source'] as String? ?? 'iwara').toLowerCase();
+        if (loginSource == 'nhentai') {
+          nh_login.nhLogin(() {});
+        } else if (loginSource == 'iwara') {
+          unawaited(iwara_login.openIwaraEmailLogin(navigator.context));
+        } else {
+          throw ArgumentError('login 的 source 仅支持 iwara 或 nhentai');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 500));
         break;
       case 'sources':
         push(const SettingsPage(initialPage: 1));
@@ -1327,7 +1648,11 @@ class McpDebugServer extends ChangeNotifier {
         throw ArgumentError('未知页面: $target');
     }
     await _settle();
-    return {'ok': true, 'target': target, 'routes': McpDebugRouteObserver.instance.snapshot};
+    return {
+      'ok': true,
+      'target': target,
+      'routes': McpDebugRouteObserver.instance.snapshot
+    };
   }
 
   Future<Map<String, dynamic>> _setSourceEnabled(

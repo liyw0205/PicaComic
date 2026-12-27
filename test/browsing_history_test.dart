@@ -7,6 +7,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -130,6 +131,38 @@ void main() {
     expect(store.count(browsing: true, keyword: ' AUTHOR '), 2);
     expect(store.count(browsing: true, keyword: "' OR 1=1 --"), 0);
     expect(store.count(browsing: true, keyword: '   '), 2);
+  });
+
+  test('video filter separates video sources from comics across pages',
+      () async {
+    await store.addBrowsingHistory(visit('comic', 1000, title: 'Comic One'));
+    await store.addBrowsingHistory(
+        visit('video', 2000, type: missavSourceId, title: 'Video One'));
+    await store.addBrowsingHistory(visit('legacy-video', 3000,
+        type: 'missav'.hashCode, title: 'Video Two'));
+    expect(store.count(browsing: true, video: true), 2);
+    expect(store.count(browsing: true, video: false), 1);
+    expect(store.getPage(browsing: true, video: true).map((h) => h.target),
+        ['legacy-video', 'video']);
+    expect(store.getPage(browsing: true, video: false).single.target, 'comic');
+    final first = store.getPage(browsing: true, video: true, limit: 1).single;
+    expect(first.target, 'legacy-video');
+    expect(
+        store
+            .getPage(browsing: true, video: true, limit: 1, after: first)
+            .single
+            .target,
+        'video');
+    expect(
+        store
+            .getPage(browsing: true, video: true, keyword: 'VIDEO')
+            .map((h) => h.target),
+        ['legacy-video', 'video']);
+    expect(
+        store
+            .getPage(browsing: true, video: false, keyword: 'VIDEO')
+            .map((h) => h.target),
+        isEmpty);
   });
 
   test(

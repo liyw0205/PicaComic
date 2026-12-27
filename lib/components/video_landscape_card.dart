@@ -1,5 +1,39 @@
 part of components;
 
+/// Decode to the frame width and crop to fill with [BoxFit.cover] without
+/// stretching the cover's natural aspect ratio.
+class VideoCover extends StatelessWidget {
+  const VideoCover({
+    super.key,
+    required this.image,
+    this.shrinkToFit = true,
+  });
+
+  final ImageProvider<Object> image;
+  final bool shrinkToFit;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget render(ImageProvider<Object> provider) => Image(
+          image: provider,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (context, error, stackTrace) => Center(
+            child: Icon(Icons.movie_outlined,
+                color: Theme.of(context).colorScheme.outline),
+          ),
+        );
+    if (!shrinkToFit) return render(image);
+    return LayoutBuilder(builder: (context, constraints) {
+      final width = thumbnailCacheDimension(
+          null, constraints.maxWidth, MediaQuery.devicePixelRatioOf(context));
+      return render(width == null
+          ? image
+          : ResizeImage(image, width: width, policy: ResizeImagePolicy.fit));
+    });
+  }
+}
+
 /// Rounded 16:9 landscape video card with a surfaced footer so there is never
 /// a bare white gap below or beside the cover.
 class VideoLandscapeCard extends StatelessWidget {
@@ -16,7 +50,6 @@ class VideoLandscapeCard extends StatelessWidget {
     this.downloaded = false,
     this.selected = false,
     this.coverChild,
-    this.imageProvider,
     required this.onTap,
     this.onLongPress,
     this.onSecondaryTapDown,
@@ -33,7 +66,6 @@ class VideoLandscapeCard extends StatelessWidget {
   final bool downloaded;
   final bool selected;
   final Widget? coverChild;
-  final ImageProvider<Object>? imageProvider;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
   final GestureTapDownCallback? onSecondaryTapDown;
@@ -42,6 +74,20 @@ class VideoLandscapeCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final hasCover = coverUrl.trim().isNotEmpty;
+    final Widget cover;
+    if (coverChild != null) {
+      cover = coverChild!;
+    } else if (hasCover) {
+      cover = VideoCover(
+          image: CachedImageProvider(coverUrl,
+              headers: headers, sourceKey: sourceKey),
+          shrinkToFit: false);
+    } else {
+      cover = ColoredBox(
+        color: scheme.surfaceContainerHighest,
+        child: Icon(Icons.play_circle_outline, size: 32, color: scheme.outline),
+      );
+    }
     return Material(
       color: selected
           ? scheme.primaryContainer.withValues(alpha: 0.55)
@@ -60,28 +106,7 @@ class VideoLandscapeCard extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  coverChild ??
-                      (imageProvider != null
-                          ? AnimatedImage(
-                              image: imageProvider!,
-                              width: double.infinity,
-                              height: double.infinity,
-                              fit: BoxFit.cover,
-                            )
-                          : hasCover
-                              ? ThumbnailImage(
-                                  image: CachedImageProvider(
-                                    coverUrl,
-                                    headers: headers,
-                                    sourceKey: sourceKey,
-                                  ),
-                                  fit: BoxFit.cover,
-                                )
-                              : ColoredBox(
-                                  color: scheme.surfaceContainerHighest,
-                                  child: Icon(Icons.play_circle_outline,
-                                      size: 32, color: scheme.outline),
-                                )),
+                  cover,
                   Positioned(
                     left: 0,
                     right: 0,
@@ -195,7 +220,8 @@ class VideoLandscapeCard extends StatelessWidget {
       );
 }
 
-/// Horizontal list row with a true 16:9 cover thumbnail on the left.
+/// Horizontal list row with a 16:9 cover thumbnail frame on the left. The
+/// cover crops to fill the frame without stretching, see [VideoCover].
 class VideoLandscapeListRow extends StatelessWidget {
   const VideoLandscapeListRow({
     super.key,
@@ -234,6 +260,19 @@ class VideoLandscapeListRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final hasCover = coverUrl.trim().isNotEmpty;
+    final Widget cover;
+    if (coverChild != null) {
+      cover = coverChild!;
+    } else if (hasCover) {
+      cover = VideoCover(
+          image: CachedImageProvider(coverUrl,
+              headers: headers, sourceKey: sourceKey));
+    } else {
+      cover = ColoredBox(
+        color: scheme.surfaceContainerHighest,
+        child: Icon(Icons.play_circle_outline, color: scheme.outline),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       child: Material(
@@ -259,17 +298,7 @@ class VideoLandscapeListRow extends StatelessWidget {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        coverChild ??
-                            (hasCover
-                                ? ThumbnailImage(
-                                    image: CachedImageProvider(coverUrl,
-                                        headers: headers, sourceKey: sourceKey),
-                                    fit: BoxFit.cover,
-                                  )
-                                : ColoredBox(
-                                    color: scheme.surfaceContainerHighest,
-                                    child: Icon(Icons.play_circle_outline,
-                                        color: scheme.outline))),
+                        cover,
                         if (metaLabel.isNotEmpty)
                           Positioned(
                             right: 4,

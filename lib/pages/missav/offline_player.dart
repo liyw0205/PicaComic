@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:pica_comic/foundation/video_player_preferences.dart';
 import 'package:video_player/video_player.dart';
 
 class MissAvOfflinePlayer extends StatefulWidget {
@@ -15,6 +16,7 @@ class MissAvOfflinePlayer extends StatefulWidget {
 
 class _MissAvOfflinePlayerState extends State<MissAvOfflinePlayer> {
   late final _player = VideoPlayerController.file(File(widget.path));
+  late final VideoPlayerPreferences _preferences;
   String? _error;
   bool _fullscreen = false, _controlsVisible = true;
   final _transform = TransformationController();
@@ -30,7 +32,13 @@ class _MissAvOfflinePlayerState extends State<MissAvOfflinePlayer> {
 
   Future<void> _open() async {
     try {
+      _preferences = await VideoPlayerPreferences.load();
+      if (!mounted) return;
       await _player.initialize().timeout(const Duration(seconds: 25));
+      if (!mounted) return;
+      await _player.setVolume(_preferences.volume);
+      if (!mounted) return;
+      await _player.setPlaybackSpeed(_preferences.speed ?? 1);
       if (mounted) await _player.play();
     } catch (_) {
       if (mounted) setState(() => _error = '离线视频加载失败');
@@ -43,6 +51,29 @@ class _MissAvOfflinePlayerState extends State<MissAvOfflinePlayer> {
 
   void _toggle() =>
       unawaited(_player.value.isPlaying ? _player.pause() : _player.play());
+
+  void _toggleMute() {
+    _showControls();
+    _preferences
+        .saveVolume(_preferences.muted ? _preferences.audibleVolume : 0);
+    unawaited(_player.setVolume(_preferences.volume));
+  }
+
+  Widget _speedMenu() => PopupMenuButton<double>(
+      tooltip: '倍速',
+      icon: const Icon(Icons.speed, color: Colors.white),
+      onSelected: (speed) {
+        _showControls();
+        _preferences.saveSpeed(speed);
+        unawaited(_player.setPlaybackSpeed(speed));
+      },
+      itemBuilder: (_) => [
+            for (final speed in VideoPlayerPreferences.speeds)
+              CheckedPopupMenuItem(
+                  value: speed,
+                  checked: _player.value.playbackSpeed == speed,
+                  child: Text('${speed}x')),
+          ]);
 
   void _scheduleControlsHide() {
     _hideControls?.cancel();
@@ -140,7 +171,7 @@ class _MissAvOfflinePlayerState extends State<MissAvOfflinePlayer> {
                                 child: InteractiveViewer(
                                     transformationController: _transform,
                                     minScale: 1,
-                                    maxScale: 2.5,
+                                    maxScale: 5.0,
                                     scaleEnabled: true,
                                     panEnabled:
                                         _transform.value.getMaxScaleOnAxis() >
@@ -192,6 +223,16 @@ class _MissAvOfflinePlayerState extends State<MissAvOfflinePlayer> {
                                             icon: const Icon(Icons.forward_10)),
                                         const Spacer(),
                                         IconButton(
+                                            tooltip: _preferences.muted
+                                                ? '取消静音'
+                                                : '静音',
+                                            color: Colors.white,
+                                            onPressed: _toggleMute,
+                                            icon: Icon(_preferences.muted
+                                                ? Icons.volume_off
+                                                : Icons.volume_up)),
+                                        _speedMenu(),
+                                        IconButton(
                                             tooltip:
                                                 _fullscreen ? '退出全屏' : '全屏',
                                             color: Colors.white,
@@ -220,7 +261,7 @@ class _MissAvOfflinePlayerState extends State<MissAvOfflinePlayer> {
             ? Matrix4.identity()
             : Matrix4.identity()
           ..translateByDouble(-size.width * .25, -size.height * .25, 0, 1)
-          ..scaleByDouble(1.5, 1.5, 1, 1);
+          ..scaleByDouble(2.0, 2.0, 1, 1);
       });
     }
     _showControls();

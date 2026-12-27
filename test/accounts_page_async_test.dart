@@ -61,6 +61,8 @@ void main() {
     addTearDown(() => built_in.missav.data = previous);
     built_in.missav.data = {'account': 'web'};
     await showAccounts(tester, built_in.missav);
+    await tester.tap(find.text('视频账号'));
+    await tester.pumpAndSettle();
     expect(find.text('已登录'), findsOneWidget);
     expect(find.text('登录状态'), findsOneWidget);
     expect(find.text('重新网页登录'), findsOneWidget);
@@ -70,6 +72,8 @@ void main() {
     await clearAccounts(tester);
     built_in.missav.data = {};
     await showAccounts(tester, built_in.missav);
+    await tester.tap(find.text('视频账号'));
+    await tester.pumpAndSettle();
     expect(find.text('网页登录'), findsOneWidget);
     expect(find.text('Cookie 登录'), findsOneWidget);
     expect(find.text('已登录'), findsNothing);

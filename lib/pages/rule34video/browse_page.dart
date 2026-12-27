@@ -4,7 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/def.dart';
-import 'package:pica_comic/foundation/image_loader/cached_image.dart';
+import 'package:pica_comic/foundation/state_controller.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/res.dart';
@@ -39,28 +39,40 @@ class R34VideoListPage extends StatefulWidget {
 }
 
 class _R34VideoListPageState extends State<R34VideoListPage> {
+  late String _path = widget.path;
   late R34Sort _sort = widget.initialSort;
   late final _defaultNetwork = Rule34VideoNetwork();
 
   void _openList(String path) {
-    final (title, sort) = switch (path) {
-      Rule34VideoNetwork.popularPath => ('热门', R34Sort.mostViewed),
-      Rule34VideoNetwork.topRatedPath => ('最高评分', R34Sort.topRated),
-      _ => ('最新', R34Sort.latest),
+    final sort = switch (path) {
+      Rule34VideoNetwork.popularPath => R34Sort.mostViewed,
+      Rule34VideoNetwork.topRatedPath => R34Sort.topRated,
+      _ => R34Sort.latest,
     };
-    Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => R34VideoListPage(
-              network: widget.network ?? _defaultNetwork,
-              path: path,
-              title: title.tl,
-              initialSort: sort,
-              onOpenVideo: widget.onOpenVideo,
-            )));
+    if (path == _path && sort == _sort) return;
+    setState(() {
+      _path = path;
+      _sort = sort;
+    });
   }
+
+  Widget _buildSortFilterButton(R34Sort sort) =>
+      VideoSourceFilterButton<R34Sort>(
+          key: const Key('r34-sort'),
+          label: '排序'.tl,
+          icon: Icons.sort,
+          value: sort,
+          options: {
+            for (final option in R34Sort.values) option: option.label.tl
+          },
+          onSelected: (value) {
+            if (value != _sort) setState(() => _sort = value);
+          });
 
   @override
   void didUpdateWidget(covariant R34VideoListPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path) _path = widget.path;
     if (oldWidget.initialSort != widget.initialSort) {
       _sort = widget.initialSort;
     }
@@ -78,44 +90,30 @@ class _R34VideoListPageState extends State<R34VideoListPage> {
           network: network,
           header: header,
           child: VideoPagedGrid<R34VideoBrief>(
-            key: ValueKey((network, widget.path, widget.keyword, sort)),
+            key: ValueKey((network, _path, widget.keyword, sort)),
             header: header,
-            toolbarLeading: Row(mainAxisSize: MainAxisSize.min, children: [
-              if (ModalRoute.of(context)?.canPop == true) const BackButton(),
-              if (widget.keyword == null)
-                VideoSourceExpandMenu<String>(
-                  key: const Key('r34-navigation-menu'),
-                  label: '浏览'.tl,
-                  options: {
-                    Rule34VideoNetwork.latestPath: '最新'.tl,
-                    Rule34VideoNetwork.popularPath: '热门'.tl,
-                    Rule34VideoNetwork.topRatedPath: '最高评分'.tl,
-                  },
-                  selected: widget.path,
-                  onSelected: _openList,
-                ),
-            ]),
-            toolbarActions: VideoSourceFiltersMenu(
-              key: const Key('r34-filters'),
-              label: '筛选'.tl,
-              children: [
-                VideoSourceFilterButton<R34Sort>(
-                    key: const Key('r34-sort'),
-                    label: '排序'.tl,
-                    icon: Icons.sort,
-                    value: sort,
+            refreshTag: 'Rule34Video',
+            toolbarLeading: widget.keyword == null
+                ? SourceQuickSelectBar<String>(
+                    key: const Key('r34-navigation-menu'),
                     options: {
-                      for (final option in R34Sort.values)
-                        option: option.label.tl
+                      Rule34VideoNetwork.latestPath: '最新'.tl,
+                      Rule34VideoNetwork.popularPath: '热门'.tl,
+                      Rule34VideoNetwork.topRatedPath: '最高评分'.tl,
                     },
-                    onSelected: (value) {
-                      if (value != _sort) setState(() => _sort = value);
-                    }),
-              ],
-            ),
+                    selected: _path,
+                    maxInline: 3,
+                    onSelected: _openList,
+                    padding: EdgeInsets.zero,
+                    trailing: _buildSortFilterButton(sort),
+                  )
+                : (ModalRoute.of(context)?.canPop == true
+                    ? const Align(
+                        alignment: Alignment.centerLeft, child: BackButton())
+                    : null),
+            toolbarActions: null,
             load: (page, token) => widget.keyword == null
-                ? network.getList(widget.path, page,
-                    sort: sort, cancelToken: token)
+                ? network.getList(_path, page, sort: sort, cancelToken: token)
                 : network.search(widget.keyword!, page,
                     sort: sort, cancelToken: token),
             identity: (video) => video.id.split('/').first,
@@ -271,12 +269,10 @@ class R34VideoTile extends StatelessWidget {
     return VideoLandscapeCard(
       title: video.title,
       coverUrl: video.cover,
-      imageProvider: video.cover.isNotEmpty
-          ? CachedImageProvider(video.cover, headers: {
-              'Referer': '${Rule34VideoNetwork.baseUrl}/',
-              'User-Agent': webUA
-            })
-          : null,
+      headers: {
+        'Referer': '${Rule34VideoNetwork.baseUrl}/',
+        'User-Agent': webUA
+      },
       durationLabel: brief?.duration,
       badgeOnCover: brief?.hd == true ? 'HD' : null,
       subtitle:
@@ -324,6 +320,8 @@ class VideoPagedGrid<T> extends StatefulWidget {
       this.toolbarLeading,
       this.toolbarActions,
       this.compactTiles = false,
+      this.refreshTag,
+      this.sectionBar,
       super.key});
 
   final Future<Res<List<T>>> Function(int, CancelToken) load;
@@ -337,6 +335,14 @@ class VideoPagedGrid<T> extends StatefulWidget {
   /// Tag/category pages use a compact grid of small chips instead of the
   /// 16:9 video card layout.
   final bool compactTiles;
+
+  /// Optional SimpleController tag so a host page's refresh button can
+  /// trigger a pull-to-refresh of this grid.
+  final String? refreshTag;
+
+  /// Optional full-width in-source section tab strip rendered above the
+  /// filter toolbar (e.g. underline tabs for 最近更新 / 热门 / 新片).
+  final Widget? sectionBar;
 
   @override
   State<VideoPagedGrid<T>> createState() => _R34PagedGridState<T>();
@@ -354,6 +360,16 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
   CancelToken? _token;
   ModalRoute<dynamic>? _route;
   bool _popped = false;
+  SimpleController? _simpleRefresh;
+
+  @override
+  void dispose() {
+    _simpleRefresh?.dispose();
+    _simpleRefresh = null;
+    _cancel();
+    _scroll.dispose();
+    super.dispose();
+  }
 
   bool _accepts(int generation) =>
       mounted && !_popped && generation == _generation;
@@ -362,6 +378,12 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
   void initState() {
     super.initState();
     _scroll.addListener(_loadNearEnd);
+    if (widget.refreshTag != null) {
+      _simpleRefresh = StateController.putSimpleController(
+          () {}, widget.refreshTag, refresh: () {
+        unawaited(_refresh());
+      });
+    }
     unawaited(_load(1));
   }
 
@@ -386,13 +408,6 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
     _token?.cancel('Video browser closed or refreshed');
     _token = null;
     _loading = false;
-  }
-
-  @override
-  void dispose() {
-    _cancel();
-    _scroll.dispose();
-    super.dispose();
   }
 
   void _loadNearEnd() {
@@ -503,22 +518,25 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             if (widget.header != null) widget.header!,
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Row(children: [
-                  if (widget.toolbarLeading != null) widget.toolbarLeading!,
-                  const Spacer(),
-                  if (widget.toolbarActions != null) widget.toolbarActions!,
-                  IconButton(
-                    key: const Key('r34-refresh'),
-                    tooltip: '刷新'.tl,
-                    icon: const Icon(Icons.refresh),
-                    onPressed: () => unawaited(_refresh()),
-                  ),
-                ]),
+            if (widget.sectionBar != null)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                  child: widget.sectionBar!,
+                ),
               ),
-            ),
+            if (widget.toolbarLeading != null || widget.toolbarActions != null)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(children: [
+                    if (widget.toolbarLeading != null)
+                      Expanded(child: widget.toolbarLeading!),
+                    if (widget.toolbarActions != null)
+                      Expanded(child: widget.toolbarActions!),
+                  ]),
+                ),
+              ),
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               sliver: SliverGrid.builder(

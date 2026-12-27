@@ -535,7 +535,7 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      final cover = tester.getRect(find.byType(AnimatedImage));
+      final cover = tester.getRect(find.byType(VideoCover));
       final title = tester.getRect(find.text(_brief.title));
       expect(cover.width / cover.height, closeTo(16 / 9, 0.001));
       expect(cover.bottom, lessThanOrEqualTo(title.top));

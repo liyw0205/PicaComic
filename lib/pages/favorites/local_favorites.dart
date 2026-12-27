@@ -494,15 +494,19 @@ class LocalFavoriteTile extends ComicTile {
   @override
   bool get showFavorite => false;
 
+  Widget _coverFile(File file) => videoTile
+      ? VideoCover(image: FileImage(file))
+      : Image.file(
+          file,
+          fit: BoxFit.cover,
+          height: double.infinity,
+          filterQuality: FilterQuality.medium,
+        );
+
   @override
   Widget get image => () {
         if (DownloadManager().isExists(comic.toDownloadId())) {
-          return Image.file(
-            DownloadManager().getCover(comic.toDownloadId()),
-            fit: BoxFit.cover,
-            height: double.infinity,
-            filterQuality: FilterQuality.medium,
-          );
+          return _coverFile(DownloadManager().getCover(comic.toDownloadId()));
         } else if (cache[comic.target] == null) {
           return FutureBuilder<File>(
             future: LocalFavoritesManager().getCover(comic),
@@ -523,12 +527,7 @@ class LocalFavoriteTile extends ComicTile {
                     ));
               } else {
                 cache[comic.target] = file.data!;
-                child = Image.file(
-                  file.data!,
-                  fit: BoxFit.cover,
-                  height: double.infinity,
-                  filterQuality: FilterQuality.medium,
-                );
+                child = _coverFile(file.data!);
               }
               return AnimatedSwitcher(
                 duration: const Duration(milliseconds: 200),
@@ -537,12 +536,7 @@ class LocalFavoriteTile extends ComicTile {
             },
           );
         } else {
-          return Image.file(
-            cache[comic.target]!,
-            fit: BoxFit.cover,
-            height: double.infinity,
-            filterQuality: FilterQuality.medium,
-          );
+          return _coverFile(cache[comic.target]!);
         }
       }();
 

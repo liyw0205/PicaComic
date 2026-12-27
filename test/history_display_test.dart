@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,7 +25,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _Images extends Fake implements ImageManager {
   int loads = 0;
-  final bytes = base64Decode(
+  var bytes = base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=');
 
   Stream<DownloadProgress> load(String url) {
@@ -361,5 +362,74 @@ void main() {
       ),
     ));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('portrait and square video covers crop without stretching',
+      (tester) async {
+    appdata.settings[66] = '1';
+    for (final shape in [(9, 16), (16, 16)]) {
+      final url = 'https://video.example/cover-${shape.$1}x${shape.$2}.jpg';
+      await tester.runAsync(() async {
+        final recorder = ui.PictureRecorder();
+        ui.Canvas(recorder).drawColor(Colors.red, ui.BlendMode.src);
+        final picture = recorder.endRecording();
+        final image = await picture.toImage(shape.$1 * 80, shape.$2 * 80);
+        picture.dispose();
+        final png = await image.toByteData(format: ui.ImageByteFormat.png);
+        image.dispose();
+        images.bytes = png!.buffer.asUint8List();
+      });
+
+      Future<void> expectUnstretchedCover() async {
+        await flush(tester);
+        final cover = find.byType(VideoCover);
+        final frame = tester.getSize(cover);
+        expect(frame.width / frame.height, closeTo(16 / 9, 0.001));
+        final raw = tester
+            .widgetList<RawImage>(
+                find.descendant(of: cover, matching: find.byType(RawImage)))
+            .toList();
+        expect(raw, hasLength(1));
+        expect(raw.single.fit, BoxFit.cover);
+        expect(raw.single.image, isNotNull);
+        expect(
+            raw.single.image!.width,
+            greaterThanOrEqualTo(
+                (frame.width * tester.view.devicePixelRatio).round()));
+        expect(raw.single.image!.width / raw.single.image!.height,
+            closeTo(shape.$1 / shape.$2, 0.005));
+        expect(tester.takeException(), isNull);
+      }
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 172,
+            height: 180,
+            child: VideoLandscapeCard(
+              title: 'Video',
+              coverUrl: url,
+              onTap: () {},
+            ),
+          ),
+        ),
+      ));
+      await expectUnstretchedCover();
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            height: 104,
+            child: VideoLandscapeListRow(
+              title: 'Video',
+              coverUrl: url,
+              onTap: () {},
+            ),
+          ),
+        ),
+      ));
+      await expectUnstretchedCover();
+    }
+    await tester.pumpWidget(const SizedBox());
   });
 }

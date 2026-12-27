@@ -15,9 +15,11 @@ import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/video/playback_source.dart';
 import 'package:pica_comic/network/rule34video/stream_relay.dart';
+import 'package:pica_comic/pages/missav/offline_player.dart';
 import 'package:pica_comic/pages/rule34video/playback.dart';
 import 'package:pica_comic/pages/rule34video/player_page.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
 import 'support/rule34video_player_fakes.dart';
@@ -51,6 +53,7 @@ void main() {
   });
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
     platform = FakeR34Platform();
     network = FakeR34Network();
     temporary = await Directory.systemTemp.createTemp('r34-player-page-');
@@ -194,6 +197,8 @@ void main() {
     expect(playback.value.position.inSeconds, 10);
     await tester.tap(find.byKey(const Key('r34-more')));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('倍速'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('r34-speed-1.5')));
     await Future<void>.delayed(Duration.zero);
     await tester.pumpAndSettle();
@@ -204,6 +209,64 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     await tester.pump();
     expect(playback.value.position.inSeconds, 30);
+  });
+
+  playerTest(
+      'menu mute and speed survive reopening, unmute restores the slider',
+      (tester) async {
+    await open(tester);
+    final slider =
+        tester.widget<Slider>(find.byKey(const Key('r34-volume-slider')));
+    slider.onChanged!(0.35);
+    slider.onChangeEnd!(0.35);
+    await tester.pump();
+    Future<void> choose(String label) async {
+      await tester.tap(find.byKey(const Key('r34-more')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    await choose('静音');
+    await choose('倍速');
+    await tester.tap(find.byKey(const Key('r34-speed-1.5')));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    await playback.close();
+    await (await SharedPreferences.getInstance()).reload();
+    playback = R34Playback(
+        id: '42/fixture',
+        directStream: true,
+        network: network,
+        initialSpeed: 0.75,
+        platform: platform);
+    await open(tester);
+    expect(playback.value.playbackSpeed, 1.5);
+    expect(playback.value.volume, 0);
+    expect(platform.volumes.where((v) => v.$1 == 2).map((v) => v.$2),
+        allOf(isNotEmpty, everyElement(0)));
+    await tester.tap(find.byKey(const Key('r34-volume')));
+    await tester.pumpAndSettle();
+    expect(playback.value.volume, 0.35);
+    await choose('静音');
+    await choose('取消静音');
+    expect(platform.volumes.last.$2, 0.35);
+    await choose('静音');
+    await tester.pumpWidget(const SizedBox());
+    await playback.close();
+    final previousPlatform = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previousPlatform);
+    await tester.pumpWidget(MaterialApp(
+        home: MissAvOfflinePlayer(
+            path: '${temporary.path}/video.mp4', title: 'Offline')));
+    await waitFor(() => platform.played.contains(3));
+    await tester.pump();
+    expect(platform.volumes.last.$2, 0);
+    expect(platform.speeds.last.$2, 1.5);
+    await tester.tap(find.byTooltip('取消静音'));
+    await tester.pump();
+    expect(platform.volumes.last.$2, 0.35);
   });
 
   playerTest('buffering hides the center toggle without changing play intent',
@@ -246,17 +309,26 @@ void main() {
     await tester.pump();
     expect(selected, ['41/first']);
     selected.clear();
-    final button = tester.getRect(find.byTooltip('选集'));
+    // Left buttons order: previous, play/pause, next; episodes to the left of fullscreen.
+    expect(tester.getCenter(find.byKey(const Key('r34-previous-episode'))).dx,
+        lessThan(tester.getCenter(find.byKey(const Key('r34-play-pause'))).dx));
+    expect(
+        tester.getCenter(find.byKey(const Key('r34-play-pause'))).dx,
+        lessThan(
+            tester.getCenter(find.byKey(const Key('r34-next-episode'))).dx));
+    expect(tester.getCenter(find.byTooltip('选集')).dx,
+        greaterThan(tester.getCenter(find.byKey(const Key('r34-fullscreen'))).dx));
+
     await tester.tap(find.byTooltip('选集'));
     await tester.pumpAndSettle();
-    expect(tester.getRect(find.byKey(const Key('r34-episode-43/next'))).bottom,
-        lessThanOrEqualTo(button.top + 1));
+    // Half-screen bottom sheet: shows current item (disabled) and next item.
+    final current = find.byKey(const Key('r34-episode-42/fixture'));
+    expect(current, findsOneWidget);
     expect(
-        tester
-            .widget<PopupMenuItem<VideoEpisode>>(
-                find.byKey(const Key('r34-episode-42/fixture')))
-            .enabled,
-        isFalse);
+        find.descendant(
+            of: current, matching: find.byIcon(Icons.play_circle_filled)),
+        findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('r34-episode-43/next')));
     await tester.tap(find.byKey(const Key('r34-episode-43/next')));
     await tester.pumpAndSettle();
     expect(selected, ['43/next']);
@@ -286,7 +358,7 @@ void main() {
   });
 
   for (final size in [const Size(320, 740), const Size(844, 390)]) {
-    playerTest('episode popup stays above controls with enlarged text at $size',
+    playerTest('half-screen episode sheet fits with enlarged text at $size',
         (tester) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
@@ -305,13 +377,16 @@ void main() {
                     'Episode three with a long title wrapping over several lines of text'),
           ],
           onEpisodeSelected: (_) async {});
-      final button = tester.getRect(find.byTooltip('选集'));
       await tester.tap(find.byTooltip('选集'));
       await tester.pumpAndSettle();
-      final last = tester.getRect(find.byKey(const Key('r34-episode-43/next')));
-      expect(last.bottom, lessThanOrEqualTo(button.top + 1));
-      expect(last.right, lessThanOrEqualTo(size.width));
-      expect(last.left, greaterThanOrEqualTo(0));
+      expect(find.textContaining('选集（共'), findsOneWidget);
+      expect(find.byKey(const Key('r34-episodes-close')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('r34-episode-43/next')));
+      expect(tester.takeException(), isNull);
+      // Close button dismisses the sheet.
+      await tester.tap(find.byKey(const Key('r34-episodes-close')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('选集（共'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   }
@@ -376,7 +451,7 @@ void main() {
     final viewer =
         tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
     expect(viewer.scaleEnabled, isTrue);
-    expect(viewer.maxScale, 2.5);
+    expect(viewer.maxScale, 5.0);
     expect(
         systemCalls
             .where((c) => c.method == 'SystemChrome.setPreferredOrientations')
@@ -492,12 +567,26 @@ void main() {
     await playback.seekTo(const Duration(seconds: 30));
     await tester.tap(find.byKey(const Key('r34-more')));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('视频清晰度'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('r34-quality-720p')));
     await waitFor(() => network.requests == 2 && !playback.loading);
     await tester.pumpAndSettle();
     expect(playback.quality, '720p');
     expect(playback.value.position.inSeconds, 30);
     expect(platform.disposed, [1]);
+    await tester.pumpWidget(const SizedBox());
+    await playback.close();
+    playback = R34Playback(
+        id: '42/fixture',
+        directStream: true,
+        initialVideo: fixtureVideo(),
+        initialQuality: '4K',
+        network: network,
+        platform: platform);
+    await open(tester);
+    expect(playback.quality, '720p');
+    expect(network.requests, 2, reason: 'the supplied video is reused');
   });
 
   for (final size in [

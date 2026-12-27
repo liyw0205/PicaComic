@@ -57,6 +57,27 @@ class _McpDebugSettingsPageState extends State<McpDebugSettingsPage> {
     }
   }
 
+  Future<void> _toggleServer(bool enabled) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      var notificationGranted = true;
+      if (enabled) {
+        notificationGranted =
+            await McpDebugManager.requestNotificationPermission();
+      }
+      final ok = await McpDebugManager.setEnabled(enabled);
+      if (!mounted) return;
+      if (!ok) {
+        showToast(message: 'MCP 服务启动失败，请检查端口占用或查看日志'.tl);
+      } else if (enabled && !notificationGranted) {
+        showToast(message: 'MCP 已开启，但通知权限未授予，常驻通知不可见'.tl);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _setLan(bool enabled) async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -86,7 +107,8 @@ class _McpDebugSettingsPageState extends State<McpDebugSettingsPage> {
           final running = server.running;
           final lan = appdata.settings[mcpDebugLanSettingIndex] == '1';
           final address = server.address;
-          final localHost = running ? server.bindHost ?? '127.0.0.1' : '127.0.0.1';
+          final localHost =
+              running ? server.bindHost ?? '127.0.0.1' : '127.0.0.1';
           final port = server.port ?? mcpDebugPreferredPort;
           return ListView(
             padding: EdgeInsets.only(
@@ -108,8 +130,17 @@ class _McpDebugSettingsPageState extends State<McpDebugSettingsPage> {
                               : Theme.of(context).colorScheme.outline,
                         ),
                         const SizedBox(width: 8),
-                        Text(running ? 'MCP 服务运行中' : 'MCP 服务未运行',
-                            style: Theme.of(context).textTheme.titleMedium),
+                        Expanded(
+                          child: Text(running ? 'MCP 服务运行中' : 'MCP 服务未运行',
+                              style: Theme.of(context).textTheme.titleMedium),
+                        ),
+                        Switch(
+                          key: const Key('mcp-debug-page-switch'),
+                          value: running,
+                          onChanged: _busy
+                              ? null
+                              : (value) => unawaited(_toggleServer(value)),
+                        ),
                       ]),
                       const SizedBox(height: 12),
                       Text('监听地址：$localHost:$port'.tl),
@@ -130,15 +161,26 @@ class _McpDebugSettingsPageState extends State<McpDebugSettingsPage> {
                           ),
                         ),
                       ),
-                      if (address != null)
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
-                            onPressed: () => _copy(address),
+                      Wrap(
+                        spacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          TextButton.icon(
+                            onPressed:
+                                address == null ? null : () => _copy(address),
                             icon: const Icon(Icons.copy, size: 18),
                             label: const Text('复制本机地址'),
                           ),
-                        ),
+                          Text(
+                            address == null
+                                ? '未开启服务也可进入本页配置 Token'
+                                : (server.tokenRequired
+                                    ? '已启用 Token 校验'
+                                    : '当前未启用 Token 校验'),
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
                       if (!running && server.error != null) ...[
                         const SizedBox(height: 8),
                         Text('启动失败：${server.error}'.tl,
@@ -235,9 +277,8 @@ class _McpDebugSettingsPageState extends State<McpDebugSettingsPage> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text('当前局域网地址（长按复制）'.tl,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelLarge),
+                                    style:
+                                        Theme.of(context).textTheme.labelLarge),
                                 const SizedBox(height: 6),
                                 for (final value in server.lanAddresses)
                                   InkWell(
@@ -283,8 +324,9 @@ class _McpDebugSettingsPageState extends State<McpDebugSettingsPage> {
                     title: const Text('MCP 请求日志'),
                     subtitle: Text('当前 ${server.logs.length} 条'.tl),
                     trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                        builder: (_) => const McpDebugLogsPage())),
+                    onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                            builder: (_) => const McpDebugLogsPage())),
                   ),
                 ]),
               ),

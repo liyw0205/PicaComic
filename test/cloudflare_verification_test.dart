@@ -231,6 +231,7 @@ void main() {
 })()''';
         expect(engine.evaluate(fixture(status: 200, text: '{"results":[]}')),
             isTrue);
+        expect(engine.evaluate(fixture(status: 200, text: '{"message":"errors.notFound"}')), isFalse);
         expect(engine.evaluate(fixture(status: 403, text: '{"results":[]}')),
             isFalse);
         expect(
@@ -338,6 +339,96 @@ void main() {
       expect(find.text('Video list'), findsOneWidget);
       expect(mainNavigator.currentState!.canPop(), isTrue);
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('Cloudflare challenge center', () {
+    test('deduplicates by origin, selects across origins, and retries owners',
+        () async {
+      var opened = <String>[];
+      final center = CloudflareChallengeCenter(verify: (challenge) async {
+        opened.add(challenge.urlOrigin);
+        return true;
+      });
+      final first = Uri.parse('https://first.example.test/video/1');
+      final sameOrigin = Uri.parse('https://first.example.test/video/2');
+      final second = Uri.parse('https://second.example.test/video/3');
+      center.enqueue(CloudflareException(first.toString()));
+      center.enqueue(CloudflareException(sameOrigin.toString()));
+      center.enqueue(CloudflareException(second.toString()));
+      expect(center.pending.map((challenge) => challenge.key),
+          [first.origin, second.origin]);
+
+      var retryOne = 0;
+      var retryTwo = 0;
+      final ownerOne = Object();
+      final ownerTwo = Object();
+      center.bindRetry(first, ownerOne, () => retryOne++);
+      center.bindRetry(first, ownerTwo, () => retryTwo++);
+      center.releaseRetry(first, ownerTwo);
+
+      await center.open(second.origin);
+      expect(opened, [second.origin]);
+      expect(center.pending.map((challenge) => challenge.key), [first.origin]);
+      await center.open(first.origin);
+      expect(opened, [second.origin, first.origin]);
+      expect(retryOne, 1);
+      expect(retryTwo, 0);
+      expect(center.count, 0);
+    });
+
+    test('cancelled verification leaves its challenge available', () async {
+      final center = CloudflareChallengeCenter(verify: (_) async => false);
+      final challenge = Uri.parse('https://cancel.example.test/video/1');
+      center.enqueue(CloudflareException(challenge.toString()));
+      await center.open(challenge.origin);
+      expect(center.count, 1);
+      expect(center.opening, isFalse);
+    });
+
+    test('scope hides other sources; accounts-style scope shows all', () {
+      final center = CloudflareChallengeCenter();
+      center.enqueue(CloudflareException('https://hanime1.me/watch?v=1'));
+      center.enqueue(CloudflareException('https://missav.ai/dm1'));
+      center.setScope(const CloudflareScope.sources({'hanime'}));
+      expect(center.visiblePending.map((c) => c.sourceKey), ['hanime']);
+      center.setScope(const CloudflareScope.all());
+      expect(center.visiblePending.map((c) => c.sourceKey),
+          containsAll(<String>['hanime', 'missav']));
+      center.setScope(CloudflareScope.none);
+      expect(center.visiblePending, isEmpty);
+    });
+
+    test('Iwara fake 403 challenges never queue an edge button', () {
+      final center = CloudflareChallengeCenter();
+      center.setScope(const CloudflareScope.all());
+      center.enqueue(CloudflareException('https://api.iwara.tv/user/token'));
+      center.enqueue(CloudflareException('https://www.iwara.tv/'));
+      expect(center.pending, isEmpty);
+    });
+
+    test('verified origins stop re-queueing stale errors, fresh ones return',
+        () async {
+      final center = CloudflareChallengeCenter();
+      center.setScope(const CloudflareScope.sources({'hanime'}));
+      final uri = Uri.parse('https://hanime1.me/search?query=x');
+      center.enqueue(CloudflareException(uri.toString()));
+      expect(center.visiblePending.length, 1);
+      // Verification completes: the pending entry disappears.
+      center.complete(uri.origin);
+      expect(center.visiblePending, isEmpty);
+      // A stale NetworkError mounted before verification stays quiet.
+      center.enqueue(CloudflareException(uri.toString()),
+          pageErrorSince: DateTime.now().subtract(const Duration(minutes: 1)));
+      expect(center.visiblePending, isEmpty);
+      // A brand-new challenge (no stale marker, or mounted after verification)
+      // shows again.
+      center.enqueue(CloudflareException(uri.toString()));
+      expect(center.visiblePending.length, 1);
+      center.complete(uri.origin);
+      center.enqueue(CloudflareException(uri.toString()),
+          pageErrorSince: DateTime.now());
+      expect(center.visiblePending.length, 1);
     });
   });
 }

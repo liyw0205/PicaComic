@@ -1,12 +1,13 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/components/source_group_tabs.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/base_comic.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/category_comics_page.dart';
 import 'package:pica_comic/pages/search_result_page.dart';
@@ -30,13 +31,31 @@ class ExplorePageState extends State<ExplorePage>
 
   late List<String> pages;
 
-  late TabController controller;
+  final SourceGroupSwitcherController _switcher =
+      SourceGroupSwitcherController();
+
+  String? get currentPageKey => _switcher.currentKey;
+
+  void _reportScopeFor(String? key) {
+    final sourceKey = _sourceKeyForExploreTitle(key);
+    CloudflareChallengeCenter.instance.setScope(sourceKey == null
+        ? CloudflareScope.none
+        : CloudflareScope.sources({sourceKey}));
+  }
+
+  String? _sourceKeyForExploreTitle(String? title) {
+    if (title == null) return null;
+    for (final source in ComicSource.sources) {
+      if (source.explorePages.any((page) => page.title == title)) {
+        return source.key;
+      }
+    }
+    return null;
+  }
 
   void selectPageKey(String? key) {
     if (key == null || !mounted || pages.isEmpty) return;
-    final index = pages.indexOf(key);
-    if (index < 0 || index == controller.index) return;
-    controller.animateTo(index);
+    _switcher.selectPageKey(key);
   }
 
   List<String> _resolvePages() {
@@ -61,12 +80,6 @@ class ExplorePageState extends State<ExplorePage>
   void initState() {
     super.initState();
     pages = _resolvePages();
-    final initial = pages.indexOf(widget.initialPageKey ?? '');
-    controller = TabController(
-      length: pages.length,
-      vsync: this,
-      initialIndex: initial < 0 ? 0 : initial,
-    );
   }
 
   @override
@@ -75,35 +88,18 @@ class ExplorePageState extends State<ExplorePage>
     if (oldWidget.initialPageKey != widget.initialPageKey) {
       selectPageKey(widget.initialPageKey);
     }
-    final nextPages = _resolvePages();
-    if (listEquals(pages, nextPages)) return;
-
-    final currentPage = pages.isEmpty ? null : pages[controller.index];
-    final selectedIndex =
-        currentPage == null ? 0 : nextPages.indexOf(currentPage);
-    final previousController = controller;
-    pages = nextPages;
-    controller = TabController(
-      length: pages.length,
-      vsync: this,
-      initialIndex: selectedIndex < 0 ? 0 : selectedIndex,
-    );
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      previousController.dispose();
-    });
+    pages = _resolvePages();
   }
 
   @override
   void dispose() {
-    controller.dispose();
     super.dispose();
   }
 
   void refresh() {
-    if (pages.isEmpty || controller.index >= pages.length) return;
-    int page = controller.index;
-    String currentPageId = pages[page];
-    StateController.find<SimpleController>(tag: currentPageId).refresh();
+    final currentPageId = currentPageKey;
+    if (currentPageId == null) return;
+    StateController.findOrNull<SimpleController>(tag: currentPageId)?.refresh();
   }
 
   Widget buildFAB() => Material(
@@ -115,67 +111,49 @@ class ExplorePageState extends State<ExplorePage>
         ),
       );
 
-  Tab buildTab(String i) {
-    return Tab(text: i.tl, key: Key(i));
-  }
-
-  Widget buildBody(String i) => _SingleExplorePage(i, key: Key(i));
+  Widget buildBody(String i) => _SingleExplorePage(i, key: PageStorageKey(i));
 
   @override
   Widget build(BuildContext context) {
-    Widget tabBar = Material(
-      child: FilledTabBar(
-        key: ValueKey(pages.length),
-        tabs: pages.map((e) => buildTab(e)).toList(),
-        controller: controller,
-      ),
-    );
-
+    final items = _buildSourceItems();
     return Stack(
       children: [
         Positioned.fill(
-            child: Column(
-          children: [
-            tabBar,
-            Expanded(
-              child: NotificationListener<ScrollNotification>(
-                onNotification: (notifications) {
-                  if (notifications.metrics.axis == Axis.horizontal) {
-                    if (!showFB) {
-                      setState(() {
-                        showFB = true;
-                      });
-                    }
-                    return true;
-                  }
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (notifications) {
+              if (notifications.metrics.axis == Axis.horizontal) {
+                if (!showFB) {
+                  setState(() {
+                    showFB = true;
+                  });
+                }
+                return true;
+              }
 
-                  var current = notifications.metrics.pixels;
+              var current = notifications.metrics.pixels;
 
-                  if ((current > location && current != 0) && showFB) {
-                    setState(() {
-                      showFB = false;
-                    });
-                  } else if ((current < location || current == 0) && !showFB) {
-                    setState(() {
-                      showFB = true;
-                    });
-                  }
+              if ((current > location && current != 0) && showFB) {
+                setState(() {
+                  showFB = false;
+                });
+              } else if ((current < location || current == 0) && !showFB) {
+                setState(() {
+                  showFB = true;
+                });
+              }
 
-                  location = current;
-                  return false;
-                },
-                child: MediaQuery.removePadding(
-                  context: context,
-                  removeTop: true,
-                  child: TabBarView(
-                    controller: controller,
-                    children: pages.map((e) => buildBody(e)).toList(),
-                  ),
-                ),
-              ),
-            )
-          ],
-        )),
+              location = current;
+              return false;
+            },
+            child: SourceGroupSwitcher(
+              items: items,
+              initialPageKey: widget.initialPageKey,
+              switcherController: _switcher,
+              onSelectedKeyChanged: _reportScopeFor,
+              bodyBuilder: (context, item) => buildBody(item.key),
+            ),
+          ),
+        ),
         Positioned(
           right: 16,
           bottom: 16,
@@ -195,6 +173,24 @@ class ExplorePageState extends State<ExplorePage>
         )
       ],
     );
+  }
+
+  List<SourceGroupItem> _buildSourceItems() {
+    final resolved = _resolvePages();
+    final result = <SourceGroupItem>[];
+    for (final title in resolved) {
+      for (final source in ComicSource.sources) {
+        if (source.explorePages.any((page) => page.title == title)) {
+          result.add(SourceGroupItem(
+            key: title,
+            title: title,
+            isVideo: isVideoSourceKey(source.key),
+          ));
+          break;
+        }
+      }
+    }
+    return result;
   }
 }
 
@@ -219,7 +215,6 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
   late final String comicSourceKey;
 
   int key = 0;
-  bool _loadInFlight = false;
   int _loadGeneration = 0;
 
   @override
@@ -242,12 +237,14 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
     if (data.loadMultiPart != null) {
       return buildMultiPart();
     } else if (data.loadPage != null) {
-      return buildComicList();
+      return _pullToRefresh(buildComicList());
     } else if (data.loadMixed != null) {
-      return _MixedExplorePage(
-        data,
-        comicSourceKey,
-        key: ValueKey(key),
+      return _pullToRefresh(
+        _MixedExplorePage(
+          data,
+          comicSourceKey,
+          key: ValueKey(key),
+        ),
       );
     } else if (data.overridePageBuilder != null) {
       return Builder(
@@ -266,9 +263,16 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
   Widget buildComicList() =>
       _ComicList(data.loadPage!, tag.toString(), comicSourceKey);
 
+  Widget _pullToRefresh(Widget child) {
+    return RefreshIndicator(
+      onRefresh: () async {
+        refresh();
+      },
+      child: child,
+    );
+  }
+
   Future<void> load() async {
-    if (!mounted || _loadInFlight) return;
-    _loadInFlight = true;
     final generation = ++_loadGeneration;
     try {
       final res = await data.loadMultiPart!();
@@ -281,10 +285,12 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
           parts = res.data;
         }
       });
-    } finally {
-      if (generation == _loadGeneration) {
-        _loadInFlight = false;
-      }
+    } catch (_) {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        loading = false;
+        message = 'Network Error';
+      });
     }
   }
 
@@ -306,8 +312,10 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
   }
 
   Widget buildPage() {
-    return SmoothCustomScrollView(
-      slivers: _buildPage().toList(),
+    return _pullToRefresh(
+      SmoothCustomScrollView(
+        slivers: _buildPage().toList(),
+      ),
     );
   }
 
@@ -324,11 +332,15 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
   void refresh() {
     message = null;
     if (data.loadMultiPart != null) {
-      _loadGeneration++;
-      _loadInFlight = false;
-      setState(() {
-        loading = true;
-      });
+      // Keep existing content on screen while reloading so manual refresh
+      // never blanks the page into a spinner.
+      if (parts == null) {
+        setState(() {
+          loading = true;
+        });
+      } else {
+        unawaited(load());
+      }
     } else if (data.loadPage != null) {
       StateController.findOrNull<ComicsPageLogic>(tag: tag.toString())
           ?.refresh();
@@ -379,11 +391,11 @@ class _MixedExplorePageState
       if (part is ExplorePagePart) {
         if (cache.isNotEmpty) {
           yield SliverGridComics(
-            comics: (cache),
+            comics: cache,
             sourceKey: widget.sourceKey,
           );
           yield const SliverToBoxAdapter(child: Divider());
-          cache.clear();
+          cache = [];
         }
         yield* _buildExplorePagePart(part, widget.sourceKey);
         yield const SliverToBoxAdapter(child: Divider());

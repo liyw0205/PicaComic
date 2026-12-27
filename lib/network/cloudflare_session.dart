@@ -30,8 +30,10 @@ String cloudflareVerificationScript(Uri uri) =>
     // Accept such a document once it is interactive and in the expected origin.
     "const contentType = (document.contentType || '').toLowerCase(); "
     "if (contentType.includes('json')) { "
-    "if (!(bodyText.startsWith('{') || bodyText.startsWith('['))) return false; "
-    "try { JSON.parse(bodyText); return true; } catch (_) { return false; } } "
+    "const raw = document.querySelector('pre')?.textContent || bodyText; "
+    "try { const value = JSON.parse(raw); "
+    "return !!value && typeof value === 'object' && !value.message && !value.error; "
+    "} catch (_) { return false; } } "
     'return !/$_cloudflareChallengeTitlePattern/i.test(document.title.trim()) && '
     "!document.querySelector('script[src*=\"/cdn-cgi/challenge-platform/\"]"
     "[src*=\"/orchestrate/chl_page/\"]') && "

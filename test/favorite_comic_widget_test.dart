@@ -9,6 +9,7 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/hitomi_network/hitomi_models.dart';
 import 'package:pica_comic/network/htmanga_network/models.dart';
@@ -155,6 +156,7 @@ void main() {
   late String previousSync;
   late String previousQuickFolder;
   LocalFavoritesManager? previousStore;
+  GlobalKey<NavigatorState>? panelNavigatorKey;
   final comic = FavoriteItem(
     target: 'fixture',
     name: 'Fixture',
@@ -184,6 +186,13 @@ void main() {
   });
 
   tearDown(() async {
+    final navigator = panelNavigatorKey?.currentState;
+    if (navigator != null) {
+      navigator.popUntil((route) => route.isFirst);
+    }
+    panelNavigatorKey = null;
+    await Future<void>.delayed(Duration.zero);
+    await DataMaintenance.waitForIdle();
     hideAllMessages();
     store.close();
     LocalFavoritesManager.cache = previousStore;
@@ -194,9 +203,24 @@ void main() {
 
   tearDownAll(() => dataDirectory.delete(recursive: true));
 
+  Completer<T> trackedCompleter<T>(Completer<T> completer, T fallback) {
+    addTearDown(() {
+      if (!completer.isCompleted) completer.complete(fallback);
+    });
+    return completer;
+  }
+
+  Completer<void> trackedVoidCompleter(Completer<void> completer) {
+    addTearDown(() {
+      if (!completer.isCompleted) completer.complete();
+    });
+    return completer;
+  }
+
   Future<void> openPanel(WidgetTester tester, FavoriteComicWidget panel) async {
+    panelNavigatorKey = GlobalKey<NavigatorState>();
     await tester.pumpWidget(MaterialApp(
-      navigatorKey: App.navigatorKey,
+      navigatorKey: panelNavigatorKey,
       theme: ThemeData(splashFactory: NoSplash.splashFactory),
       builder: (_, child) => OverlayWidget(child!),
       home: Scaffold(body: Builder(builder: (context) {
@@ -217,7 +241,7 @@ void main() {
   }
 
   Future<void> closePanel(WidgetTester tester) async {
-    App.navigatorKey.currentState!.pop();
+    panelNavigatorKey?.currentState?.popUntil((route) => route.isFirst);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(FavoriteComicWidget), findsNothing);
@@ -281,7 +305,7 @@ void main() {
 
   testWidgets('quick favorite waits for saving and ignores repeated presses',
       (tester) async {
-    final saved = Completer<void>();
+    final saved = trackedVoidCompleter(Completer<void>());
     store.pendingAdd = saved.future;
     final logic = await openQuickFavorite(tester);
     await tester.longPress(find.text('收藏'));
@@ -303,7 +327,7 @@ void main() {
 
   testWidgets('quick favorite handles a save error and permits retry',
       (tester) async {
-    final saved = Completer<void>();
+    final saved = trackedVoidCompleter(Completer<void>());
     store.pendingAdd = saved.future;
     final logic = await openQuickFavorite(tester);
     await tester.longPress(find.text('收藏'));
@@ -325,7 +349,7 @@ void main() {
     testWidgets(
         'quick favorite ignores completion after ${refresh ? 'refresh' : 'close'}',
         (tester) async {
-      final saved = Completer<void>();
+      final saved = trackedVoidCompleter(Completer<void>());
       store.pendingAdd = saved.future;
       final logic = await openQuickFavorite(tester);
       await tester.longPress(find.text('收藏'));
@@ -450,7 +474,7 @@ void main() {
   }
 
   testWidgets('Hitomi local callback waits for persistence', (tester) async {
-    final persisted = Completer<void>();
+    final persisted = trackedVoidCompleter(Completer<void>());
     store.pendingAdd = persisted.future;
     late FavoriteComicWidget panel;
     final page = _HitomiFavoritePage((widget) => panel = widget);
@@ -474,9 +498,48 @@ void main() {
     expect((await result).success, isTrue);
   });
 
+  testWidgets(
+      'video panel keeps local favorites usable during a slow platform lookup',
+      (tester) async {
+    final remote = trackedCompleter(Completer<Res<bool>>(), const Res(false));
+    await tester.runAsync(() => store.addComic('Local A', comic, null, false));
+    var loads = 0;
+    final panel = videoFavoriteWidget(
+      localFavoriteItem: comic,
+      havePlatformFavorite: true,
+      favoriteOnPlatform: null,
+      platformName: 'Iwara',
+      favoriteOnPlatformLoader: () {
+        loads++;
+        return remote.future;
+      },
+      setFavorite: (_) {},
+      cancelPlatformFavorite: () async => const Res(true),
+    );
+    expect(loads, 0);
+    await openPanel(tester, panel);
+    expect(loads, 1);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.tap(find.text('本地'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Local A'), findsOneWidget);
+    expect(find.text('已收藏'), findsOneWidget);
+    remote.complete(const Res(true));
+    await tester.pump();
+    await tester.tap(find.text('网络'));
+    // The platform lookup intentionally remains pending. pumpAndSettle would
+    // wait forever while its CircularProgressIndicator keeps ticking.
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('取消收藏'), findsAtLeastNWidgets(1));
+    expect(loads, 1);
+    await closePanel(tester);
+  });
+
   testWidgets('network folders are requested once across rebuilds and tabs',
       (tester) async {
-    final folders = Completer<Res<Map<String, String>>>();
+    final folders = trackedCompleter(
+        Completer<Res<Map<String, String>>>(), const Res(<String, String>{}));
     var requests = 0;
     await openPanel(
         tester,
@@ -500,8 +563,9 @@ void main() {
 
   testWidgets('late folder lookup does not rebuild a closed panel',
       (tester) async {
-    final folders = Completer<Res<Map<String, String>>>();
-    final local = Completer<List<String>>();
+    final folders = trackedCompleter(
+        Completer<Res<Map<String, String>>>(), const Res(<String, String>{}));
+    final local = trackedCompleter(Completer<List<String>>(), const <String>[]);
     store.pendingFind = local.future;
     await openPanel(
         tester,
@@ -575,7 +639,7 @@ void main() {
   });
 
   testWidgets('adding uses a snapshot of the selected folders', (tester) async {
-    final first = Completer<Res<bool>>();
+    final first = trackedCompleter(Completer<Res<bool>>(), const Res(false));
     final calls = <(String, int)>[];
     await openPanel(
         tester,
@@ -605,7 +669,7 @@ void main() {
 
   testWidgets('adding waits for completion and ignores repeated presses',
       (tester) async {
-    final saved = Completer<Res<bool>>();
+    final saved = trackedCompleter(Completer<Res<bool>>(), const Res(false));
     final favoriteChanges = <bool>[];
     var calls = 0;
     await openPanel(
@@ -798,7 +862,7 @@ void main() {
         (tester) async {
       await tester
           .runAsync(() => store.addComic('Local A', comic, null, false));
-      final saved = Completer<void>();
+      final saved = trackedVoidCompleter(Completer<void>());
       store.pendingSave = saved.future;
       final favoriteChanges = <bool>[];
       await openPanel(
@@ -880,7 +944,7 @@ void main() {
 
     testWidgets('late network cancellation is ignored (folder: $withFolder)',
         (tester) async {
-      final result = Completer<Res<bool>>();
+      final result = trackedCompleter(Completer<Res<bool>>(), const Res(false));
       final favoriteChanges = <bool>[];
       await openPanel(
           tester,
@@ -911,7 +975,7 @@ void main() {
   for (final outcome in ['success', 'error', 'throw']) {
     testWidgets('late add $outcome does not update the closed panel',
         (tester) async {
-      final result = Completer<Res<bool>>();
+      final result = trackedCompleter(Completer<Res<bool>>(), const Res(false));
       final favoriteChanges = <bool>[];
       await openPanel(
           tester,

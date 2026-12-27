@@ -194,7 +194,12 @@ class _JableVideoPageState extends State<JableVideoPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => CloudflareScopeMarker.sources(
+        {jableKey},
+        child: _buildPage(context),
+      );
+
+  Widget _buildPage(BuildContext context) {
     if (_video == null) {
       return Scaffold(
         appBar: AppBar(title: const Text('Jable')),
@@ -354,24 +359,16 @@ class _JableDetail extends BaseComicPage<JableVideo> {
   }
 
   @override
-  void openFavoritePanel() => favoriteComic(FavoriteComicWidget(
-        havePlatformFavorite: false,
-        needLoadFolderData: false,
-        folders: const {},
+  void openFavoritePanel() => favoriteComic(videoFavoriteWidget(
         localFavoriteItem: toLocalFavoriteItem(),
+        havePlatformFavorite: false,
+        favoriteOnPlatform: false,
+        platformName: 'Jable'.tl,
         setFavorite: (value) {
           if (favorite != value) {
             favorite = value;
             update();
           }
-        },
-        selectFolderCallback: (folder, type) async {
-          await LocalFavoritesManager().addComic(folder, toLocalFavoriteItem());
-          if (!favorite) {
-            favorite = true;
-            update();
-          }
-          return const Res(true);
         },
       ));
 
@@ -385,38 +382,18 @@ class _JableDetail extends BaseComicPage<JableVideo> {
   @override
   Widget buildActions(
           ComicPageLogic logic, BuildContext context, bool center) =>
-      Wrap(
-          spacing: 12,
-          runSpacing: 8,
-          alignment: center ? WrapAlignment.center : WrapAlignment.start,
-          children: [
-            FilledButton.icon(
-                key: const Key('jable-detail-play'),
-                onPressed: opening || video.sources.isEmpty
-                    ? null
-                    : () => unawaited(onPlay()),
-                icon: const Icon(Icons.play_arrow),
-                label: Text(video.sources.isEmpty ? '暂无可用视频源'.tl : '播放'.tl)),
-            IconButton(
-                tooltip: '分享'.tl,
-                icon: const Icon(Icons.share),
-                onPressed: () => unawaited(
-                    Share.share('${video.title}\n${video.publicUrl}'))),
-            IconButton(
-                tooltip: '收藏'.tl,
-                onPressed: openFavoritePanel,
-                icon: const Icon(Icons.collections_bookmark_outlined)),
-            IconButton(
-                key: const Key('jable-download'),
-                tooltip: '下载'.tl,
-                onPressed: video.sources.isEmpty ? null : download,
-                icon: const Icon(Icons.download_outlined)),
-            IconButton(
-                tooltip: '使用浏览器打开'.tl,
-                icon: const Icon(Icons.open_in_new),
-                onPressed: () => unawaited(launchUrl(Uri.parse(video.publicUrl),
-                    mode: LaunchMode.externalApplication))),
-          ]);
+      VideoDetailActions(
+          playKey: const Key('jable-detail-play'),
+          playLabel: video.sources.isEmpty ? '暂无可用视频源'.tl : null,
+          onPlay: opening || video.sources.isEmpty ? null : onPlay,
+          downloadKey: const Key('jable-download'),
+          onDownload: video.sources.isEmpty ? null : download,
+          favoriteAdded: favorite,
+          onFavorite: openFavoritePanel,
+          onShare: () =>
+              unawaited(Share.share('${video.title}\n${video.publicUrl}')),
+          onOpenInBrowser: () => unawaited(launchUrl(Uri.parse(video.publicUrl),
+              mode: LaunchMode.externalApplication)));
 
   @override
   Widget buildCover(
@@ -435,9 +412,9 @@ class _JableDetail extends BaseComicPage<JableVideo> {
                 child: Stack(fit: StackFit.expand, children: [
                   Hero(
                       tag: 'image$tag',
-                      child: AnimatedImage(
+                      child: VideoCover(
                           image: CachedImageProvider(cover!, headers: headers),
-                          fit: BoxFit.contain)),
+                          shrinkToFit: false)),
                   Positioned(
                       left: 8,
                       top: 8,

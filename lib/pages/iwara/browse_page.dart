@@ -50,52 +50,50 @@ class _IwaraListPageState extends State<IwaraListPage> {
   Widget build(BuildContext context) {
     final network = widget.network ?? _defaultNetwork;
     final sort = _sort;
-    final header =
-        SliverToBoxAdapter(child: VideoSourceHeader(title: widget.title));
+    final canPop = ModalRoute.of(context)?.canPop == true;
+    final header = SliverToBoxAdapter(
+        child: !canPop && widget.keyword == null
+            ? const SizedBox.shrink()
+            : VideoSourceHeader(title: widget.title));
     return Scaffold(
-      body: SafeArea(
-        bottom: false,
-        child: IwaraNetworkScope(
-          network: network,
-          header: header,
-          child: VideoPagedGrid<IwaraVideoBrief>(
-            key: ValueKey((network, widget.keyword, widget.tag, sort)),
-            header: header,
-            toolbarLeading: Row(mainAxisSize: MainAxisSize.min, children: [
-              if (ModalRoute.of(context)?.canPop == true) const BackButton(),
-            ]),
-            toolbarActions: VideoSourceFiltersMenu(
-              key: const Key('iwara-filters'),
-              label: '筛选'.tl,
-              children: [
-                VideoSourceFilterButton<IwaraSort>(
-                    key: const Key('iwara-sort'),
-                    label: '排序'.tl,
-                    icon: Icons.sort,
-                    value: sort,
-                    options: {
-                      for (final option in IwaraSort.values)
-                        option: option.label.tl
-                    },
-                    onSelected: (value) {
-                      if (value != _sort) setState(() => _sort = value);
-                    }),
-              ],
+          body: SafeArea(
+            bottom: false,
+            child: IwaraNetworkScope(
+              network: network,
+              header: header,
+              child: VideoPagedGrid<IwaraVideoBrief>(
+                key: ValueKey((network, widget.keyword, widget.tag, sort)),
+                header: header,
+                refreshTag: 'Iwara',
+                toolbarLeading: null,
+                sectionBar: widget.keyword == null
+                    ? SourceQuickSelectBar<IwaraSort>(
+                        key: const Key('iwara-filters'),
+                        options: {
+                          for (final option in IwaraSort.values)
+                            option: option.label.tl,
+                        },
+                        selected: sort,
+                        maxInline: IwaraSort.values.length,
+                        onSelected: (value) {
+                          if (value != _sort) setState(() => _sort = value);
+                        },
+                      )
+                    : null,
+                load: (page, token) => widget.keyword != null
+                    ? network.search(widget.keyword!, page, cancelToken: token)
+                    : network.getList(page,
+                        sort: sort, tag: widget.tag, cancelToken: token),
+                identity: (video) => video.id,
+                visible: _visibleVideo,
+                tile: (context, video) => IwaraVideoTile(
+                    video: video,
+                    network: network,
+                    onOpen: () => widget.onOpenVideo(context, video)),
+              ),
             ),
-            load: (page, token) => widget.keyword != null
-                ? network.search(widget.keyword!, page, cancelToken: token)
-                : network.getList(page,
-                    sort: sort, tag: widget.tag, cancelToken: token),
-            identity: (video) => video.id,
-            visible: _visibleVideo,
-            tile: (context, video) => IwaraVideoTile(
-                video: video,
-                network: network,
-                onOpen: () => widget.onOpenVideo(context, video)),
           ),
-        ),
-      ),
-    );
+        );
   }
 }
 

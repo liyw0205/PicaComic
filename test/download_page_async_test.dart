@@ -505,19 +505,15 @@ void main() {
         (tester) async {
       await openDetails(tester);
       await tester.tap(find.byTooltip('刷新章节'));
-      late Directory secondRoot;
       await tester.runAsync(() async {
-        secondRoot = await Directory.systemTemp
-            .createTemp('pica-chapter-refresh-other-');
-        addTearDown(() async {
-          await manager.dispose();
-          await secondRoot.delete(recursive: true);
-        });
         await manager.dispose();
+        // The group teardown must persist the queue before deleting either root.
+        final secondRoot = await directory.createTemp('other-');
         await File('${directory.path}/download.db')
             .copy('${secondRoot.path}/download.db');
         appdata.settings[22] = secondRoot.path;
         await manager.init();
+        expect(manager.path, secondRoot.path);
         response.complete(const Res(detail));
         await Future<void>.delayed(Duration.zero);
       });

@@ -355,6 +355,11 @@ void main() {
 
   testWidgets('Jable and Iwara details expose enabled download actions',
       (tester) async {
+    ButtonStyleButton downloadButton(String source) =>
+        tester.widget<ButtonStyleButton>(find.descendant(
+            of: find.byKey(Key('$source-download')),
+            matching: find.bySubtype<ButtonStyleButton>()));
+
     final jable = JableNetwork.withLoader((uri, token) async => const Res('''
 <html><head><meta property="og:title" content="Jable fixture"></head>
 <body><video id="player"></video>
@@ -363,8 +368,7 @@ void main() {
     await tester.pumpWidget(
         MaterialApp(home: JableVideoPage(id: 'abc-12', network: jable)));
     await tester.pumpAndSettle();
-    final jableButton =
-        tester.widget<IconButton>(find.byKey(const Key('jable-download')));
+    final jableButton = downloadButton('jable');
     expect(jableButton.onPressed, isNotNull);
     final jableTopButton = tester
         .widget<IconButton>(find.byKey(const Key('jable-appbar-download')));
@@ -386,12 +390,14 @@ void main() {
     await tester.pumpWidget(
         MaterialApp(home: IwaraVideoPage(id: 'Fixture42', network: iwara)));
     await tester.pumpAndSettle();
-    final iwaraButton =
-        tester.widget<IconButton>(find.byKey(const Key('iwara-download')));
+    final iwaraButton = downloadButton('iwara');
     expect(iwaraButton.onPressed, isNotNull);
     final iwaraTopButton = tester
         .widget<IconButton>(find.byKey(const Key('iwara-appbar-download')));
     expect(iwaraTopButton.onPressed, isNotNull);
+
+    expect(find.byKey(const Key('iwara-network-like')), findsNothing);
+    expect(find.text('收藏'), findsOneWidget);
   });
   test('MP4 download refreshes expired signed URL on 403 and resumes progress',
       () async {

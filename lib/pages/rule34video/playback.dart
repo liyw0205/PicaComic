@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/widgets.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/video_player_preferences.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/rule34video/download.dart';
@@ -51,7 +52,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
     _network.availabilityChanges?.addListener(_sourceChanged);
   }
 
-  static const speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+  static const speeds = VideoPlayerPreferences.speeds;
   static final _initializedPlatforms = Expando<Future<void>>();
   final String id;
   final String? localFile;
@@ -114,6 +115,12 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
       _initializedPlatforms[_platform] = null;
       Error.throwWithStackTrace(error, stack);
     });
+  }
+
+  void restorePreferences(VideoPlayerPreferences preferences, String source) {
+    _speed = preferences.speed ?? _speed;
+    _quality = preferences.qualityFor(source) ?? _quality;
+    _volume = preferences.volume;
   }
 
   Future<void> load({String? quality, bool? autoplay}) async {
@@ -226,7 +233,7 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
       _handle = handle;
       handle.onEvent = (event) => _event(run, event);
       handle.onError = (error) => _fail(run, error);
-      await handle.open(dataSource).timeout(timeout);
+      await handle.open(dataSource, _volume).timeout(timeout);
       if (!_current(run)) return;
       loading = false;
       if (value.hasError) throw StateError('Video initialization failed');
@@ -360,9 +367,9 @@ class R34Playback extends ValueNotifier<VideoPlayerValue> {
     });
   }
 
-  Future<void> setSpeed(double speed) async {
+  Future<void> setSpeed(double speed, {bool temporary = false}) async {
     if (!speeds.contains(speed)) throw ArgumentError.value(speed, 'speed');
-    _speed = speed;
+    if (!temporary) _speed = speed;
     final run = _generation;
     final handle = _handle;
     if (_closed ||
@@ -450,7 +457,7 @@ class _PlayerHandle {
 
   bool get closed => _closed;
 
-  Future<void> open(vp.DataSource source) async {
+  Future<void> open(vp.DataSource source, double volume) async {
     final id = await platform.createWithOptions(vp.VideoCreationOptions(
         dataSource: source,
         viewType: vp.VideoViewType.textureView,
@@ -485,7 +492,7 @@ class _PlayerHandle {
     if (_closed) return;
     await platform.setLooping(id, false);
     if (_closed) return;
-    await platform.setVolume(id, 1);
+    await platform.setVolume(id, volume);
     if (_closed) return;
     await _ready.future;
   }

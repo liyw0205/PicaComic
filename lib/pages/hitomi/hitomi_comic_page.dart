@@ -58,7 +58,9 @@ class HitomiComicPage extends BaseComicPage<HitomiComic> {
   }
 
   @override
-  String? get cover => data?.cover ?? comicCover;
+  String? get cover => comicCover?.isNotEmpty == true
+      ? comicCover
+      : (data?.cover.isNotEmpty == true ? data!.cover : null);
 
   @override
   void download() {
@@ -199,9 +201,8 @@ class HitomiComicPage extends BaseComicPage<HitomiComic> {
           var gg = GG();
           var images = <String>[];
           for (var file in data!.files) {
-            final ext = file.preferredExtension;
             images.add(await gg.urlFromUrlFromHash(
-                data!.id, file, "${ext}smallsmalltn", ext));
+                data!.id, file, 'webpsmallsmalltn', 'webp'));
           }
           return Res(images);
         } catch (e, s) {

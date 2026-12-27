@@ -9,11 +9,15 @@ Widget buildExploreSettings(BuildContext context, bool popUp) {
   return Column(
     children: [
       SettingsTitle("显示".tl),
-      SelectSettingWithAppdata(
-        icon: const Icon(Icons.home_outlined),
+      SelectSetting(
+        leading: const Icon(Icons.home_outlined),
         title: "初始页面".tl,
-        options: ["我".tl, "收藏".tl, "探索".tl, "分类".tl],
-        settingsIndex: 23,
+        values: [for (final tab in MainTab.values) tab.label.tl],
+        initialValue: appdata.initialTab.index,
+        onChanged: (index) {
+          appdata.initialTab = MainTab.values[index];
+          unawaited(appdata.updateSettings());
+        },
       ),
       NewPageSetting(
         title: "网络收藏页面".tl,

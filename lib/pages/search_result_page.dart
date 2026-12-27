@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
@@ -11,6 +12,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/aggregated_search.dart';
 import 'package:pica_comic/foundation/pair.dart';
 import 'package:pica_comic/foundation/read_progress_filter.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/eh_network/tag_settings.dart';
 import 'package:pica_comic/network/eh_network/tag_stack.dart';
@@ -20,6 +22,7 @@ import 'package:pica_comic/network/nhentai_network/tag_stack.dart';
 import 'package:pica_comic/pages/nhentai/tag_stack_bar.dart';
 import 'package:pica_comic/pages/ehentai/tag_stack_bar.dart';
 import 'package:pica_comic/network/search_language.dart';
+import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/pre_search_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/tags_translation.dart';
@@ -160,6 +163,8 @@ class _SearchResultPageState extends State<SearchResultPage> {
 
   @override
   void dispose() {
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)
+        .catchError((_) {}));
     if (suggestionOverlay != null) {
       suggestionsController.remove();
     }
@@ -251,17 +256,31 @@ class _SearchResultPageState extends State<SearchResultPage> {
             enabled: searchData.enableLanguageFilter,
           );
     if (searchData.overrideSearchResultBuilder != null) {
-      return KeyedSubtree(
-        key: ValueKey('$sourceKey:$query:${effectiveOptions.join(',')}'),
-        child: searchData.overrideSearchResultBuilder!(query, effectiveOptions),
+      return CloudflareScopeMarker.sources(
+        {sourceKey},
+        child: KeyedSubtree(
+          key: ValueKey('$sourceKey:$query:${effectiveOptions.join(',')}'),
+          child:
+              searchData.overrideSearchResultBuilder!(query, effectiveOptions),
+        ),
       );
     }
 
     Widget trailing;
     if (context.width < 400) {
-      trailing = Button.icon(
-        icon: const Icon(Icons.more_horiz),
-        onPressed: more,
+      trailing = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: '搜索'.tl,
+            icon: const Icon(Icons.search),
+            onPressed: update,
+          ),
+          Button.icon(
+            icon: const Icon(Icons.more_horiz),
+            onPressed: more,
+          ),
+        ],
       );
     } else {
       trailing = Row(
@@ -283,8 +302,11 @@ class _SearchResultPageState extends State<SearchResultPage> {
     }
 
     final stackedTerms = this.stackedTerms;
-    final headerHeight =
-        stackedTerms == null ? 60.0 : 60.0 + EhTagStackBar.height;
+    final contextStripHeight = 40.0;
+    final topSafe = MediaQuery.paddingOf(context).top;
+    final headerHeight = topSafe +
+        (stackedTerms == null ? 70.0 : 70.0 + EhTagStackBar.height) +
+        contextStripHeight;
     final searchBar = FloatingSearchBar(
       onSearch: (s) {
         suggestionsController.suggestions.clear();
@@ -301,20 +323,29 @@ class _SearchResultPageState extends State<SearchResultPage> {
       delegate: _SliverAppBarDelegate(
         minHeight: headerHeight,
         maxHeight: headerHeight,
-        child: stackedTerms == null
-            ? searchBar
-            : Material(
-                color: context.colorScheme.surface,
-                child: Column(
-                  children: [
-                    SizedBox(height: 60, child: searchBar),
-                    EhTagStackBar(
-                      terms: stackedTerms,
-                      onRemove: removeStackedTerm,
-                    ),
-                  ],
+        child: Material(
+          color: context.colorScheme.surface,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(height: topSafe),
+              SizedBox(height: 70, child: searchBar),
+              if (stackedTerms != null)
+                SizedBox(
+                  height: EhTagStackBar.height,
+                  child: EhTagStackBar(
+                    terms: stackedTerms,
+                    onRemove: removeStackedTerm,
+                  ),
                 ),
+              SizedBox(
+                height: contextStripHeight,
+                child:
+                    _buildContextStrip(context, comicSource, effectiveOptions),
               ),
+            ],
+          ),
+        ),
       ),
     );
     final resultsKey = ValueKey(
@@ -335,36 +366,39 @@ class _SearchResultPageState extends State<SearchResultPage> {
                 query, effectiveOptions, header),
           );
 
-    return Scaffold(
-      floatingActionButton: _showFab
-          ? FloatingActionButton(
-              onPressed: update,
-              child: const Icon(Icons.search),
-            )
-          : null,
-      body: NotificationListener<ScrollUpdateNotification>(
-        onNotification: (notification) {
-          if (suggestionsController.entry != null) {
-            suggestionsController.remove();
-          }
-          final ScrollDirection direction = notification.scrollDelta! < 0
-              ? ScrollDirection.forward
-              : ScrollDirection.reverse;
-          var showFab = _showFab;
-          if (direction == ScrollDirection.reverse) {
-            _showFab = false;
-          } else if (direction == ScrollDirection.forward) {
-            _showFab = true;
-          }
-          if (_showFab == showFab) return true;
-          setState(() {});
-          return false;
-        },
-        child: NhentaiTagScope(
-          terms: sourceKey == 'nhentai' && NhentaiTagSettings.stackEnabled
-              ? nhentaiTermsFromKeyword(keyword) ?? const []
-              : const [],
-          child: results,
+    return CloudflareScopeMarker.sources(
+      {sourceKey},
+      child: Scaffold(
+        floatingActionButton: _showFab
+            ? FloatingActionButton(
+                onPressed: update,
+                child: const Icon(Icons.search),
+              )
+            : null,
+        body: NotificationListener<ScrollUpdateNotification>(
+          onNotification: (notification) {
+            if (suggestionsController.entry != null) {
+              suggestionsController.remove();
+            }
+            final ScrollDirection direction = notification.scrollDelta! < 0
+                ? ScrollDirection.forward
+                : ScrollDirection.reverse;
+            var showFab = _showFab;
+            if (direction == ScrollDirection.reverse) {
+              _showFab = false;
+            } else if (direction == ScrollDirection.forward) {
+              _showFab = true;
+            }
+            if (_showFab == showFab) return true;
+            setState(() {});
+            return false;
+          },
+          child: NhentaiTagScope(
+            terms: sourceKey == 'nhentai' && NhentaiTagSettings.stackEnabled
+                ? nhentaiTermsFromKeyword(keyword) ?? const []
+                : const [],
+            child: results,
+          ),
         ),
       ),
     );
@@ -401,54 +435,171 @@ class _SearchResultPageState extends State<SearchResultPage> {
     });
   }
 
-  void changeSource() {
-    var sources = ComicSource.sources.where((e) => e.searchPageData != null);
-    String? sourceKey = this.sourceKey;
-    showDialog(
-      useSafeArea: false,
-      context: context,
-      builder: (context) {
-        return StatefulBuilder(builder: (context, setState) {
-          return ContentDialog(
-            title: "切换源".tl,
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var source in sources)
-                  RadioListTile<String>(
-                    title: Text(source.name),
-                    value: source.key,
-                    groupValue: sourceKey,
-                    onChanged: (value) {
-                      setState(() {
-                        sourceKey = value;
-                      });
-                    },
-                  )
-              ],
+  Widget _buildContextStrip(BuildContext context, ComicSource currentSource,
+      List<String> effectiveOptions) {
+    final colors = Theme.of(context).colorScheme;
+    final searchData = currentSource.searchPageData;
+    final optionLabels = <String>[];
+    final optionDefs = searchData?.searchOptions ?? const <SearchOptions>[];
+    for (var i = 0; i < optionDefs.length && i < effectiveOptions.length; i++) {
+      final label = optionDefs[i].options[effectiveOptions[i]];
+      if (label != null && label.isNotEmpty) optionLabels.add(label.tl);
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  InkWell(
+                    key: const Key('search-context-source'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: changeSource,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(Icons.swap_horiz, size: 15, color: colors.primary),
+                        const SizedBox(width: 5),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 110),
+                          child: Text(currentSource.name.tl,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: colors.primary)),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(Icons.arrow_drop_down,
+                            size: 16, color: colors.primary),
+                      ]),
+                    ),
+                  ),
+                  if (optionLabels.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4),
+                      child: Text(optionLabels.join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 12, color: colors.onSurfaceVariant)),
+                    ),
+                ],
+              ),
             ),
+          ),
+          InkWell(
+            key: const Key('search-context-options'),
+            borderRadius: BorderRadius.circular(8),
+            onTap: showSearchOptions,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.filter_alt_outlined,
+                    size: 14, color: colors.onSurfaceVariant),
+                const SizedBox(width: 3),
+                Text('选项'.tl,
+                    style: TextStyle(
+                        fontSize: 12, color: colors.onSurfaceVariant)),
+              ]),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void changeSource() {
+    final sources =
+        ComicSource.sources.where((e) => e.searchPageData != null).toList();
+    var selectedKey = sourceKey;
+    final colors = Theme.of(context).colorScheme;
+    showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(builder: (context, setDialogState) {
+          return AlertDialog(
+            backgroundColor: colors.surface,
+            surfaceTintColor: Colors.transparent,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: Text('切换源'.tl,
+                style:
+                    const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+            contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+            content: SizedBox(
+              width: 340,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(context).height * 0.55),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final source in sources)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Material(
+                            color: source.key == selectedKey
+                                ? colors.primaryContainer.withOpacity(0.55)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(12),
+                            clipBehavior: Clip.antiAlias,
+                            child: RadioListTile<String>(
+                              value: source.key,
+                              groupValue: selectedKey,
+                              onChanged: (value) {
+                                if (value != null) {
+                                  setDialogState(() => selectedKey = value);
+                                }
+                              },
+                              title: Text(source.name.tl,
+                                  style: const TextStyle(fontSize: 14)),
+                              controlAffinity: ListTileControlAffinity.trailing,
+                              contentPadding:
+                                  const EdgeInsets.symmetric(horizontal: 12),
+                              dense: true,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             actions: [
-              Button.filled(
-                child: Text("确认".tl),
+              TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: Text('取消'.tl)),
+              FilledButton(
                 onPressed: () {
-                  if (sourceKey != null && mounted) {
-                    context.pop();
-                    var searchData =
-                        ComicSource.find(sourceKey!)!.searchPageData!;
-                    options = (searchData.searchOptions ?? [])
-                        .map((e) => e.defaultValue)
-                        .toList();
-                    this.setState(() {
-                      this.sourceKey = sourceKey!;
-                    });
-                  }
+                  Navigator.of(dialogContext).pop();
+                  _pickSource(selectedKey);
                 },
-              )
+                child: Text('确认'.tl),
+              ),
             ],
           );
         });
       },
     );
+  }
+
+  void _pickSource(String key) {
+    if (key == sourceKey || !mounted) return;
+    final searchData = ComicSource.find(key)?.searchPageData;
+    if (searchData == null) return;
+    setState(() {
+      sourceKey = key;
+      options =
+          (searchData.searchOptions ?? []).map((e) => e.defaultValue).toList();
+    });
   }
 
   void showSearchOptions() {

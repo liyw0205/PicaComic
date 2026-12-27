@@ -90,27 +90,30 @@ class _CategoryComicsPageState extends State<CategoryComicsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: Appbar(
-        title: Text(widget.category),
-      ),
-      body: NhentaiTagScope(
-        terms: nhentaiTerms,
-        child: Column(
-          children: [
-            Expanded(
-              child: _CategoryComicsList(
-                key: ValueKey(
-                    "${widget.category} with $param and $optionsValue ${sourceKey == 'nhentai' ? NhentaiTagSettings.changes.value : ''}"),
-                loader: data.load,
-                category: widget.category,
-                options: optionsValue,
-                param: param,
-                header: buildOptions(),
-                sourceKey: sourceKey,
+    return CloudflareScopeMarker.sources(
+      {sourceKey},
+      child: Scaffold(
+        appBar: Appbar(
+          title: Text(widget.category),
+        ),
+        body: NhentaiTagScope(
+          terms: nhentaiTerms,
+          child: Column(
+            children: [
+              Expanded(
+                child: _CategoryComicsList(
+                  key: ValueKey(
+                      "${widget.category} with $param and $optionsValue ${sourceKey == 'nhentai' ? NhentaiTagSettings.changes.value : ''}"),
+                  loader: data.load,
+                  category: widget.category,
+                  options: optionsValue,
+                  param: param,
+                  header: buildOptions(),
+                  sourceKey: sourceKey,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

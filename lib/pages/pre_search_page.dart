@@ -1,13 +1,15 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/pair.dart';
-import 'package:pica_comic/foundation/ui_mode.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
+import 'package:pica_comic/foundation/state_controller.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/network/search_language.dart';
 import 'package:pica_comic/pages/comic_page.dart';
@@ -187,6 +189,8 @@ class PreSearchPage extends StatelessWidget {
   final FocusNode _focusNode = FocusNode();
 
   void search([String? s, String? type]) {
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky)
+        .catchError((_) {}));
     final sourceKey = type ?? searchController.target;
     final searchData = ComicSource.find(sourceKey)?.searchPageData;
     if (searchData == null) {
@@ -287,10 +291,7 @@ class PreSearchPage extends StatelessWidget {
       ),
       body: Column(
         children: [
-          if (UiMode.m1(context))
-            SizedBox(
-              height: MediaQuery.of(context).padding.top,
-            ),
+          SizedBox(height: MediaQuery.of(context).padding.top + 10),
           Builder(
             builder: (context) => _FloatingSearchBar(
               supportingText: '${'搜索'.tl} / ${'链接'.tl} / ID',
@@ -353,17 +354,14 @@ class PreSearchPage extends StatelessWidget {
         Expanded(
             child: CustomScrollView(
           slivers: [
-            if (showSideBar)
-              ListTile(
-                leading: const Icon(Icons.select_all),
-                title: Text("搜索选项".tl),
-              ).toSliver(),
             buildTargetSelector(context).toSliver(),
+            if (!showSideBar) ...buildHistoryForMobile(context, logic),
+            buildOptionsHeader(context).toSliver(),
             SliverAnimatedPaintExtent(
               duration: const Duration(milliseconds: 180),
               child: buildSearchOptions(context).toSliver(),
             ),
-            if (!showSideBar) ...buildHistoryAndFavoritesForMobile(logic),
+            if (!showSideBar) ...buildFavoriteTagsForMobile(context, logic),
             SliverPadding(
               padding: EdgeInsets.only(bottom: context.padding.bottom),
             )
@@ -562,81 +560,166 @@ class PreSearchPage extends StatelessWidget {
   }
 
   Widget buildTargetSelector(BuildContext context) {
-    buildItem(PreSearchController logic, String id, String text) => Padding(
-          padding: const EdgeInsets.all(4),
-          child: FilterChip(
-            label: Text(text),
-            selected: logic.target == id,
-            onSelected: (b) {
-              logic.updateTarget(id);
-            },
-          ),
-        );
-
     return StateBuilder<PreSearchController>(
       builder: (logic) {
-        final sources = comicSources.toList();
+        final availableList = comicSources.toList();
+        final comicSourceRows = availableList
+            .where((s) => !videoSourceKeys.contains(s.key))
+            .toList();
+        final videoSources = availableList
+            .where((s) => videoSourceKeys.contains(s.key))
+            .toList();
+        final colors = Theme.of(context).colorScheme;
+
+        Widget sourceRow(List<ComicSource> rowSources) {
+          return SizedBox(
+            height: 38,
+            child: ListView.builder(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              itemCount: rowSources.length,
+              itemBuilder: (context, index) {
+                final source = rowSources[index];
+                final selected = logic.target == source.key;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Material(
+                    key: ValueKey('presearch-source-${source.key}'),
+                    color: selected
+                        ? colors.primaryContainer
+                        : colors.surfaceContainerHighest.withOpacity(0.45),
+                    borderRadius: BorderRadius.circular(8),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () => logic.updateTarget(source.key),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Center(
+                          child: Text(
+                            source.name.tl,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight:
+                                  selected ? FontWeight.w600 : FontWeight.w500,
+                              color: selected
+                                  ? colors.onPrimaryContainer
+                                  : colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          );
+        }
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              title: Text("目标".tl),
-              subtitle: sources.isEmpty ? Text("没有可用的搜索源".tl) : null,
-              trailing: IconButton(
-                tooltip: '聚合搜索'.tl,
-                icon: const Icon(Icons.manage_search),
-                onPressed: sources.any(
-                        (source) => source.searchPageData?.loadPage != null)
-                    ? () => unawaited(
-                        Navigator.of(context).push<void>(MaterialPageRoute(
-                            builder: (_) => AggregatedSearchPage(
-                                  keyword: controller.text.trim(),
-                                  initialOptions: {
-                                    logic.target: List.of(logic.options)
-                                  },
-                                  initialLanguageIndex: logic.language == null
-                                      ? null
-                                      : searchLanguages
-                                              .indexOf(logic.language!) +
-                                          1,
-                                ))))
-                    : null,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 12, 6),
+              child: Row(
+                children: [
+                  Icon(Icons.search_rounded, size: 17, color: colors.primary),
+                  const SizedBox(width: 6),
+                  Text('选择搜索源'.tl,
+                      style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurface)),
+                  const Spacer(),
+                  if (availableList
+                      .any((source) => source.searchPageData?.loadPage != null))
+                    Tooltip(
+                      message: '聚合搜索'.tl,
+                      child: FilledButton.tonalIcon(
+                        key: const Key('presearch-aggregate-button'),
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
+                        ),
+                        onPressed: () => unawaited(
+                            Navigator.of(context).push<void>(MaterialPageRoute(
+                                builder: (_) => AggregatedSearchPage(
+                                      keyword: controller.text.trim(),
+                                      initialOptions: {
+                                        logic.target: List.of(logic.options)
+                                      },
+                                      initialLanguageIndex: logic.language ==
+                                              null
+                                          ? null
+                                          : searchLanguages
+                                                  .indexOf(logic.language!) +
+                                              1,
+                                    )))),
+                        icon: const Icon(Icons.manage_search, size: 17),
+                        label: Text('多源一起搜'.tl,
+                            style: const TextStyle(fontSize: 12.5)),
+                      ),
+                    )
+                  else
+                    Text('没有可用的搜索源'.tl,
+                        style: TextStyle(
+                            fontSize: 12, color: colors.onSurfaceVariant)),
+                ],
               ),
             ),
-            Wrap(
-              children: [
-                for (var source in sources)
-                  buildItem(logic, source.key, source.name.tl)
-              ],
-            ).paddingHorizontal(12),
-            const SizedBox(height: 8)
+            if (comicSourceRows.isNotEmpty) sourceRow(comicSourceRows),
+            if (comicSourceRows.isNotEmpty && videoSources.isNotEmpty)
+              const SizedBox(height: 6),
+            if (videoSources.isNotEmpty) sourceRow(videoSources),
+            const SizedBox(height: 4),
           ],
         );
       },
     );
   }
 
+  Widget buildOptionsHeader(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+      child: Row(children: [
+        Icon(Icons.tune_rounded, size: 15, color: colors.primary),
+        const SizedBox(width: 5),
+        Text('搜索选项与语言'.tl,
+            style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: colors.onSurface)),
+      ]),
+    );
+  }
+
   Widget buildSearchOptions(BuildContext context) {
     Widget buildLangSelector() {
-      const languages = ["chinese", "japanese", "english"];
+      const labels = {'chinese': '中文', 'japanese': '日文', 'english': '英文'};
       return Padding(
-        padding: const EdgeInsets.only(top: 8, left: 12, right: 12),
-        child: Row(
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+        child: Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            const SizedBox(
-              width: 8,
-            ),
-            Text("语言".tl),
-            const SizedBox(
-              width: 16,
-            ),
-            Select(
-              initialValue: languages.indexOf(searchController.language ?? ""),
-              onChange: (i) => searchController.language = languages[i],
-              values: languages,
-              outline: true,
-            ),
+            Text("语言".tl,
+                style: const TextStyle(
+                    fontSize: 12.5, fontWeight: FontWeight.w500)),
+            for (final entry in labels.entries)
+              OptionChip(
+                text: entry.value.tl,
+                isSelected: searchController.language == entry.key,
+                onTap: () {
+                  searchController.language =
+                      searchController.language == entry.key ? null : entry.key;
+                  searchController.update(['mode']);
+                },
+              ),
           ],
         ),
       );
@@ -667,8 +750,11 @@ class PreSearchPage extends StatelessWidget {
             )) {
               continue;
             }
-            children.add(ListTile(
-              title: Text(option.label.tl),
+            children.add(Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+              child: Text(option.label.tl,
+                  style: const TextStyle(
+                      fontSize: 12.5, fontWeight: FontWeight.w500)),
             ));
             children.add(Wrap(
               runSpacing: 8,
@@ -821,7 +907,7 @@ class PreSearchPage extends StatelessWidget {
       navigator: App.navigatorKey.currentState,
       flyoutBuilder: (context) {
         return FlyoutContent(
-          title: "要清空收藏吗?".tl,
+          title: '确定清空全部常用标签吗？'.tl,
           actions: [
             FilledButton(
               style: ButtonStyle(
@@ -890,57 +976,182 @@ class PreSearchPage extends StatelessWidget {
     );
   }
 
-  Iterable<Widget> buildHistoryAndFavoritesForMobile(
-      PreSearchController logic) sync* {
-    yield const Divider().paddingHorizontal(16).toSliver();
-    yield ListTile(
-      leading: const Icon(Icons.history),
-      title: Text("历史搜索".tl),
-      trailing: buildClearHistoryButton(logic),
+  Iterable<Widget> buildHistoryForMobile(
+      BuildContext context, PreSearchController logic) sync* {
+    if (appdata.searchHistory.isEmpty) return;
+    yield Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+      child: Row(
+        children: [
+          Icon(Icons.history,
+              size: 16, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(width: 6),
+          Text("历史搜索".tl,
+              style:
+                  const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+          const Spacer(),
+          buildClearHistoryButton(logic),
+        ],
+      ),
     ).toSliver();
     yield StateBuilder<PreSearchController>(
       id: "history",
       builder: (logic) {
         var length = appdata.searchHistory.length;
-        if (length < 10) {
-          logic.limitHistory = false;
-        }
-        if (logic.limitHistory) {
-          length = length.clamp(0, 10);
-        }
-        return SliverList.builder(
-          itemCount: length,
-          itemBuilder: (context, index) {
-            if (index == length - 1 && logic.limitHistory) {
-              return TextButton(
-                child: Text("查看更多".tl),
-                onPressed: () {
-                  logic.limitHistory = false;
-                  logic.update(["history"]);
-                },
-              ).toAlign(Alignment.center);
-            }
-            var history =
-                appdata.searchHistory[appdata.searchHistory.length - index - 1];
-            return buildHistoryItem(history, logic);
-          },
+        if (length < 12) logic.limitHistory = false;
+        if (logic.limitHistory) length = length.clamp(0, 12);
+        final items = <String>[
+          for (var i = 0; i < length; i++)
+            appdata.searchHistory[appdata.searchHistory.length - i - 1]
+        ];
+        return SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+            child: Column(
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final history in items)
+                      _HistoryTagChip(
+                        label: history,
+                        onTap: () => search(history),
+                        onDelete: () {
+                          appdata.searchHistory.remove(history);
+                          logic.update(["history"]);
+                          unawaited(appdata.writeHistory());
+                        },
+                      ),
+                  ],
+                ),
+                if (logic.limitHistory)
+                  TextButton(
+                    child:
+                        Text('${"查看更多".tl} (${appdata.searchHistory.length})'),
+                    onPressed: () {
+                      logic.limitHistory = false;
+                      logic.update(["history"]);
+                    },
+                  ),
+              ],
+            ),
+          ),
         );
       },
     );
-    yield const Divider().paddingHorizontal(16).toSliver();
-    yield ListTile(
-      leading: const Icon(Icons.favorite_border),
-      title: Text("收藏".tl),
-      trailing: buildClearFavoriteButton(logic),
-    ).toSliver();
+  }
 
+  Iterable<Widget> buildFavoriteTagsForMobile(
+      BuildContext context, PreSearchController logic) sync* {
+    if (appdata.favoriteTags.isEmpty) return;
+    yield Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+      child: Row(
+        children: [
+          Icon(Icons.bookmark_outline,
+              size: 16, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text("常用标签".tl,
+                style: const TextStyle(
+                    fontSize: 13.5, fontWeight: FontWeight.w600)),
+          ),
+          Text("点标签直接搜索 · 长按删除".tl,
+              style: TextStyle(
+                  fontSize: 11,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant)),
+          buildClearFavoriteButton(logic),
+        ],
+      ),
+    ).toSliver();
     yield StateBuilder<PreSearchController>(
-      builder: (logic) => SliverList.builder(
-        itemCount: appdata.favoriteTags.length,
-        itemBuilder: (context, index) {
-          final s = appdata.favoriteTags.elementAt(index);
-          return buildFavoriteItem(s, logic);
-        },
+      builder: (logic) => SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final tag in appdata.favoriteTags)
+                ActionChip(
+                  label: Text(
+                    tag.contains(':')
+                        ? tag.substring(tag.indexOf(':') + 1)
+                        : tag,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () {
+                    final rawType = tag.split(':').first;
+                    final type = switch (rawType) {
+                      "Picacg" => 'picacg',
+                      "EHentai" => 'ehentai',
+                      "JMComic" => 'jm',
+                      "hitomi" => 'hitomi',
+                      "HtComic" => 'htmanga',
+                      "Nhentai" => 'nhentai',
+                      _ => rawType
+                    };
+                    final keyword = tag.substring(tag.indexOf(':') + 1);
+                    search(keyword, type);
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HistoryTagChip extends StatelessWidget {
+  const _HistoryTagChip({
+    required this.label,
+    required this.onTap,
+    required this.onDelete,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.surfaceContainerHighest.withOpacity(0.5),
+      borderRadius: BorderRadius.circular(9),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 240),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.history, size: 13, color: colors.onSurfaceVariant),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13)),
+                ),
+                InkWell(
+                  onTap: onDelete,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                    padding: const EdgeInsets.all(3),
+                    child: Icon(Icons.close, size: 13, color: colors.outline),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

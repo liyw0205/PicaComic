@@ -41,6 +41,8 @@ class BrowsingHistoryPage extends HistoryPage {
   const BrowsingHistoryPage({super.key}) : super(browsing: true);
 }
 
+enum _HistoryKind { all, comic, video }
+
 class _HistoryPageState extends State<HistoryPage> {
   static const _pageSize = 60;
   final comics = <History>[];
@@ -50,6 +52,7 @@ class _HistoryPageState extends State<HistoryPage> {
   int _totalCount = 0;
   bool searchMode = false;
   String keyword = "";
+  _HistoryKind _kind = _HistoryKind.all;
   bool _loadingPage = false;
   Timer? _searchDebounce;
 
@@ -71,7 +74,8 @@ class _HistoryPageState extends State<HistoryPage> {
     _hasMore = true;
     _loadingPage = false;
     if (!searchMode) {
-      _totalCount = HistoryManager().count(browsing: widget.browsing);
+      _totalCount = HistoryManager()
+          .count(browsing: widget.browsing, video: _kindVideoFilter);
     }
     _loadPage();
   }
@@ -82,6 +86,7 @@ class _HistoryPageState extends State<HistoryPage> {
       after: comics.isEmpty ? null : comics.last,
       keyword: searchMode ? keyword : '',
       browsing: widget.browsing,
+      video: _kindVideoFilter,
     );
     comics.addAll(page);
     _hasMore = page.length == _pageSize;
@@ -98,6 +103,12 @@ class _HistoryPageState extends State<HistoryPage> {
       if (mounted) _loadingPage = false;
     });
   }
+
+  bool? get _kindVideoFilter => switch (_kind) {
+        _HistoryKind.all => null,
+        _HistoryKind.comic => false,
+        _HistoryKind.video => true,
+      };
 
   @override
   void dispose() {
@@ -161,13 +172,14 @@ class _HistoryPageState extends State<HistoryPage> {
           SliverAppbar(
             title: buildTitle(),
             actions: [
-              Tooltip(
-                message: "清除".tl,
-                child: IconButton(
-                  icon: const Icon(Icons.delete_forever),
-                  onPressed: () => unawaited(_confirmRemoval()),
+              if (_kind == _HistoryKind.all)
+                Tooltip(
+                  message: "清除".tl,
+                  child: IconButton(
+                    icon: const Icon(Icons.delete_forever),
+                    onPressed: () => unawaited(_confirmRemoval()),
+                  ),
                 ),
-              ),
               Tooltip(
                 message: "搜索".tl,
                 child: IconButton(
@@ -187,11 +199,37 @@ class _HistoryPageState extends State<HistoryPage> {
               )
             ],
           ),
-          if (comics.isEmpty && widget.browsing)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+              child: SegmentedButton<_HistoryKind>(
+                key: const Key('history-kind-filter'),
+                segments: [
+                  ButtonSegment(value: _HistoryKind.all, label: Text("全部".tl)),
+                  ButtonSegment(
+                      value: _HistoryKind.comic, label: Text("漫画".tl)),
+                  ButtonSegment(
+                      value: _HistoryKind.video, label: Text("视频".tl)),
+                ],
+                selected: {_kind},
+                showSelectedIcon: false,
+                expandedInsets: EdgeInsets.zero,
+                onSelectionChanged: (selection) {
+                  final next = selection.single;
+                  if (next == _kind) return;
+                  setState(() {
+                    _kind = next;
+                    _reload();
+                  });
+                },
+              ),
+            ),
+          ),
+          if (comics.isEmpty)
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.all(24),
-                child: Center(child: Text("没有找到漫画".tl)),
+                child: Center(child: Text("暂无记录".tl)),
               ),
             )
           else
@@ -203,25 +241,6 @@ class _HistoryPageState extends State<HistoryPage> {
         ],
       ),
     );
-  }
-
-  bool _isVideoHistory(History history) {
-    final id = history.type.value;
-    return sourceIdMatches(id, missavKey) ||
-        sourceIdMatches(id, hanimeKey) ||
-        sourceIdMatches(id, rule34videoKey) ||
-        sourceIdMatches(id, jableKey) ||
-        sourceIdMatches(id, iwaraKey);
-  }
-
-  String? _videoSourceKeyOf(History history) {
-    if (sourceIdMatches(history.type.value, missavKey)) return missavKey;
-    if (sourceIdMatches(history.type.value, hanimeKey)) return hanimeKey;
-    if (sourceIdMatches(history.type.value, rule34videoKey))
-      return rule34videoKey;
-    if (sourceIdMatches(history.type.value, jableKey)) return jableKey;
-    if (sourceIdMatches(history.type.value, iwaraKey)) return iwaraKey;
-    return null;
   }
 
   Map<String, String> _headersFor(History history) {
@@ -253,19 +272,20 @@ class _HistoryPageState extends State<HistoryPage> {
       gridDelegate: SliverGridDelegateWithItemHeight(
         itemCount: comics_.length,
         heightForIndex: (index, _) =>
-            _isVideoHistory(comics_[index]) ? 102 : 164,
+            sourceKeyForId(comics_[index].type.value) != null ? 102 : 164,
       ),
       delegate:
           SliverChildBuilderDelegate(childCount: comics_.length, (context, i) {
         final history = comics_[i];
-        if (_isVideoHistory(history)) {
+        final videoKey = sourceKeyForId(history.type.value);
+        if (videoKey != null) {
           return VideoLandscapeListRow(
             key: widget.browsing
                 ? ValueKey((history.type.value, history.target))
                 : Key(history.target),
             title: history.title,
             coverUrl: history.cover,
-            sourceKey: _videoSourceKeyOf(history),
+            sourceKey: videoKey,
             headers: _headersFor(history),
             subtitle: history.subtitle,
             badge: history.type.name,

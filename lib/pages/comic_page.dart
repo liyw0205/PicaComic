@@ -56,7 +56,10 @@ class ComicPage extends StatelessWidget {
   Widget build(BuildContext context) {
     var comicSource = ComicSource.find(sourceKey);
     if (comicSource?.comicPageBuilder != null) {
-      return comicSource!.comicPageBuilder!(context, id, cover);
+      return CloudflareScopeMarker.sources(
+        {sourceKey},
+        child: comicSource!.comicPageBuilder!(context, id, cover),
+      );
     }
     return _ComicPageImpl(
       sourceKey: sourceKey,
@@ -80,6 +83,12 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
 
   @override
   String? get cover => comicCover ?? data?.cover;
+
+  @override
+  Widget build(BuildContext context) => CloudflareScopeMarker.sources(
+        {sourceKey},
+        child: super.build(context),
+      );
 
   @override
   void download() {
@@ -1432,15 +1441,30 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
     var body = LayoutBuilder(builder: (context, constrains) {
       var width = constrains.maxWidth;
       if (videoDetailLayout) {
-        final coverWidth = (width - 32).clamp(0.0, double.infinity);
+        const outerPadding = 12.0;
+        const cardPadding = 4.0;
+        final coverWidth = (width - (outerPadding + cardPadding) * 2)
+            .clamp(0.0, double.infinity);
         final coverHeight = coverWidth / videoCoverAspectRatio;
+        final scheme = Theme.of(context).colorScheme;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: buildCover(context, logic, coverHeight, coverWidth),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: outerPadding, vertical: 6),
+              child: Material(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.all(cardPadding),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: buildCover(context, logic, coverHeight, coverWidth),
+                  ),
+                ),
+              ),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -2288,6 +2312,7 @@ class FavoriteComicWidget extends StatefulWidget {
       this.selectFolderCallback,
       this.initialFolder,
       this.favoriteOnPlatform = false,
+      this.favoriteOnPlatformLoader,
       this.cancelPlatformFavorite,
       this.cancelPlatformFavoriteWithFolder,
       required this.setFavorite,
@@ -2319,6 +2344,9 @@ class FavoriteComicWidget extends StatefulWidget {
   /// if this is null, it is required to send a request to check it
   final bool? favoriteOnPlatform;
 
+  /// Loads the platform favorite state without delaying the panel opening.
+  final Future<Res<bool>> Function()? favoriteOnPlatformLoader;
+
   /// identifier for the comic
   final FavoriteItem localFavoriteItem;
 
@@ -2331,6 +2359,39 @@ class FavoriteComicWidget extends StatefulWidget {
 
   @override
   State<FavoriteComicWidget> createState() => _FavoriteComicWidgetState();
+}
+
+/// Shared local/remote favorite sheet used by video detail pages.
+/// Sources without platform favorites pass [havePlatformFavorite] as false.
+FavoriteComicWidget videoFavoriteWidget({
+  required FavoriteItem localFavoriteItem,
+  required bool havePlatformFavorite,
+  required bool? favoriteOnPlatform,
+  required String platformName,
+  required void Function(bool favorite) setFavorite,
+  Future<Res<bool>> Function()? favoriteOnPlatformLoader,
+  Future<Res<bool>> Function()? addPlatformFavorite,
+  Future<Res<bool>> Function()? cancelPlatformFavorite,
+}) {
+  return FavoriteComicWidget(
+    havePlatformFavorite: havePlatformFavorite,
+    needLoadFolderData: false,
+    folders: {'0': platformName},
+    favoriteOnPlatform: favoriteOnPlatform,
+    favoriteOnPlatformLoader: favoriteOnPlatformLoader,
+    localFavoriteItem: localFavoriteItem,
+    setFavorite: setFavorite,
+    cancelPlatformFavorite: cancelPlatformFavorite,
+    selectFolderCallback: (folder, type) async {
+      if (type == 0) {
+        final add = addPlatformFavorite;
+        return add == null ? const Res.error('网络收藏不可用') : await add();
+      }
+      await LocalFavoritesManager().addComic(folder, localFavoriteItem);
+      setFavorite(true);
+      return const Res(true);
+    },
+  );
 }
 
 class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
@@ -2349,6 +2410,9 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
   bool isAdding = false;
   bool _loadingFolders = false;
   String? _folderError;
+  bool? platformFavorite;
+  bool _loadingPlatformFavorite = false;
+  String? _platformFavoriteError;
 
   @override
   void initState() {
@@ -2360,12 +2424,18 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
       page = 1;
     }
     folders = widget.folders;
+    platformFavorite = widget.favoriteOnPlatform;
     _tabController =
         TabController(length: widget.havePlatformFavorite ? 2 : 1, vsync: this)
           ..addListener(_onTabChanged);
     unawaited(_loadAddedFolders());
     if (widget.havePlatformFavorite && widget.needLoadFolderData) {
       unawaited(_loadFolders());
+    }
+    if (widget.havePlatformFavorite &&
+        platformFavorite == null &&
+        widget.favoriteOnPlatformLoader != null) {
+      unawaited(_loadPlatformFavorite());
     }
   }
 
@@ -2423,6 +2493,31 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
       if (mounted) setState(() => _folderError = safeNetworkError(error));
     } finally {
       if (mounted) setState(() => _loadingFolders = false);
+    }
+  }
+
+  Future<void> _loadPlatformFavorite() async {
+    if (!mounted || _loadingPlatformFavorite) return;
+    setState(() {
+      _loadingPlatformFavorite = true;
+      _platformFavoriteError = null;
+    });
+    try {
+      final res = await widget.favoriteOnPlatformLoader!.call();
+      if (!mounted) return;
+      setState(() {
+        if (res.error) {
+          _platformFavoriteError = res.errorMessageWithoutNull;
+        } else {
+          platformFavorite = res.data;
+        }
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() => _platformFavoriteError = safeNetworkError(error));
+      }
+    } finally {
+      if (mounted) setState(() => _loadingPlatformFavorite = false);
     }
   }
 
@@ -2486,7 +2581,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
           if (page == 1) selected.remove(id);
         });
         if (addedFolders.isEmpty &&
-            widget.favoriteOnPlatform != true &&
+            platformFavorite != true &&
             favoritedFolders.isEmpty) {
           widget.setFavorite(false);
         }
@@ -2507,6 +2602,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
             (folder == null || favoritedFolders.isEmpty)) {
           widget.setFavorite(false);
         }
+        if (folder == null) platformFavorite = false;
       },
     );
   }
@@ -2620,7 +2716,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
       ),
     );
 
-    if (widget.favoriteOnPlatform == true) {
+    if (platformFavorite == true) {
       platform = Center(
         child: Text("已收藏".tl),
       );
@@ -2660,6 +2756,18 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
           ? NetworkError(
               message: _folderError!,
               retry: () => unawaited(_loadFolders()),
+              withAppbar: false,
+            )
+          : const Center(child: CircularProgressIndicator());
+    }
+
+    if (widget.havePlatformFavorite &&
+        widget.favoriteOnPlatformLoader != null &&
+        platformFavorite == null) {
+      platform = _platformFavoriteError != null
+          ? NetworkError(
+              message: _platformFavoriteError!,
+              retry: () => unawaited(_loadPlatformFavorite()),
               withAppbar: false,
             )
           : const Center(child: CircularProgressIndicator());

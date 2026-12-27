@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/video_player_preferences.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/tools/atomic_file.dart';
 
@@ -28,7 +29,7 @@ class R34WatchState {
           ? Duration.zero
           : position;
 
-  static const speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+  static const speeds = VideoPlayerPreferences.speeds;
 
   Map<String, dynamic> toJson() => {
         'id': id,

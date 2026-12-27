@@ -42,6 +42,15 @@ class CloudflareException implements DioException {
     return "CloudflareException: $url";
   }
 
+  String get urlOrigin => Uri.parse(url).origin;
+
+  String? get sourceKey =>
+      originalRequest?.extra['sourceKey']?.toString() ??
+      sourceKeyForCloudflareHost(Uri.parse(url).host);
+
+  static String? sourceKeyForHost(String host) =>
+      sourceKeyForCloudflareHost(host);
+
   static CloudflareException? fromString(String message) {
     var match = RegExp(r"CloudflareException: (.+)").firstMatch(message);
     if (match == null) return null;
@@ -81,6 +90,238 @@ class CloudflareException implements DioException {
   DioExceptionType get type => DioExceptionType.badResponse;
 }
 
+/// A challenge waiting for an interactive Cloudflare verification.
+///
+/// Challenges are keyed by origin, so concurrent requests to the same source
+/// share one edge entry and one verification page.  A caller that owns a
+/// retryable request may attach it through [CloudflareChallengeCenter.bindRetry]
+/// and release that subscription when its page goes away.
+class CloudflareChallenge {
+  CloudflareChallenge(this.exception);
+
+  final CloudflareException exception;
+  final _retries = <Object, FutureOr<void> Function()>{};
+
+  String get key => exception.urlOrigin;
+
+  String? get sourceKey =>
+      exception.sourceKey ?? sourceKeyForCloudflareHost(Uri.parse(key).host);
+}
+
+/// Maps a challenge host to a PicaComic source key for per-page button scoping.
+String? sourceKeyForCloudflareHost(String host) {
+  final value = host.toLowerCase();
+  bool matches(String domain) => value == domain || value.endsWith('.$domain');
+  if (matches('iwara.tv')) return 'iwara';
+  if (matches('missav.ai')) return 'missav';
+  if (matches('hanime1.me')) return 'hanime';
+  if (matches('jable.tv')) return 'jable';
+  if (matches('rule34video.com')) return 'rule34video';
+  if (matches('nhentai.net')) return 'nhentai';
+  if (matches('e-hentai.org') || matches('exhentai.org')) return 'ehentai';
+  if (matches('18comic.vip') ||
+      matches('18comic.me') ||
+      matches('jmcomic.me')) {
+    return 'jm';
+  }
+  return null;
+}
+
+/// Which pending Cloudflare challenges the current page should show.
+class CloudflareScope {
+  const CloudflareScope.all()
+      : showAll = true,
+        sourceKeys = const {};
+
+  const CloudflareScope.sources(this.sourceKeys) : showAll = false;
+
+  static const none = CloudflareScope.sources(<String>{});
+
+  final bool showAll;
+  final Set<String> sourceKeys;
+
+  bool allows(CloudflareChallenge challenge) {
+    if (showAll) return true;
+    final key = challenge.sourceKey;
+    return key != null && sourceKeys.contains(key);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is CloudflareScope &&
+      other.showAll == showAll &&
+      _sameStringSet(other.sourceKeys, sourceKeys);
+
+  @override
+  int get hashCode => Object.hash(showAll, Object.hashAllUnordered(sourceKeys));
+}
+
+bool _sameStringSet(Set<String> a, Set<String> b) {
+  if (a.length != b.length) return false;
+  for (final item in a) {
+    if (!b.contains(item)) return false;
+  }
+  return true;
+}
+
+Uri canonicalCloudflareChallengeUri(Uri uri) {
+  if (uri.host.toLowerCase().endsWith('iwara.tv')) {
+    return Uri.parse('https://www.iwara.tv/');
+  }
+  return uri;
+}
+
+/// Process-wide challenge registry used by the root Overlay.
+///
+/// This is deliberately independent from [CloudflareVerificationCoordinator]:
+/// the coordinator deduplicates active WebView sessions, while this registry
+/// keeps a small, user-visible queue for challenges discovered by background
+/// requests.  Verification callers can continue using [passCloudflare]
+/// directly; the registry only adds the unobtrusive entry point.
+class CloudflareChallengeCenter extends ChangeNotifier {
+  CloudflareChallengeCenter(
+      {Future<bool> Function(CloudflareException)? verify})
+      : _verify = verify;
+
+  static final instance = CloudflareChallengeCenter();
+
+  final Future<bool> Function(CloudflareException)? _verify;
+  final _pending = <String, CloudflareChallenge>{};
+  String? _opening;
+  CloudflareScope _baseScope = CloudflareScope.none;
+  final _markerStack = <Object>[];
+  final _markerScopes = <Object, CloudflareScope>{};
+  final _resolvedAt = <String, DateTime>{};
+
+  List<CloudflareChallenge> get pending =>
+      List<CloudflareChallenge>.unmodifiable(_pending.values);
+
+  /// Current effective visibility: the topmost active marker (pushed pages such
+  /// as Accounts) wins; otherwise the base scope reported by the current main
+  /// tab / source switcher.
+  CloudflareScope get scope {
+    for (final owner in _markerStack.reversed) {
+      final scope = _markerScopes[owner];
+      if (scope != null) return scope;
+    }
+    return _baseScope;
+  }
+
+  /// Base scope for the currently visible main tab page (no pushed marker).
+  void setScope(CloudflareScope value) {
+    if (_baseScope == value) return;
+    _baseScope = value;
+    notifyListeners();
+  }
+
+  void activateScope(Object owner, CloudflareScope scope) {
+    _markerStack.remove(owner);
+    _markerStack.add(owner);
+    final changed = _markerScopes[owner] != scope;
+    _markerScopes[owner] = scope;
+    if (changed || _markerStack.length == 1) notifyListeners();
+  }
+
+  void deactivateScope(Object owner) {
+    if (!_markerScopes.containsKey(owner)) return;
+    final wasTop = owner == _markerStack.last;
+    _markerStack.remove(owner);
+    _markerScopes.remove(owner);
+    if (wasTop) notifyListeners();
+  }
+
+  List<CloudflareChallenge> get visiblePending =>
+      List<CloudflareChallenge>.unmodifiable(
+          _pending.values.where(_isVisibleAndUnverified));
+
+  int get count => _pending.length;
+
+  bool get opening => _opening != null;
+
+  void enqueue(CloudflareException exception, {DateTime? pageErrorSince}) {
+    final rawUri = Uri.parse(exception.url);
+    final uri = canonicalCloudflareChallengeUri(rawUri);
+    final key = uri.origin;
+    // Iwara's API returns fake 403 challenges that do not block browser usage;
+    // never surface an edge CF verification button for them.
+    if (uri.host.toLowerCase().endsWith('iwara.tv')) return;
+    // After a successful verification, stale page errors that were mounted
+    // before it must not re-pop the button. A genuinely new challenge (the
+    // interceptor saw a fresh 403) has no stale marker and still shows.
+    final resolved = _resolvedAt[key];
+    if (resolved != null &&
+        pageErrorSince != null &&
+        pageErrorSince.isBefore(resolved)) {
+      return;
+    }
+    if (_pending.containsKey(key)) return;
+    final normalized = rawUri.origin == key
+        ? exception
+        : CloudflareException(uri.toString(),
+            originalRequest: exception.originalRequest,
+            challengeHeader: exception.challengeHeader);
+    _pending[key] = CloudflareChallenge(normalized);
+    // Detached/background requests must not grow the process-wide queue forever.
+    while (_pending.length > 32) {
+      _pending.remove(_pending.keys.first);
+    }
+    notifyListeners();
+  }
+
+  void bindRetry(Uri uri, Object owner, FutureOr<void> Function() retry) {
+    final challenge = _pending[canonicalCloudflareChallengeUri(uri).origin];
+    if (challenge == null) return;
+    challenge._retries[owner] = retry;
+  }
+
+  void releaseRetry(Uri uri, Object owner) {
+    _pending[canonicalCloudflareChallengeUri(uri).origin]
+        ?._retries
+        .remove(owner);
+  }
+
+  void complete(String origin) {
+    final parsed = Uri.tryParse(origin);
+    final key = parsed == null
+        ? origin
+        : canonicalCloudflareChallengeUri(parsed).origin;
+    final challenge = _pending.remove(key);
+    _resolvedAt[key] = DateTime.now();
+    if (challenge == null) return;
+    notifyListeners();
+    for (final retry in challenge._retries.values.toList()) {
+      unawaited(Future<void>.sync(retry).catchError((Object error) {
+        Log.warning('Cloudflare',
+            'Verified page reload failed: ${safeNetworkError(error)}');
+      }));
+    }
+  }
+
+  Future<void> open(String origin) async {
+    final challenge = _pending[origin];
+    if (challenge == null || opening) return;
+    _opening = origin;
+    notifyListeners();
+    try {
+      final verify = _verify;
+      if (verify != null) {
+        if (await verify(challenge.exception)) complete(origin);
+      } else {
+        await passCloudflare(challenge.exception, () {});
+      }
+    } catch (error) {
+      Log.warning(
+          'Cloudflare', 'Verification failed: ${safeNetworkError(error)}');
+    } finally {
+      _opening = null;
+      notifyListeners();
+    }
+  }
+
+  bool _isVisibleAndUnverified(CloudflareChallenge challenge) =>
+      scope.allows(challenge);
+}
+
 final _cloudflareVerificationCoordinator = CloudflareVerificationCoordinator();
 // Error widgets stringify exceptions. Preserve the fingerprint across that
 // boundary without persisting credentials or placing them in the error text.
@@ -118,11 +359,19 @@ Future<void> saveCloudflareUserAgent(Uri uri, String userAgent) async {
   final preferences = await SharedPreferences.getInstance();
   await preferences.setString(_userAgentKey(uri), value);
   _verifiedUserAgents[uri.origin] = value;
+  // A successful browser session for this origin also clears any pending edge
+  // prompt for the same challenge domain.
+  CloudflareChallengeCenter.instance.complete(uri.origin);
 }
 
 class CloudflareInterceptor extends Interceptor {
-  CloudflareInterceptor({this.challengeHosts = const {}, this.userAgent});
+  CloudflareInterceptor(
+      {this.challengeHosts = const {},
+      this.userAgent,
+      this.enqueueChallenge = true});
 
+  // Callers with document fallback decide after inspecting the browser response.
+  final bool enqueueChallenge;
   final Set<String> challengeHosts;
   final String? userAgent;
 
@@ -204,10 +453,13 @@ class CloudflareInterceptor extends Interceptor {
         _challengeRequests.remove(oldest);
         _challengeHeaderFlags.remove(oldest);
       }
-      return CloudflareException(url,
+      final exception = CloudflareException(url,
           originalRequest: response.requestOptions,
           challengeHeader: _challengeHeaderFlags[url] ?? false,
           originalResponse: response);
+      if (enqueueChallenge)
+        CloudflareChallengeCenter.instance.enqueue(exception);
+      return exception;
     }
     return null;
   }
@@ -222,14 +474,19 @@ class CloudflareInterceptor extends Interceptor {
 Future<void> passCloudflare(
     CloudflareException e, void Function() onFinished) async {
   final uri = Uri.parse(e.url);
+  // Keep direct callers fully compatible while making every detected
+  // challenge reachable from the global edge entry point.
+  CloudflareChallengeCenter.instance.enqueue(e);
   try {
     await _cloudflareVerificationCoordinator.run(
       uri,
       () => _passCloudflareOnce(
           uri, e.originalRequest ?? _challengeRequests[e.url]),
       onVerified: () {
-        _verificationRevisions.remove(uri.origin);
-        _verificationRevisions[uri.origin] = ++_verificationRevision;
+        CloudflareChallengeCenter.instance.complete(uri.origin);
+        final verifiedUri = canonicalCloudflareChallengeUri(uri);
+        _verificationRevisions.remove(verifiedUri.origin);
+        _verificationRevisions[verifiedUri.origin] = ++_verificationRevision;
         while (_verificationRevisions.length > 64) {
           _verificationRevisions.remove(_verificationRevisions.keys.first);
         }
@@ -243,8 +500,17 @@ Future<void> passCloudflare(
 }
 
 Future<bool> _passCloudflareOnce(Uri uri, RequestOptions? original) async {
-  final url = uri.toString();
-  final verifiedPageScript = cloudflareVerificationScript(uri);
+  // Never open an API endpoint as the verification page. Chromium renders a
+  // successful JSON response as a plain document, which looks like a fake
+  // Cloudflare page to the user and leaves the original page behind it. API
+  // challenges use the site's HTML origin instead. Other sites keep their
+  // challenged path because it may be the only route that presents the edge
+  // challenge.
+  final verificationUri = uri.host.toLowerCase().startsWith('api.')
+      ? Uri(scheme: uri.scheme, host: uri.host.substring(4), port: uri.port)
+      : uri;
+  final url = verificationUri.toString();
+  final verifiedPageScript = cloudflareVerificationScript(verificationUri);
   final completionGate = CloudflareCompletionGate();
   var sessionSyncInProgress = false;
   var verified = false;
@@ -265,7 +531,7 @@ Future<bool> _passCloudflareOnce(Uri uri, RequestOptions? original) async {
   bool saveCookies(List<io.Cookie> cookies) {
     final jar = SingleInstanceCookieJar.instance;
     if (jar == null) return false;
-    jar.saveVerifiedCookies(uri, cookies,
+    jar.saveVerifiedCookies(verificationUri, cookies,
         replaceNames: const {'cf_clearance'}, allowMissingNames: true);
     return true;
   }
@@ -289,7 +555,7 @@ Future<bool> _passCloudflareOnce(Uri uri, RequestOptions? original) async {
     try {
       final ua = await readUserAgent().timeout(const Duration(seconds: 3));
       final cookies = await verifiedCloudflareCookies(
-        uri: uri,
+        uri: verificationUri,
         readCookies: () async {
           final cookies = await readCookies();
           final present = cookies.any((cookie) =>
@@ -323,10 +589,11 @@ Future<bool> _passCloudflareOnce(Uri uri, RequestOptions? original) async {
 
       final preferences = await SharedPreferences.getInstance();
       if (completionGate.completed || !isCurrent()) return;
-      final previousUA = preferences.getString(_userAgentKey(uri));
+      final previousUA = preferences.getString(_userAgentKey(verificationUri));
       var published = false;
       try {
-        if (!await preferences.setString(_userAgentKey(uri), verifiedUA)) {
+        if (!await preferences.setString(
+            _userAgentKey(verificationUri), verifiedUA)) {
           throw StateError('Could not persist browser UA');
         }
         if (completionGate.completed || !isCurrent()) return;
@@ -339,13 +606,14 @@ Future<bool> _passCloudflareOnce(Uri uri, RequestOptions? original) async {
       } finally {
         if (!published) {
           if (previousUA == null) {
-            await preferences.remove(_userAgentKey(uri));
+            await preferences.remove(_userAgentKey(verificationUri));
           } else {
-            await preferences.setString(_userAgentKey(uri), previousUA);
+            await preferences.setString(
+                _userAgentKey(verificationUri), previousUA);
           }
         }
       }
-      _verifiedUserAgents[uri.origin] = verifiedUA;
+      _verifiedUserAgents[verificationUri.origin] = verifiedUA;
       if (appdata.implicitData.length > 3) {
         appdata.implicitData[3] = verifiedUA;
         unawaited(appdata.writeImplicitData().catchError(logSyncFailure));
@@ -428,7 +696,7 @@ Future<bool> _passCloudflareOnce(Uri uri, RequestOptions? original) async {
       if (requestUA?.trim().isNotEmpty == true) return requestUA!.trim();
       try {
         final preferences = await SharedPreferences.getInstance();
-        final saved = preferences.getString(_userAgentKey(uri));
+        final saved = preferences.getString(_userAgentKey(verificationUri));
         if (saved != null && saved.trim().isNotEmpty) return saved.trim();
       } catch (_) {
         // Fall through to the WebView's own UA.
@@ -501,8 +769,9 @@ Future<bool> _passCloudflareOnce(Uri uri, RequestOptions? original) async {
                                             activeController != null, () {
                                       if (route.isActive) App.closeRoute(route);
                                     });
-                                    if (route.isActive) {
-                                      App.closeRoute(route);
+                                    if (!completionGate.completed) {
+                                      statusMessage.value =
+                                          '尚未检测到验证完成，请先完成页面中的 Cloudflare 验证';
                                     }
                                   }()),
                                   child: const Text('返回重试'),

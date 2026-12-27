@@ -15,7 +15,7 @@ class IwaraBrowserResult {
 const _snapshotScript = r'''
 (() => {
   const body = document.body;
-  const text = body ? (body.innerText || body.textContent || '').trim() : '';
+  const text = (document.querySelector('pre')?.textContent || body?.innerText || body?.textContent || '').trim();
   const title = (document.title || '').trim();
   const contentType = (document.contentType || '').toLowerCase();
   const nav = performance.getEntriesByType('navigation')[0];
@@ -105,8 +105,8 @@ class IwaraBrowserDocument {
             .timeout(const Duration(seconds: 2));
         final snapshot = decodeIwaraSnapshot(value);
         if (snapshot == null || result.isCompleted) return;
-        if (isChallenge(snapshot)) {
-          sawChallenge = true;
+        sawChallenge = isChallenge(snapshot);
+        if (sawChallenge) {
           return;
         }
         final text = snapshot['text'] as String;

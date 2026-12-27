@@ -46,7 +46,8 @@ void main() {
     expect(video.id, 'abc-123');
     expect(video.title, 'ABC-123 Sample title');
     expect(video.poster, 'https://jable.tv/img/1/preview.jpg');
-    expect(video.sources.single.url, 'https://cdn.example.test/hls/master.m3u8');
+    expect(
+        video.sources.single.url, 'https://cdn.example.test/hls/master.m3u8');
     expect(video.performers.single.name, 'Actor One');
     expect(video.tags.single.name, 'Sample');
     expect(video.related.single.id, 'xyz-9');
@@ -56,13 +57,13 @@ void main() {
   test('unexpected markup and challenge pages raise instead of empty', () {
     expect(() => JableParser.list('<h1>Checking your browser</h1>', 1),
         throwsFormatException);
-    expect(
-        () => JableParser.video('<h1>Checking your browser</h1>', 'abc-123'),
+    expect(() => JableParser.video('<h1>Checking your browser</h1>', 'abc-123'),
         throwsFormatException);
     // Without either a declared hlsUrl or a literal m3u8 URL the page cannot
     // be played, even though its title and poster parse fine.
     final noStream = _videoPage
-        .replaceAll("var hlsUrl = 'https://cdn.example.test/hls/master.m3u8';", '')
+        .replaceAll(
+            "var hlsUrl = 'https://cdn.example.test/hls/master.m3u8';", '')
         .replaceAll('master.m3u8', 'master.mp4');
     expect(() => JableParser.video(noStream, 'abc-123'), throwsFormatException);
   });
@@ -76,5 +77,18 @@ void main() {
     expect(jableIdOf('https://jable.tv/videos/abc-123/extra/'), isNull);
     expect(jableHistoryId('jable:Abc-123'), 'abc-123');
     expect(jableHistoryId('other:abc-123'), isNull);
+  });
+
+  test('normal Jable page with CF beacon scripts is not mistaken for a challenge',
+      () {
+    const withBeacon = '<html><head><title>Jable</title>'
+        '<script src="https://jable.tv/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>'
+        '</head><body>$_listPage</body></html>';
+    expect(JableParser.isChallengePage(withBeacon), isFalse);
+    expect(() => JableParser.list(withBeacon, 1), returnsNormally);
+
+    const realChallenge = '<html><head><title>Just a moment...</title></head>'
+        '<body><form id="challenge-form"></form></body></html>';
+    expect(JableParser.isChallengePage(realChallenge), isTrue);
   });
 }

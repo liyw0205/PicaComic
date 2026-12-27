@@ -101,69 +101,72 @@ class _NetworkFavoriteSearchState extends State<NetworkFavoriteSearchPage> {
     final visible = appdata.appSettings.fullyHideBlockedWorks
         ? matches.where((c) => isBlocked(c) == null).toList()
         : matches;
-    return Scaffold(
-      appBar: AppBar(
-        title: TextField(
-          autofocus: true,
-          textInputAction: TextInputAction.search,
-          decoration: InputDecoration(
-            border: InputBorder.none,
-            hintText: '在 @folder 中搜索'.tlParams({'folder': widget.folderName}),
-          ),
-          onChanged: change,
-          onSubmitted: submit,
-        ),
-        actions: [
-          if (siteSearch && task == null)
-            IconButton(
-              tooltip: '搜索'.tl,
-              icon: const Icon(Icons.search),
-              onPressed: keyword.isEmpty ? null : () => submit(keyword),
+    return CloudflareScopeMarker.sources(
+      {widget.sourceKey},
+      child: Scaffold(
+        appBar: AppBar(
+          title: TextField(
+            autofocus: true,
+            textInputAction: TextInputAction.search,
+            decoration: InputDecoration(
+              border: InputBorder.none,
+              hintText: '在 @folder 中搜索'.tlParams({'folder': widget.folderName}),
             ),
-          IconButton(
-            tooltip: '从搜索结果随机打开'.tl,
-            icon: const Icon(Icons.shuffle),
-            onPressed: visible.isEmpty
-                ? null
-                : () => openRandomFavorite(
-                    context, networkFavoritePicks(widget.sourceKey, visible)),
+            onChanged: change,
+            onSubmitted: submit,
           ),
-        ],
-      ),
-      body: Column(children: [
-        if (task != null && keyword.isNotEmpty)
-          ListTile(
-            dense: true,
-            title: Text('已查 @pages 页，@count 个结果'.tlParams({
-              'pages': task.totalPages == null
-                  ? '${task.loadedPages}'
-                  : '${task.loadedPages}/${task.totalPages}',
-              'count': '${visible.length}',
-            })),
-            subtitle: task.hasError
-                ? Text(task.errorMessage!)
-                : task.reachedPageLimit
-                    ? Text('已达到搜索页数上限'.tl)
-                    : null,
-            trailing: progressAction(task),
-          ),
-        if (task?.isLoading == true && keyword.isNotEmpty)
-          const LinearProgressIndicator(),
-        Expanded(
-          child: visible.isEmpty && task?.isDone == true && keyword.isNotEmpty
-              ? Center(child: Text('没有找到'.tl))
-              : GridView.builder(
-                  key: ValueKey(siteSearch ? keyword : widget.folderId),
-                  gridDelegate: SliverGridDelegateWithComics.forSource(
-                      widget.sourceKey,
-                      textScale:
-                          MediaQuery.textScalerOf(context).scale(14) / 14),
-                  itemCount: visible.length,
-                  itemBuilder: (context, i) =>
-                      buildComicTile(context, visible[i], widget.sourceKey),
-                ),
+          actions: [
+            if (siteSearch && task == null)
+              IconButton(
+                tooltip: '搜索'.tl,
+                icon: const Icon(Icons.search),
+                onPressed: keyword.isEmpty ? null : () => submit(keyword),
+              ),
+            IconButton(
+              tooltip: '从搜索结果随机打开'.tl,
+              icon: const Icon(Icons.shuffle),
+              onPressed: visible.isEmpty
+                  ? null
+                  : () => openRandomFavorite(
+                      context, networkFavoritePicks(widget.sourceKey, visible)),
+            ),
+          ],
         ),
-      ]),
+        body: Column(children: [
+          if (task != null && keyword.isNotEmpty)
+            ListTile(
+              dense: true,
+              title: Text('已查 @pages 页，@count 个结果'.tlParams({
+                'pages': task.totalPages == null
+                    ? '${task.loadedPages}'
+                    : '${task.loadedPages}/${task.totalPages}',
+                'count': '${visible.length}',
+              })),
+              subtitle: task.hasError
+                  ? Text(task.errorMessage!)
+                  : task.reachedPageLimit
+                      ? Text('已达到搜索页数上限'.tl)
+                      : null,
+              trailing: progressAction(task),
+            ),
+          if (task?.isLoading == true && keyword.isNotEmpty)
+            const LinearProgressIndicator(),
+          Expanded(
+            child: visible.isEmpty && task?.isDone == true && keyword.isNotEmpty
+                ? Center(child: Text('没有找到'.tl))
+                : GridView.builder(
+                    key: ValueKey(siteSearch ? keyword : widget.folderId),
+                    gridDelegate: SliverGridDelegateWithComics.forSource(
+                        widget.sourceKey,
+                        textScale:
+                            MediaQuery.textScalerOf(context).scale(14) / 14),
+                    itemCount: visible.length,
+                    itemBuilder: (context, i) =>
+                        buildComicTile(context, visible[i], widget.sourceKey),
+                  ),
+          ),
+        ]),
+      ),
     );
   }
 }

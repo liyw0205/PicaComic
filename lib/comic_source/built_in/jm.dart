@@ -255,7 +255,8 @@ final jm = ComicSource.named(
   ),
   comicPageBuilder: (context, id, cover) {
     return JmComicPage(
-        id.replaceFirst(RegExp(r'^jm', caseSensitive: false), ''));
+        id.replaceFirst(RegExp(r'^jm', caseSensitive: false), ''),
+        comicCover: cover);
   },
 );
 

@@ -16,6 +16,7 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
+import 'package:pica_comic/foundation/video_player_preferences.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/missav/browser_session.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
@@ -30,6 +31,7 @@ import 'package:pica_comic/pages/missav/rendered_detail.dart';
 import 'package:pica_comic/pages/missav/video_page.dart';
 import 'package:pica_comic/pages/missav/tile.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'support/missav_webview_fixture.dart';
 
 class _SessionSource extends ComicSource {
@@ -73,6 +75,7 @@ void main() {
   late MissAvNetwork network;
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     previousData = appdata;
     previousSources = ComicSource.sources;
     previousPlatform = InAppWebViewPlatform.instance;
@@ -134,7 +137,7 @@ void main() {
     final key = await ResizeImage(
             const CachedImageProvider('https://cdn.example/cover.jpg'),
             width: (width * ratio).round(),
-            height: (width * 9 / 16 * ratio).round())
+            policy: ResizeImagePolicy.fit)
         .obtainKey(ImageConfiguration.empty);
     PaintingBinding.instance.imageCache.putIfAbsent(
         key,
@@ -643,7 +646,7 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await tester.pump();
       final label = tester.widget<Text>(find.text(title));
-      expect(label.style?.fontSize, 8);
+      expect(label.style?.fontSize, 16);
       expect(label.maxLines, 2);
       expect(label.overflow, TextOverflow.ellipsis);
       expect(find.byTooltip('更多'), findsOneWidget);
@@ -724,6 +727,66 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('HLS applies shared audio before play and remembers menu mute',
+      (tester) async {
+    final preferences = await VideoPlayerPreferences.load();
+    preferences.saveVolume(0.35);
+    preferences.saveSpeed(0.5);
+    const video = MissAvVideo(
+        brief: MissAvVideoBrief(id: 'ssis-001', title: 'Player', cover: ''),
+        url: 'https://missav.ai/cn/ssis-001');
+    final engine = FlutterQjs();
+    addTearDown(() {
+      engine.close();
+      engine.port.close();
+    });
+    engine.evaluate('''
+      const location={origin:'https://missav.ai',href:'https://missav.ai/cn/ssis-001'};
+      const source='https://media.test/fixture.m3u8';
+      const performance={getEntriesByType:()=>[]};
+      const URL=class {constructor(){this.protocol='https:';}};
+      const window={addEventListener(){}};
+      const document={title:'Player',readyState:'complete',querySelectorAll:()=>[],
+        documentElement:{style:{setProperty(){}}},
+        querySelector:selector=>selector==='video.player'?media:null,
+        createElement:()=>({remove(){}}),head:{appendChild(){}},addEventListener(){}};
+      const starts=[];
+      const media={volume:1,muted:false,paused:false,readyState:4,duration:100,pause(){},
+        style:{},addEventListener(){},getBoundingClientRect:()=>({width:640,height:360}),
+        closest:()=>null,canPlayType:()=>true,play(){starts.push([this.muted,this.volume]);}};
+    ''');
+    platform.controller.javascriptResult = (source) => engine.evaluate(source);
+    Future<void> start() async {
+      await tester.pumpWidget(
+          MaterialApp(home: MissAvPlayerPage(video: video, network: network)));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump();
+      }
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+    }
+
+    await start();
+    expect(engine.evaluate('media.playbackRate'), 0.5);
+    expect(engine.evaluate('media.volume'), 0.35);
+    await openPlayerOptions(tester, '静音');
+    expect(engine.evaluate('media.muted'), true);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    await (await SharedPreferences.getInstance()).reload();
+    engine.evaluate(
+        'delete window.__picaMissAvPlayer;media.muted=false;media.volume=1;starts.length=0;');
+    await start();
+    expect(jsonDecode(engine.evaluate('JSON.stringify(starts)') as String),
+        allOf(isNotEmpty, everyElement(equals([true, 0.35]))),
+        reason: 'both autoplay and checkpoint resume must start muted');
+    await openPlayerOptions(tester, '取消静音');
+    expect(engine.evaluate('media.muted'), false);
+    expect((await VideoPlayerPreferences.load()).volume, 0.35);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
 
   testWidgets('player episode controls and buffering follow real media intent',
       (tester) async {

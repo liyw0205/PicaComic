@@ -40,59 +40,63 @@ class JableListPage extends StatefulWidget {
 
 class _JableListPageState extends State<JableListPage> {
   late final _defaultNetwork = JableNetwork();
+  late String _path = widget.path;
 
-  void _openSection(String path) {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => JableListPage(
-              network: widget.network ?? _defaultNetwork,
-              path: path,
-              title: (jableSections[path] ?? widget.title).tl,
-              onOpenVideo: widget.onOpenVideo,
-            )));
+  void _selectSection(String path) {
+    if (path == _path) return;
+    setState(() => _path = path);
+  }
+
+  @override
+  void didUpdateWidget(covariant JableListPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path) _path = widget.path;
   }
 
   @override
   Widget build(BuildContext context) {
     final network = widget.network ?? _defaultNetwork;
+    final canPop = ModalRoute.of(context)?.canPop == true;
     final header = SliverToBoxAdapter(
-        child: VideoSourceHeader(
-            title: widget.keyword == null ? widget.title : widget.title));
+        child: !canPop && widget.keyword == null
+            ? const SizedBox.shrink()
+            : VideoSourceHeader(title: widget.title));
     return Scaffold(
-      body: SafeArea(
-        bottom: false,
-        child: JableNetworkScope(
-          network: network,
-          header: header,
-          child: VideoPagedGrid<JableVideoBrief>(
-            key: ValueKey((network, widget.path, widget.keyword)),
-            header: header,
-            toolbarLeading: Row(mainAxisSize: MainAxisSize.min, children: [
-              if (ModalRoute.of(context)?.canPop == true) const BackButton(),
-              if (widget.keyword == null)
-                VideoSourceExpandMenu<String>(
-                  key: const Key('jable-navigation-menu'),
-                  label: '浏览'.tl,
-                  options: {
-                    for (final entry in jableSections.entries)
-                      entry.key: entry.value.tl,
-                  },
-                  selected: widget.path,
-                  onSelected: _openSection,
-                ),
-            ]),
-            load: (page, token) => widget.keyword == null
-                ? network.getList(widget.path, page, cancelToken: token)
-                : network.search(widget.keyword!, page, cancelToken: token),
-            identity: (video) => video.id,
-            visible: _visibleVideo,
-            tile: (context, video) => JableVideoTile(
-                video: video,
-                network: network,
-                onOpen: () => widget.onOpenVideo(context, video)),
+          body: SafeArea(
+            bottom: false,
+            child: JableNetworkScope(
+              network: network,
+              header: header,
+              child: VideoPagedGrid<JableVideoBrief>(
+                key: ValueKey((network, _path, widget.keyword)),
+                header: header,
+                refreshTag: 'Jable',
+                sectionBar: widget.keyword == null
+                    ? SourceQuickSelectBar<String>(
+                        key: const Key('jable-section-tabs'),
+                        options: {
+                          for (final entry in jableSections.entries)
+                            entry.key: entry.value.tl,
+                        },
+                        selected: _path,
+                        maxInline: 3,
+                        onSelected: _selectSection,
+                      )
+                    : null,
+                toolbarLeading: null,
+                load: (page, token) => widget.keyword == null
+                    ? network.getList(_path, page, cancelToken: token)
+                    : network.search(widget.keyword!, page, cancelToken: token),
+                identity: (video) => video.id,
+                visible: _visibleVideo,
+                tile: (context, video) => JableVideoTile(
+                    video: video,
+                    network: network,
+                    onOpen: () => widget.onOpenVideo(context, video)),
+              ),
+            ),
           ),
-        ),
-      ),
-    );
+        );
   }
 }
 
@@ -107,45 +111,46 @@ class JableCategoryPage extends StatelessWidget {
     final client = network ?? JableNetwork();
     final header = SliverToBoxAdapter(child: VideoSourceHeader(title: '浏览'.tl));
     return Scaffold(
-      body: SafeArea(
-        bottom: false,
-        child: JableNetworkScope(
-          network: client,
-          header: header,
-          child: SingleChildScrollView(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 5, 10),
-                child: Text('浏览'.tl,
-                    style: const TextStyle(
-                        fontSize: 20, fontWeight: FontWeight.w500)),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 16),
-                child: Wrap(
-                  children: [
-                    for (final entry in jableSections.entries)
-                      VideoSourceTagChip(
-                        key: Key('jable-category-${entry.key}'),
-                        label: entry.value.tl,
-                        onTap: () =>
-                            Navigator.of(context).push(MaterialPageRoute<void>(
-                                builder: (_) => JableListPage(
-                                      network: client,
-                                      path: entry.key,
-                                      title: entry.value.tl,
-                                      onOpenVideo: onOpenVideo,
-                                    ))),
+          body: SafeArea(
+            bottom: false,
+            child: JableNetworkScope(
+              network: client,
+              header: header,
+              child: SingleChildScrollView(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 5, 10),
+                        child: Text('浏览'.tl,
+                            style: const TextStyle(
+                                fontSize: 20, fontWeight: FontWeight.w500)),
                       ),
-                  ],
-                ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 0, 10, 16),
+                        child: Wrap(
+                          children: [
+                            for (final entry in jableSections.entries)
+                              VideoSourceTagChip(
+                                key: Key('jable-category-${entry.key}'),
+                                label: entry.value.tl,
+                                onTap: () => Navigator.of(context)
+                                    .push(MaterialPageRoute<void>(
+                                        builder: (_) => JableListPage(
+                                              network: client,
+                                              path: entry.key,
+                                              title: entry.value.tl,
+                                              onOpenVideo: onOpenVideo,
+                                            ))),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ]),
               ),
-            ]),
+            ),
           ),
-        ),
-      ),
-    );
+        );
   }
 }
 

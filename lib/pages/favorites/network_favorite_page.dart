@@ -20,14 +20,27 @@ class NetworkFavoritePage extends StatelessWidget {
   final FavoriteData data;
   final bool _useOverride;
 
+  String get _sourceKey {
+    for (final source in ComicSource.sources) {
+      if (identical(source.favoriteData, data)) return source.key;
+    }
+    return data.key;
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_useOverride && data.overridePageBuilder != null) {
-      return data.overridePageBuilder!(context);
+      return CloudflareScopeMarker.sources(
+        {_sourceKey},
+        child: data.overridePageBuilder!(context),
+      );
     }
-    return data.multiFolder
-        ? _MultiFolderFavoritesPage(data)
-        : _NormalFavoritePage(data);
+    return CloudflareScopeMarker.sources(
+      {_sourceKey},
+      child: data.multiFolder
+          ? _MultiFolderFavoritesPage(data)
+          : _NormalFavoritePage(data),
+    );
   }
 }
 
@@ -39,6 +52,9 @@ abstract class _FavoriteComicsPage extends ComicsPage<BaseComic> {
 
   FavoriteData get data;
   String? get folderID => null;
+
+  @override
+  Widget buildEmptyView(BuildContext context) => Center(child: Text('暂无收藏'.tl));
 
   @override
   String get sourceKey {

@@ -1,4 +1,6 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/iwara.dart';
 import 'package:pica_comic/comic_source/built_in/jable.dart';
@@ -7,12 +9,16 @@ import 'package:pica_comic/comic_source/contract.dart';
 import 'package:pica_comic/foundation/settings_schema.dart';
 import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/iwara/iwara_network.dart';
+import 'package:pica_comic/network/iwara/iwara_auth.dart';
 import 'package:pica_comic/network/iwara/models.dart';
 import 'package:pica_comic/network/jable/jable_network.dart';
 import 'package:pica_comic/network/jable/models.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/pages/iwara/browse_page.dart';
+import 'package:pica_comic/pages/jable/browse_page.dart';
+import 'package:pica_comic/tools/translations.dart';
 
 class _SettingsData extends Appdata {
   @override
@@ -21,6 +27,7 @@ class _SettingsData extends Appdata {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  AppTranslation.translations = const {};
   late Appdata oldData;
   late List<ComicSource> oldSources;
 
@@ -311,5 +318,198 @@ void main() {
     );
     expect(fallbackCalled, 0);
     expect(result.error, isTrue);
+  });
+
+  testWidgets('explore roots hide duplicated source titles until pushed',
+      (tester) async {
+    final jableNetwork = JableNetwork.withLoader(
+        (uri, token) async => const Res<String>.error('offline'));
+    final iwaraNetwork = IwaraNetwork.withLoader(
+        (uri, headers, token) async => const Res<String>.error('offline'));
+
+    Future<void> expectTitle(Widget page, String title) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: page,
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text(title), findsNothing);
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => Navigator.of(context)
+                  .push(MaterialPageRoute<void>(builder: (_) => page)),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.text(title), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+
+    await expectTitle(
+        JableListPage(network: jableNetwork, onOpenVideo: (_, __) {}), 'Jable');
+    await expectTitle(
+        IwaraListPage(network: iwaraNetwork, onOpenVideo: (_, __) {}), 'Iwara');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Jable section tabs switch content in place without pushing routes',
+      (tester) async {
+    final requested = <String>[];
+    final network = JableNetwork.withLoader((uri, token) async {
+      requested.add(uri.path);
+      return const Res(
+          '<html><body><div id="list_videos"><div class="video-img-box"><div class="detail"><h6 class="title"><a href="/videos/abc-123/">Fixture Title</a></h6></div></div></div></body></html>');
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: JableListPage(network: network, onOpenVideo: (_, __) {}),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(requested.first, '/latest-updates/');
+    expect(find.text('最近更新'), findsOneWidget);
+    expect(find.text('热门'), findsOneWidget);
+    expect(find.text('新片'), findsOneWidget);
+
+    await tester.tap(find.text('热门'));
+    await tester.pumpAndSettle();
+    expect(requested.last, '/hot/');
+    expect(find.byType(JableListPage), findsOneWidget);
+
+    await tester.tap(find.text('新片'));
+    await tester.pumpAndSettle();
+    expect(requested.last, '/new-release/');
+    expect(find.byType(JableListPage), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('Iwara two-step login, favorites unwrap and subscribed feed API',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final prevSources = ComicSource.sources;
+    final source = ComicSource.named(
+      name: 'Iwara',
+      key: iwaraKey,
+      filePath: 'test',
+      explorePages: const [],
+    );
+    ComicSource.sources = [source];
+    final requests = <String>[];
+    String? authHeader;
+    final prevTransport = IwaraAuth.transport;
+    IwaraAuth.transport = (method, uri, headers, body) async {
+      requests.add('$method ${uri.path}?${uri.query}');
+      authHeader = headers['Authorization'];
+      if (uri.path == '/user/login') {
+        return (200, {'token': 'refresh.jwt.value'});
+      }
+      if (uri.path == '/user/token') {
+        return (200, {'accessToken': 'access-token-1'});
+      }
+      if (uri.path == '/user') {
+        return (
+          200,
+          {
+            'user': {'name': 'Tester', 'username': 'tester'}
+          }
+        );
+      }
+      if (uri.path == '/favorites/videos') {
+        return (
+          200,
+          {
+            'count': 1,
+            'results': [
+              {
+                'video': {
+                  'id': 'abc123xyz',
+                  'title': 'Liked Video',
+                  'file': {'id': 'file-1', 'duration': 65},
+                  'thumbnail': 3
+                }
+              }
+            ]
+          }
+        );
+      }
+      if (uri.path == '/videos' &&
+          uri.queryParameters['subscribed'] == 'true') {
+        return (
+          200,
+          {
+            'count': 1,
+            'results': [
+              {
+                'id': 'vid987abc',
+                'title': 'Sub Feed Video',
+                'user': {'name': 'AuthorA'}
+              }
+            ]
+          }
+        );
+      }
+      if (uri.path == '/video/abc123xyz') {
+        return (200, {'id': 'abc123xyz', 'liked': true});
+      }
+      if (uri.path == '/video/abc123xyz/like') {
+        return (200, <String, dynamic>{});
+      }
+      return (404, <String, dynamic>{});
+    };
+    addTearDown(() {
+      IwaraAuth.transport = prevTransport;
+      ComicSource.sources = prevSources;
+    });
+
+    final ok =
+        await IwaraAuth.instance.login('user@example.com', 'secret-pass');
+    expect(ok, isTrue);
+    expect(source.isLogin, isTrue);
+    expect(source.data['account'], ['user@example.com', 'secret-pass']);
+
+    final api = IwaraAccountApi();
+    final fav = await api.getFavorites(1);
+    expect(fav.error, isFalse);
+    expect(fav.data.single.title, 'Liked Video');
+    expect(fav.data.single.id, 'abc123xyz');
+
+    final feed = await api.getSubscribedFeed(1);
+    expect(feed.error, isFalse);
+    expect(feed.data.single.title, 'Sub Feed Video');
+    expect(authHeader, 'Bearer access-token-1');
+
+    final liked = await api.getLiked('abc123xyz');
+    expect(liked.error, isFalse);
+    expect(liked.data, isTrue);
+
+    final like = await api.setLiked('abc123xyz', liked: true);
+    expect(like.error, isFalse);
+    expect(requests.any((r) => r.startsWith('POST /video/abc123xyz/like')),
+        isTrue);
+
+    final unlike = await api.setLiked('abc123xyz', liked: false);
+    expect(unlike.error, isFalse);
+    expect(requests.any((r) => r.startsWith('DELETE /video/abc123xyz/like')),
+        isTrue);
+
+    final missing = await api.setLiked('missing123', liked: true);
+    expect(missing.error, isTrue);
+
+    IwaraAuth.transport =
+        (_, __, ___, ____) async => (200, {'count': 0, 'results': []});
+    final empty = await api.getFavorites(1);
+    expect(empty.data, isEmpty);
+    expect(empty.subData, 1);
+    IwaraAuth.transport =
+        (_, __, ___, ____) async => (200, {'message': 'errors.unavailable'});
+    expect((await api.getFavorites(1)).error, isTrue);
   });
 }

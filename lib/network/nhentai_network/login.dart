@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:dio/dio.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
@@ -17,7 +18,7 @@ import 'login_flow.dart';
 import 'login_api.dart';
 import 'login_cookies.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart'
-    show InAppWebViewController;
+    show InAppWebViewController, CookieManager, WebUri;
 
 const _nhLoginLogTag = "[nhLogin]";
 
@@ -240,6 +241,7 @@ Future<void> nhLogin(void Function() onFinished) async {
           verify: (cancelToken) => _verifyNhentaiCaptcha(network, cancelToken),
           cookieLogin: _showManualNhCookieLoginDialog,
           webLogin: _nhLoginWebview,
+          webAutoLogin: _nhPasswordWebViewLogin,
         ));
   } catch (error) {
     debugPrint('nhentai login failed: ${safeNetworkError(error)}');
@@ -248,7 +250,8 @@ Future<void> nhLogin(void Function() onFinished) async {
   }
 }
 
-Future<bool> _nhLoginWebview() async {
+Future<bool> _nhLoginWebview(
+    {String? prefillUsername, String? prefillPassword}) async {
   final network = NhentaiNetwork();
   if (network.cookieJar == null) {
     await network.init();
@@ -314,6 +317,11 @@ Future<bool> _nhLoginWebview() async {
           network.cookieJar!
               .saveFromResponse(Uri.parse(network.baseUrl), persistable);
           network.logged = true;
+          final source = ComicSource.find('nhentai');
+          if (source != null) {
+            source.data['account'] = 'ok';
+            unawaited(source.saveData().catchError((_) {}));
+          }
           timer?.cancel();
         },
         close: close,
@@ -332,6 +340,34 @@ Future<bool> _nhLoginWebview() async {
         unawaited(check());
       }
     });
+  }
+
+  var prefillDone = false;
+  InAppWebViewController? activeMobileController;
+  Future<void> tryPrefill(InAppWebViewController controller) async {
+    if (prefillDone || prefillUsername == null || prefillPassword == null)
+      return;
+    try {
+      final res = await controller.evaluateJavascript(source: '''
+(() => {
+  const u = document.querySelector('input[name="username_or_email"]');
+  const p = document.querySelector('input[name="password"]');
+  if (!u || !p) return 'no-fields';
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+  setter.call(u, ${jsonEncode(prefillUsername)});
+  u.dispatchEvent(new Event('input', {bubbles: true}));
+  u.dispatchEvent(new Event('change', {bubbles: true}));
+  setter.call(p, ${jsonEncode(prefillPassword)});
+  p.dispatchEvent(new Event('input', {bubbles: true}));
+  p.dispatchEvent(new Event('change', {bubbles: true}));
+  return 'filled';
+})()
+''');
+      if (res?.toString().contains('filled') == true) {
+        prefillDone = true;
+        showToast(message: '已填入邮箱和密码，请在页面中完成验证并点击登录');
+      }
+    } catch (_) {}
   }
 
   try {
@@ -359,6 +395,7 @@ Future<bool> _nhLoginWebview() async {
             initialUrl: '${network.baseUrl}/login/?next=/',
             singlePage: true,
             onStarted: (controller) {
+              activeMobileController = controller;
               check = () => tryComplete(
                     getCookies: () async =>
                         await controller.getCookies('${network.baseUrl}/') ??
@@ -386,7 +423,11 @@ Future<bool> _nhLoginWebview() async {
             },
           ));
       unawaited(route.whenComplete(stop));
-      poll(() async => check?.call());
+      poll(() async {
+        final c = activeMobileController;
+        if (c != null) await tryPrefill(c);
+        await check?.call();
+      });
     } else {
       stop();
       showToast(message: '当前设备不支持'.tl);
@@ -584,4 +625,24 @@ class _NhentaiCaptchaPageState extends State<_NhentaiCaptchaPage> {
         onLoadStop: (_) => unawaited(_probe()),
         onTitleChange: (_, __) => unawaited(_probe()),
       );
+}
+
+/// Clears WebView session cookies for nhentai so a previous web login does not
+/// silently bypass the next login flow.
+Future<void> clearNhentaiWebViewSessionCookies() async {
+  try {
+    final jar = NhentaiNetwork().cookieJar;
+    if (jar != null) {
+      jar.deleteUri(Uri.parse('${NhentaiNetwork().baseUrl}/'));
+    }
+    // Import flutter_inappwebview dynamically via platform interface already imported above.
+    await CookieManager.instance().deleteCookies(
+        url: WebUri('https://nhentai.net/'), domain: '.nhentai.net');
+    await CookieManager.instance().deleteCookies(
+        url: WebUri('https://nhentai.net/'), domain: 'nhentai.net');
+  } catch (_) {}
+}
+
+Future<bool> _nhPasswordWebViewLogin(String username, String password) async {
+  return _nhLoginWebview(prefillUsername: username, prefillPassword: password);
 }

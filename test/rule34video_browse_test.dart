@@ -169,7 +169,10 @@ void main() {
       };
     };
     await open(tester);
-    await tester.tap(find.byKey(const Key('r34-refresh')));
+    // Refresh icon is removed; pull-to-refresh drives the refresh path.
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 300));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
     expect(find.text('Video 1'), findsOneWidget);
     expect(find.text('Fixture refresh error'), findsOneWidget);
@@ -191,16 +194,17 @@ void main() {
   testWidgets('popular navigation menu uses its endpoint and initial sort',
       (tester) async {
     await open(tester);
-    await tester.tap(find.byKey(const Key('r34-navigation-menu')));
-    await tester.pumpAndSettle();
     final latest = tester.getTopLeft(find.text('最新').first);
     final popular = tester.getTopLeft(find.text('热门'));
-    final topRated = tester.getTopLeft(find.text('最高评分'));
+    final topRated = tester.getTopLeft(find.text('最高评分').first);
     expect(popular.dy, closeTo(latest.dy, 1));
     expect(topRated.dy, closeTo(latest.dy, 1));
     expect(popular.dx, greaterThan(latest.dx));
     expect(topRated.dx, greaterThan(popular.dx));
     await tester.tap(find.text('热门'));
+    await tester.pumpAndSettle();
+    // Switching section must stay in place (no pushed R34VideoListPage route).
+    expect(find.byType(R34VideoListPage), findsOneWidget);
     await tester.pumpAndSettle();
     expect(network.lists.last.$1, Rule34VideoNetwork.popularPath);
     expect(network.lists.last.$3, R34Sort.mostViewed);
@@ -284,7 +288,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('navigation is in an anchored menu beside refresh',
+  testWidgets('navigation is in-source section tabs above sort',
       (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 740);
@@ -300,12 +304,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ChoiceChip), findsNothing);
     expect(find.byKey(const Key('r34-navigation-menu')), findsOneWidget);
-    expect(tester.getCenter(find.byKey(const Key('r34-navigation-menu'))).dy,
-        closeTo(tester.getCenter(find.byKey(const Key('r34-refresh'))).dy, 2));
     final gridTop = tester.getTopLeft(find.text('Video 1')).dy;
-    await tester.tap(find.byKey(const Key('r34-navigation-menu')));
+    await tester.ensureVisible(find.text('最高评分').first);
+    await tester.tap(find.text('最高评分').first);
     await tester.pumpAndSettle();
-    expect(find.text('最高评分'), findsOneWidget);
+    expect(network.lists.last.$1, Rule34VideoNetwork.topRatedPath);
     expect(tester.getTopLeft(find.text('Video 1')).dy, gridTop);
     expect(tester.takeException(), isNull);
   });
@@ -321,22 +324,24 @@ void main() {
       await open(tester);
       expect(find.byKey(const Key('r34-sort')), findsOneWidget);
       expect(find.byTooltip('筛选'), findsNothing);
-      expect(find.text('最高评分'), findsNothing);
+      final sortLabels = find.descendant(
+          of: find.byType(GridView), matching: find.text('最高评分'));
+      expect(sortLabels, findsNothing);
       final gridTop = tester.getTopLeft(find.text('Video 1')).dy;
       await tester.tap(find.byKey(const Key('r34-sort')));
       await tester.pumpAndSettle();
-      expect(find.text('最高评分'), findsOneWidget);
+      expect(sortLabels, findsOneWidget);
       expect(tester.getTopLeft(find.text('Video 1')).dy, gridTop);
-      final panel = tester.getRect(find.text('最高评分'));
+      final panel = tester.getRect(sortLabels);
       expect(panel.left, greaterThanOrEqualTo(0));
       expect(panel.right, lessThanOrEqualTo(width));
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.text('最高评分'), findsNothing);
+      expect(sortLabels, findsNothing);
       expect(find.byType(R34VideoListPage), findsOneWidget);
       await tester.tap(find.byKey(const Key('r34-sort')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('最高评分').last);
+      await tester.tap(sortLabels);
       await tester.pumpAndSettle();
       expect(network.lists.last.$3, R34Sort.topRated);
       expect(tester.takeException(), isNull);
@@ -404,14 +409,20 @@ void main() {
                 info: '720p')
           ], subData: 1);
       await open(tester);
-      final cover = find.byType(AnimatedImage);
+      final cover = find.byType(VideoCover);
       expect(cover, findsOneWidget);
       final size = tester.getSize(cover);
       expect(size.width / size.height, closeTo(16 / 9, 0.001));
       final provider =
-          (tester.widget<AnimatedImage>(cover).image as CachedImageProvider);
+          (tester.widget<VideoCover>(cover).image as CachedImageProvider);
       expect(provider.url, url);
       expect(provider.headers?['Referer'], '${Rule34VideoNetwork.baseUrl}/');
+      final coverImages = tester
+          .widgetList<Image>(
+              find.descendant(of: cover, matching: find.byType(Image)))
+          .toList();
+      expect(coverImages, isNotEmpty);
+      expect(coverImages.every((image) => image.fit == BoxFit.cover), isTrue);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       PaintingBinding.instance.imageCache

@@ -4,11 +4,11 @@ import 'dart:convert';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
 import 'package:flutter/material.dart';
-import 'package:pica_comic/tools/translations.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/video_player_preferences.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
@@ -114,6 +114,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     with WidgetsBindingObserver {
   late MissAvNetwork _network = widget.network;
   MissAvPlaybackStore? _playback;
+  VideoPlayerPreferences? _shared;
   final _playbackObserver = MissAvPlaybackObserver();
   MissAvPlaybackPreferences _preferences = const MissAvPlaybackPreferences();
   InAppWebViewController? _controller;
@@ -166,6 +167,12 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
 
   Future<void> _prepareBrowser() async {
     final run = _generation;
+    final shared = _shared ?? await VideoPlayerPreferences.load();
+    if (!mounted || run != _generation || !_network.available) return;
+    setState(() {
+      _shared = shared;
+      _preferences = _preferences.copyWith(speed: shared.speed);
+    });
     final userAgent = await _network.browserUserAgent();
     if (!mounted || run != _generation || !_network.available) return;
     setState(() {
@@ -261,15 +268,20 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     }
   }
 
+  void _toggleMute() {
+    final shared = _shared!;
+    setState(() => shared.saveVolume(shared.muted ? shared.audibleVolume : 0));
+    unawaited(_playerCommand('audio', {
+      'muted': shared.muted,
+      'volume': shared.audibleVolume,
+    }));
+  }
+
   void _setSpeed(double speed) {
     final store = _playback;
     if (store == null || !MissAvPlaybackStore.speeds.contains(speed)) return;
-    final preferences = MissAvPlaybackPreferences(
-        speed: speed,
-        quality: _preferences.quality,
-        fullscreenOrientation: _preferences.fullscreenOrientation,
-        subtitleOffsetMs: _preferences.subtitleOffsetMs,
-        subtitleFontSize: _preferences.subtitleFontSize);
+    final preferences = _preferences.copyWith(speed: speed);
+    _shared?.saveSpeed(speed);
     setState(() => _preferences = preferences);
     unawaited(_playerCommand('speed', speed));
     unawaited(store.savePreferences(preferences).catchError((Object _) {}));
@@ -278,12 +290,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   void _setQuality(int quality) {
     final store = _playback;
     if (store == null) return;
-    final preferences = MissAvPlaybackPreferences(
-        speed: _preferences.speed,
-        quality: quality,
-        fullscreenOrientation: _preferences.fullscreenOrientation,
-        subtitleOffsetMs: _preferences.subtitleOffsetMs,
-        subtitleFontSize: _preferences.subtitleFontSize);
+    final preferences = _preferences.copyWith(quality: quality);
     setState(() => _preferences = preferences);
     _qualityApplied = false;
     if (_qualities.isNotEmpty) {
@@ -308,12 +315,8 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     } else if (option == 'orientation') {
       final orientation = value.substring(separator + 1);
       if (!MissAvPlaybackStore.orientations.contains(orientation)) return;
-      final preferences = MissAvPlaybackPreferences(
-          speed: _preferences.speed,
-          quality: _preferences.quality,
-          fullscreenOrientation: orientation,
-          subtitleOffsetMs: _preferences.subtitleOffsetMs,
-          subtitleFontSize: _preferences.subtitleFontSize);
+      final preferences =
+          _preferences.copyWith(fullscreenOrientation: orientation);
       setState(() => _preferences = preferences);
       unawaited(
           _playback?.savePreferences(preferences).catchError((Object _) {}));
@@ -387,12 +390,8 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   void _setSubtitlePreferences({int? offset, int? fontSize}) {
     final store = _playback;
     if (store == null) return;
-    final preferences = MissAvPlaybackPreferences(
-        speed: _preferences.speed,
-        quality: _preferences.quality,
-        fullscreenOrientation: _preferences.fullscreenOrientation,
-        subtitleOffsetMs: offset ?? _subtitleOffsetMs,
-        subtitleFontSize: fontSize ?? _subtitleFontSize);
+    final preferences = _preferences.copyWith(
+        subtitleOffsetMs: offset, subtitleFontSize: fontSize);
     setState(() {
       _preferences = preferences;
       _subtitleOffsetMs = preferences.subtitleOffsetMs;
@@ -460,62 +459,72 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
 
   Widget _moreMenu({bool fullscreen = false}) => PopupMenuButton<String>(
       tooltip: '更多',
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       onSelected: (value) {
         if (value == 'playback' || value == 'subtitle') {
           unawaited(_showPlayerOptions(subtitles: value == 'subtitle'));
+        } else if (value == 'mute') {
+          _toggleMute();
         } else if (value == 'reload') {
           _retry();
         } else if (value == 'fullscreen') {
           _fullscreenChanged(true);
-        } else if (value == 'rewind') {
-          unawaited(_playerCommand('seek', -10.0));
-        } else if (value == 'forward') {
-          unawaited(_playerCommand('seek', 10.0));
-        } else if (value == 'speedCycle') {
-          _cycleSpeed();
         }
       },
       itemBuilder: (_) => [
-            const PopupMenuItem(
+            PopupMenuItem(
                 value: 'playback',
-                child:
-                    ListTile(leading: Icon(Icons.tune), title: Text('播放设置'))),
-            const PopupMenuItem(
+                child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.tune, size: 20),
+                    title: Text('播放设置', style: const TextStyle(fontSize: 14)),
+                    subtitle: Text(
+                        '${_preferences.speed}x · ${_preferences.quality == 0 ? '自动' : '${_preferences.quality}p'}',
+                        style: const TextStyle(fontSize: 11)))),
+            PopupMenuItem(
                 value: 'subtitle',
                 child: ListTile(
-                    leading: Icon(Icons.closed_caption_outlined),
-                    title: Text('字幕设置'))),
-            if (_ready && _hasMedia) ...[
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading:
+                        const Icon(Icons.closed_caption_outlined, size: 20),
+                    title: Text('字幕设置', style: const TextStyle(fontSize: 14)),
+                    subtitle: Text(
+                        _subtitle != null ? _subtitle!.name : '未加载字幕',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11)))),
+            if (_shared case final shared?)
               PopupMenuItem(
-                  value: 'rewind',
+                  value: 'mute',
                   child: ListTile(
                       dense: true,
-                      leading: Icon(Icons.replay_10),
-                      title: Text('快退 10 秒'.tl))),
-              PopupMenuItem(
-                  value: 'forward',
-                  child: ListTile(
-                      dense: true,
-                      leading: Icon(Icons.forward_10),
-                      title: Text('快进 10 秒'.tl))),
-              PopupMenuItem(
-                  value: 'speedCycle',
-                  child: ListTile(
-                      dense: true,
-                      leading: const Icon(Icons.speed),
-                      title: Text('切换倍速（当前 ${_preferences.speed}x）'.tl))),
-            ],
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                          shared.muted
+                              ? Icons.volume_up_outlined
+                              : Icons.volume_off_outlined,
+                          size: 20),
+                      title: Text(shared.muted ? '取消静音' : '静音',
+                          style: const TextStyle(fontSize: 14)))),
+            const PopupMenuDivider(height: 8),
             if (!fullscreen) ...[
-              const PopupMenuDivider(),
-              const PopupMenuItem(
-                  value: 'reload',
-                  child: ListTile(
-                      leading: Icon(Icons.refresh), title: Text('重载'))),
-              const PopupMenuItem(
+              PopupMenuItem(
                   value: 'fullscreen',
                   child: ListTile(
-                      leading: Icon(Icons.fullscreen), title: Text('全屏'))),
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.fullscreen, size: 20),
+                      title: Text('全屏', style: const TextStyle(fontSize: 14)))),
             ],
+            const PopupMenuItem(
+                value: 'reload',
+                child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.refresh, size: 20),
+                    title: Text('重载', style: TextStyle(fontSize: 14)))),
           ],
       icon: Icon(Icons.more_vert, color: _fullscreen ? Colors.white : null));
 
@@ -596,7 +605,8 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     final theme = Theme.of(context);
     final style =
         theme.appBarTheme.titleTextStyle ?? theme.textTheme.titleLarge;
-    return style?.copyWith(fontSize: (style.fontSize ?? 20) * 0.4, height: 1.2);
+    return style?.copyWith(
+        fontSize: 16, fontWeight: FontWeight.w600, height: 1.25);
   }
 
   String _formatOffset(int milliseconds) {
@@ -745,8 +755,12 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     final run = _generation;
     _reading = true;
     try {
+      final shared = _shared!;
+      final previousVolume = shared.volume;
       final result = decodeMissAvSnapshot(await controller
-          .evaluateJavascript(source: missAvPlayerBootstrap)
+          .evaluateJavascript(
+              source: missAvPlayerBootstrap(
+                  muted: shared.muted, volume: shared.audibleVolume))
           .timeout(const Duration(seconds: 3)));
       if (!_current(run)) return;
       if (result?['challenge'] == true || result?['widget'] == true) {
@@ -764,6 +778,14 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       }
       if (document == MissAvDocumentState.ready &&
           result?['initialized'] == true) {
+        final userVolume = result?['userVolume'];
+        if (userVolume is num &&
+            userVolume >= 0 &&
+            userVolume <= 1 &&
+            shared.volume == previousVolume &&
+            userVolume != previousVolume) {
+          setState(() => shared.saveVolume(userVolume.toDouble()));
+        }
         await controller
             .evaluateJavascript(source: _missAvPlayerUi)
             .timeout(const Duration(seconds: 2));

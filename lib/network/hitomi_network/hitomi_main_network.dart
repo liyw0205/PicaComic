@@ -106,10 +106,8 @@ class HiNetwork {
       _intValue(file['width']),
       id,
     );
-    final extension = image.preferredExtension;
     try {
-      return await GG()
-          .urlFromUrlFromHash(id, image, '${extension}bigtn', extension);
+      return await GG().urlFromUrlFromHash(id, image, 'webpbigtn', 'webp');
     } catch (_) {
       return '';
     }

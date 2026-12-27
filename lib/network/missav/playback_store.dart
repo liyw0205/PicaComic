@@ -1,6 +1,7 @@
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/source_ids.dart';
+import 'package:pica_comic/foundation/video_player_preferences.dart';
 
 import 'models.dart';
 
@@ -36,6 +37,20 @@ class MissAvPlaybackPreferences {
   final String fullscreenOrientation;
   final int subtitleOffsetMs;
   final int subtitleFontSize;
+
+  MissAvPlaybackPreferences copyWith(
+          {double? speed,
+          int? quality,
+          String? fullscreenOrientation,
+          int? subtitleOffsetMs,
+          int? subtitleFontSize}) =>
+      MissAvPlaybackPreferences(
+          speed: speed ?? this.speed,
+          quality: quality ?? this.quality,
+          fullscreenOrientation:
+              fullscreenOrientation ?? this.fullscreenOrientation,
+          subtitleOffsetMs: subtitleOffsetMs ?? this.subtitleOffsetMs,
+          subtitleFontSize: subtitleFontSize ?? this.subtitleFontSize);
 }
 
 /// Local playback state is bounded and keyed by the stable MissAV slug.
@@ -50,7 +65,7 @@ class MissAvPlaybackStore {
   static final _migrations = <ComicSource, Future<void>>{};
   static const retention = Duration(days: 30);
   static const maxEntries = 100;
-  static const speeds = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+  static const speeds = VideoPlayerPreferences.speeds;
   static const orientations = ['landscape', 'portrait', 'system'];
   Future<void> _writes = Future<void>.value();
 

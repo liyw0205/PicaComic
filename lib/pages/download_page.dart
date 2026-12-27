@@ -528,7 +528,7 @@ class DownloadPage extends StatelessWidget {
         key: ValueKey(currentItem.id),
         title: currentItem.name,
         coverUrl: '',
-        coverChild: hasCover ? Image.file(coverFile, fit: BoxFit.cover) : null,
+        coverChild: hasCover ? VideoCover(image: FileImage(coverFile)) : null,
         subtitle: currentItem.subTitle.isNotEmpty
             ? currentItem.subTitle
             : currentItem.eps.join(', '),

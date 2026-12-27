@@ -110,6 +110,7 @@ final nhentai = ComicSource.named(
     logout: () {
       NhentaiNetwork().logged = false;
       NhentaiNetwork().logout();
+      unawaited(clearNhentaiWebViewSessionCookies());
       var source = ComicSource.find('nhentai')!;
       source.data["account"] = null;
       unawaited(source.saveData());

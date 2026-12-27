@@ -22,11 +22,33 @@ class JableParser {
       element?.text.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
 
   static bool isChallengePage(String source) {
-    final lower = source.toLowerCase();
-    return lower.contains('_cf_chl_opt') ||
-        lower.contains('challenge-platform') ||
-        lower.contains('<title>just a moment') ||
-        lower.contains('cf-browser-verification');
+    final document = html.parse(source);
+    final title =
+        document.querySelector('title')?.text.trim().toLowerCase() ?? '';
+    if (title.contains('just a moment') || title.contains('请稍候')) {
+      return true;
+    }
+    if (document.querySelector('#cf-browser-verification, #challenge-form, '
+            '#challenge-running, [name="cf-turnstile-response"]') !=
+        null) {
+      return true;
+    }
+    final challengeStage = document.querySelector('#challenge-stage');
+    if (challengeStage != null && text(challengeStage).isNotEmpty) {
+      return true;
+    }
+    // Only treat scripts actually bootstrapping a challenge as a challenge
+    // page; normal Jable pages can include CF beacon/orchestrate scripts that
+    // merely mention "challenge-platform" in their URL.
+    for (final script in document.querySelectorAll('script')) {
+      final src = (script.attributes['src'] ?? '').toLowerCase();
+      final inline = script.text.toLowerCase();
+      if (src.contains('orchestrate/chl_page/') ||
+          inline.contains('_cf_chl_opt')) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static String mediaUrl(String? raw) {

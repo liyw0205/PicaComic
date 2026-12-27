@@ -232,6 +232,65 @@ void main() {
     expect(lazy.single.cover, '$hanimeBaseUrl/53-cover.jpg');
   });
 
+  test('playlist titles stay paired with their watch IDs', () {
+    final detail = _detail().replaceFirst(
+        RegExp(
+            r'<div id="playlist-scroll">[\s\S]*?(?=<div id="related-tabcontent">)'),
+        '''
+    <div id="playlist-scroll" class="playlist-video-card" title="Series">
+      <a href="/watch?v=42"><img src="/42.jpg"><span>12:34</span></a>
+      <a href="/watch?v=43" title="Episode two"><img src="/43.jpg"><span>12:34</span></a>
+    </div>''');
+    final video = HanimeParser.video(detail, '42');
+    expect(video.playlist.map((v) => v.title), ['Test video', 'Episode two']);
+    expect(video.series.single.title, 'Episode two');
+  });
+
+  test(
+      'playlist cards use .video-title instead of thumbnail duration and stats',
+      () {
+    String playlistCard(String id, String title) => '''
+      <div class="playlist-hover-wrap clickable-row" data-href="https://hanime1.me/watch?v=$id">
+        <div class="playlist-video-card video-item-container no-select">
+          <div class="video-thumb-container horizontal-card">
+            <div class="thumb-container">
+              <a href="https://hanime1.me/watch?v=$id">
+                <img class="main-thumb" src="https://hanime1.me/thumb-$id.jpg">
+                <div class="duration">16:30</div>
+                <div class="stats-container">
+                  <div class="stat-item"><i class="material-icons">thumb_up</i> 98%</div>
+                  <div class="stat-item">172.7万次</div>
+                </div>
+              </a>
+            </div>
+          </div>
+          <div class="video-info-container">
+            <h4 class="video-title"><a href="https://hanime1.me/watch?v=$id">$title</a></h4>
+            <div class="video-meta-data">
+              <div class="meta-author"><a href="/search?query=artist">Artist</a></div>
+              <div class="meta-stats"><a href="/search?genre=genre">里番</a> • <span>2天前</span></div>
+            </div>
+          </div>
+        </div>
+      </div>''';
+    final detail = _detail().replaceFirst(
+      RegExp(
+          r'<div id="playlist-scroll">[\s\S]*?(?=<div id="related-tabcontent">)'),
+      '<div id="playlist-scroll">'
+      '${playlistCard('42', '樱花绽裂 飘落的花瓣 2')}'
+      '${playlistCard('43', '樱花绽裂 飘落的花瓣 1')}'
+      '</div>',
+    );
+    final video = HanimeParser.video(detail, '42');
+    expect(video.playlist.map((v) => v.title), [
+      'Test video',
+      '樱花绽裂 飘落的花瓣 1',
+    ]);
+    expect(video.series.map((v) => v.title), ['樱花绽裂 飘落的花瓣 1']);
+    expect(video.series.single.duration, '16:30');
+    expect(video.series.single.cover, 'https://hanime1.me/thumb-43.jpg');
+  });
+
   test('canonical may omit pagination while wrong document identities fail',
       () {
     for (final canonical in [hanimeBaseUrl, '$hanimeBaseUrl/']) {
@@ -304,7 +363,9 @@ void main() {
     expect(withoutCount.tags, ['Tag']);
     expect(withoutCount.tagCounts, isEmpty);
     expect(video.series.map((v) => v.id), ['43']);
+    expect(video.series.single.title, 'Episode two');
     expect(video.playlist.map((v) => v.id), ['42', '43']);
+    expect(video.playlist.map((v) => v.title), ['Test video', 'Episode two']);
     final reversed = HanimeParser.video(
         _detail().replaceFirst(
             '${_card('42', 'Test video')}${_card('43', 'Episode two')}',
@@ -941,6 +1002,7 @@ void main() {
             .replaceFirst('Test video</h3>', 'Episode $id</h3>')
             .replaceAll(RegExp(r'<img[^>]*>'), ''));
       });
+      hanimeDebugDirectStreamForTest = true;
       try {
         await history.init(
             databasePath: '${root.path}/series-history.db',
@@ -951,7 +1013,10 @@ void main() {
         await waitFor(() => requested.isNotEmpty);
         await Future<void>.delayed(const Duration(milliseconds: 10));
         await tester.pump();
-        await tester.tap(find.widgetWithText(FilledButton, '播放'));
+        final play = find.widgetWithText(FilledButton, '播放');
+        await tester.ensureVisible(play);
+        await tester.pump();
+        await tester.tap(play);
         await Future<void>.delayed(const Duration(milliseconds: 10));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
@@ -981,6 +1046,9 @@ void main() {
         while (
             platform.sources.length < 2 && DateTime.now().isBefore(deadline)) {
           await Future<void>.delayed(const Duration(milliseconds: 20));
+          // Lifecycle is paused so framesEnabled=false; force a frame so the
+          // ListenableBuilder rebuild that creates the next engine runs now.
+          tester.binding.scheduleForcedFrame();
           await tester.pump();
         }
         expect(platform.sources, hasLength(2));
@@ -1011,6 +1079,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 10));
         expect((await hanimeWatchStore.read('43'))!.position, Duration.zero);
       } finally {
+        hanimeDebugDirectStreamForTest = false;
         if (tester.binding.lifecycleState == AppLifecycleState.paused) {
           tester.binding
               .handleAppLifecycleStateChanged(AppLifecycleState.hidden);
@@ -1076,8 +1145,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('hanime-navigation-menu')));
     await tester.pumpAndSettle();
-    expect(find.text('全部'), findsOneWidget);
-    final genre = find.text('Motion Anime');
+    final genre = find.descendant(
+        of: find.byType(GridView), matching: find.text('Motion Anime'));
     await tester.ensureVisible(genre);
     await tester.tap(genre);
     await tester.pumpAndSettle();

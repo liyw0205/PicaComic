@@ -273,11 +273,19 @@ class Notifications {
 
   Future<void> cancelOrdinaryNotifications() async {
     if (!_enabled) return;
-    await init();
+    try {
+      await init();
+    } on PlatformException {
+      // Notification service unavailable on this ROM; cancelling is best-effort.
+      return;
+    }
     // ID 72382 belongs to the active download service or its fallback.
     for (final id in [1145140, 51515568]) {
       try {
         await flutterLocalNotificationsPlugin!.cancel(id);
+      } on PlatformException {
+        // Cancelling an unregistered/stale notification ID is idempotent; some
+        // Android ROMs still answer with PlatformException(error).
       } catch (e, s) {
         _logFailure('Cancel notification', e, s);
       }

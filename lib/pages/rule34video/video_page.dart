@@ -175,7 +175,7 @@ class _R34DetailContent extends BaseComicPage<R34Video> {
                 child: Stack(fit: StackFit.expand, children: [
                   Hero(
                       tag: 'image$tag',
-                      child: AnimatedImage(image: image, fit: BoxFit.contain)),
+                      child: VideoCover(image: image, shrinkToFit: false)),
                   Positioned(
                       left: 8,
                       top: 8,
@@ -608,75 +608,35 @@ class _R34VideoPageState extends State<R34VideoPage> {
                     ? CrossAxisAlignment.center
                     : CrossAxisAlignment.start,
                 children: [
-                  Wrap(spacing: 8, runSpacing: 8, children: [
-                    SizedBox(
-                        width: 64,
-                        height: 72,
-                        child: InkWell(
-                            key: const Key('r34-detail-favorite'),
-                            onTap: _openingFavorites
-                                ? null
-                                : () => unawaited(_favorites()),
-                            borderRadius: BorderRadius.circular(8),
-                            child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                      _favorite
-                                          ? Icons.collections_bookmark
-                                          : Icons.collections_bookmark_outlined,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .primary),
-                                  const SizedBox(height: 8),
-                                  Text((_favorite ? '已收藏' : '收藏').tl),
-                                ]))),
-                    SizedBox(
-                        width: 64,
-                        height: 72,
-                        child: InkWell(
-                            key: const Key('r34-detail-share'),
-                            onTap: () => unawaited(Share.share(
-                                '${video.title}\n${video.publicUrl}')),
-                            borderRadius: BorderRadius.circular(8),
-                            child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(Icons.share,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .primary),
-                                  const SizedBox(height: 8),
-                                  Text('分享'.tl),
-                                ]))),
-                  ]),
-                  Wrap(spacing: 12, runSpacing: 8, children: [
-                    FilledButton.icon(
-                        key: const Key('r34-detail-play'),
-                        onPressed:
-                            _openingPlayer || (!_online && _downloaded == null)
-                                ? null
-                                : () => unawaited(_play()),
-                        icon: const Icon(Icons.play_arrow),
-                        label: Text(_saved == null ||
-                                _saved!.position == Duration.zero ||
-                                _saved!.position >= _saved!.duration
-                            ? '播放'.tl
-                            : '${'继续播放'.tl} ${_time(_saved!.position)}')),
-                    OutlinedButton.icon(
-                        key: const Key('r34-detail-download'),
-                        label: Text((_downloaded != null ? '已下载' : '下载').tl),
-                        icon: const Icon(Icons.download_outlined),
-                        onPressed: _online && video.sources.isNotEmpty
-                            ? _download
-                            : null),
-                  ]),
+                  VideoDetailActions(
+                      playKey: const Key('r34-detail-play'),
+                      onPlay:
+                          _openingPlayer || (!_online && _downloaded == null)
+                              ? null
+                              : _play,
+                      playLabel: _saved == null ||
+                              _saved!.position == Duration.zero ||
+                              _saved!.position >= _saved!.duration
+                          ? null
+                          : '${'继续播放'.tl} ${_time(_saved!.position)}',
+                      downloadKey: const Key('r34-detail-download'),
+                      downloaded: _downloaded != null,
+                      onDownload: _online && video.sources.isNotEmpty
+                          ? _download
+                          : null,
+                      favoriteKey: const Key('r34-detail-favorite'),
+                      favoriteAdded: _favorite,
+                      onFavorite: _openingFavorites ? null : _favorites,
+                      shareKey: const Key('r34-detail-share'),
+                      onShare: () => unawaited(
+                          Share.share('${video.title}\n${video.publicUrl}'))),
                   if (video.sources.isNotEmpty)
                     SizedBox(
                         width: 200,
                         child: DropdownButton<String>(
                             key: const Key('r34-download-quality'),
                             value: _quality,
+                            itemHeight: null,
                             isExpanded: true,
                             items: [
                               for (final source in video.sources)
@@ -693,7 +653,12 @@ class _R34VideoPageState extends State<R34VideoPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => CloudflareScopeMarker.sources(
+        {rule34videoKey},
+        child: _buildPage(context),
+      );
+
+  Widget _buildPage(BuildContext context) => Scaffold(
       appBar: AppBar(title: const Text('Rule34Video'), actions: [
         IconButton(
             tooltip: '使用浏览器打开'.tl,

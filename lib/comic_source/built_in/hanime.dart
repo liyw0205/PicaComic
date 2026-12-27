@@ -6,13 +6,13 @@ import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/hanime/hanime_network.dart';
 import 'package:pica_comic/network/hanime/favorite_action.dart';
+import 'package:pica_comic/pages/video_favorite_feed_page.dart';
 import 'package:pica_comic/network/hanime/models.dart';
 import 'package:pica_comic/comic_source/video_source_entries.dart';
 import 'package:pica_comic/pages/hanime/login.dart';
 import 'package:pica_comic/pages/hanime/browse_page.dart';
 import 'package:pica_comic/pages/hanime/browser_host.dart';
 import 'package:pica_comic/pages/hanime/video_page.dart';
-import 'package:pica_comic/pages/favorites/network_favorite_page.dart';
 
 final hanime = ComicSource.named(
   name: 'Hanime',
@@ -82,8 +82,17 @@ Future<void> _hanimeInit(ComicSource source) async {
 }
 
 Widget _hanimeFavoritePage(BuildContext context) => HanimeBrowserHost(
-    network: HanimeNetwork(),
-    child: NetworkFavoritePage.content(hanime.favoriteData!));
+      network: HanimeNetwork(),
+      child: VideoFavoriteFeedPage(
+        sourceKey: hanimeKey,
+        feedLoader: (page) async {
+          final res = await HanimeNetwork().getSubscriptions(page);
+          return res.error
+              ? Res.fromErrorRes(res)
+              : Res<List<BaseComic>>(res.data, subData: res.subData);
+        },
+      ),
+    );
 
 SearchFunction _search(HanimeNetwork client) => (keyword, page, options) async {
       final result = await client.getList(page,

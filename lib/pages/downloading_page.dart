@@ -244,6 +244,8 @@ class _DownloadingTileState extends State<_DownloadingTile> {
             : '$done/$total 项 · ${_bytesToSize(comic.downloadedBytes)}')
         : '已下载 ${_bytesToSize(comic.downloadedBytes)}';
 
+    final cover =
+        CachedImageProvider(comic.cover, headers: {"User-Agent": webUA});
     final cardContent = SizedBox(
       height: 114,
       width: double.infinity,
@@ -257,13 +259,16 @@ class _DownloadingTileState extends State<_DownloadingTile> {
               color: context.colorScheme.secondaryContainer,
             ),
             clipBehavior: Clip.antiAlias,
-            child: AnimatedImage(
-              image: CachedImageProvider(comic.cover,
-                  headers: {"User-Agent": webUA}),
-              width: 84,
-              height: double.infinity,
-              fit: BoxFit.cover,
-            ),
+            child: comic.type.isVideo
+                ? (comic.cover.isEmpty
+                    ? const Icon(Icons.movie_outlined)
+                    : VideoCover(image: cover, shrinkToFit: false))
+                : AnimatedImage(
+                    image: cover,
+                    width: 84,
+                    height: double.infinity,
+                    fit: BoxFit.cover,
+                  ),
           ),
           const SizedBox(width: 8),
           Expanded(

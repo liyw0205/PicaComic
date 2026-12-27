@@ -101,6 +101,22 @@ void main() {
           'https://cdn.example/preview.webm');
     });
 
+    test('matches the localized recommendation link by video id', () {
+      const page = '''
+      <article><div class="flex-none mr-4"><div class="thumbnail group">
+        <a href="/cn/first-001"><img alt="Original" data-src="/first-001/cover-t.jpg"></a>
+        <a href="/cn/first-001">1:23:45</a>
+        <a href="/cn/first-001">Badge</a><a href="/cn/first-001"></a>
+        <a href="/cn/first-001"></a>
+      </div></div>
+      <div><a x-text="item.full_title" href="/cn/first-001">FIRST-001 Localized</a>
+      <a href="/cn/second-002">Other title</a></div></article>
+      <div class="thumbnail group"><a href="/cn/second-002">加载中...</a></div>
+      ''';
+      final videos = MissAvParser.videoList(page);
+      expect(videos.map((v) => (v.id, v.title)), [('first-001', 'FIRST-001 Localized')]);
+    });
+
     test('parses each recommendation thumbnail instead of its shared grid', () {
       const page = '''
         <div class="grid">
@@ -149,6 +165,23 @@ void main() {
           pageUrl: 'https://missav.ai/cn/detail-001');
       expect(videos.single.title, 'First recommendation title');
       expect(videos.single.cover, 'https://cdn.example/first.jpg');
+    });
+
+    test('prefers the visible recommendation heading over a thumbnail label',
+        () {
+      const page = '''
+        <article>
+          <div class="thumbnail group">
+            <a href="/cn/first-001" title="无码影片">
+              <img src="https://cdn.example/first.jpg">
+            </a>
+          </div>
+          <h3>Visible recommendation title</h3>
+        </article>
+      ''';
+      final videos = MissAvParser.videoList(page,
+          pageUrl: 'https://missav.ai/cn/detail-001');
+      expect(videos.single.title, 'Visible recommendation title');
     });
 
     test('rejects non-video routes and off-site IDs', () {

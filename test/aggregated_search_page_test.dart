@@ -454,4 +454,33 @@ void main() {
     await pump(tester);
     expect(tester.takeException(), isNull);
   });
+
+  testSearchWidgets(
+      'empty keyword does not auto search and tapping source title collapses results',
+      (tester) async {
+    var calls = 0;
+    ComicSource.sources = [
+      source('a', (_, __, ___) async {
+        calls++;
+        return Res([comic('a', 'result1')], subData: 1);
+      })
+    ];
+    await open(tester, home: const AggregatedSearchPage(keyword: ''));
+    expect(calls, 0);
+    expect(find.byType(TextField), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await pump(tester);
+    expect(calls, 1);
+    expect(find.text('a/result1'), findsOneWidget);
+
+    // Tapping source title collapses and expands its results.
+    await tester.tap(find.text('a (1)'));
+    await pump(tester);
+    expect(find.text('a/result1'), findsNothing);
+    await tester.tap(find.text('a (1)'));
+    await pump(tester);
+    expect(find.text('a/result1'), findsOneWidget);
+  });
 }

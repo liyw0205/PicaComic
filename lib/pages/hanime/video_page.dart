@@ -29,6 +29,11 @@ import 'package:share_plus/share_plus.dart';
 import 'browse_page.dart';
 import 'browser_host.dart';
 
+/// Tests drive a fake VideoPlayerPlatform and do not need a local stream
+/// relay HTTP server for each episode switch.
+@visibleForTesting
+bool hanimeDebugDirectStreamForTest = false;
+
 class HanimeVideoPage extends StatefulWidget {
   const HanimeVideoPage(
       {required this.id, this.cover, this.network, super.key});
@@ -117,6 +122,7 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
           R34Playback(
               id: item.id,
               network: _network,
+              directStream: hanimeDebugDirectStreamForTest,
               initialVideo: item,
               initialPosition: state?.resumePosition ?? Duration.zero,
               initialQuality: state?.quality ?? '',
@@ -133,7 +139,12 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
       // Do not prepend it to an arbitrary list of related videos.
       final episodes = video.playlist.any((item) => item.id == video.id)
           ? video.playlist
-              .map((item) => VideoEpisode(id: item.id, title: item.title))
+              .map((item) => VideoEpisode(
+                  id: item.id,
+                  title: item.title,
+                  cover: item.cover,
+                  subtitle:
+                      item.duration.isNotEmpty ? item.duration : item.info))
               .toList()
           : <VideoEpisode>[];
       final viewing = session = R34SeriesSession(
@@ -195,7 +206,12 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
   }
 
   @override
-  Widget build(BuildContext context) =>
+  Widget build(BuildContext context) => CloudflareScopeMarker.sources(
+        {hanimeKey},
+        child: _buildPage(context),
+      );
+
+  Widget _buildPage(BuildContext context) =>
       HanimeBrowserHost(network: _network, child: _body(context));
 
   Widget _body(BuildContext context) {
@@ -408,32 +424,15 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
   @override
   Widget buildActions(
           ComicPageLogic logic, BuildContext context, bool center) =>
-      Wrap(
-          spacing: 12,
-          runSpacing: 8,
-          alignment: center ? WrapAlignment.center : WrapAlignment.start,
-          children: [
-            FilledButton.icon(
-                onPressed: opening || video.sources.isEmpty
-                    ? null
-                    : () => unawaited(onPlay()),
-                icon: const Icon(Icons.play_arrow),
-                label: Text(video.sources.isEmpty ? '暂无可用视频源' : '播放')),
-            IconButton(
-                tooltip: '分享',
-                icon: const Icon(Icons.share),
-                onPressed: () => unawaited(
-                    Share.share('${video.title}\n${video.publicUrl}'))),
-            IconButton(
-                tooltip: '收藏',
-                onPressed: openFavoritePanel,
-                icon: const Icon(Icons.collections_bookmark_outlined)),
-            IconButton(
-                key: const Key('hanime-download'),
-                tooltip: '下载',
-                onPressed: video.sources.isEmpty ? null : _downloadVideo,
-                icon: const Icon(Icons.download_outlined)),
-          ]);
+      VideoDetailActions(
+          playLabel: video.sources.isEmpty ? '暂无可用视频源' : null,
+          onPlay: opening || video.sources.isEmpty ? null : onPlay,
+          downloadKey: const Key('hanime-download'),
+          onDownload: video.sources.isEmpty ? null : _downloadVideo,
+          favoriteAdded: favorite,
+          onFavorite: openFavoritePanel,
+          onShare: () =>
+              unawaited(Share.share('${video.title}\n${video.publicUrl}')));
 
   @override
   Widget buildCover(
@@ -452,10 +451,10 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
                 child: Stack(fit: StackFit.expand, children: [
                   Hero(
                       tag: 'image$tag',
-                      child: AnimatedImage(
+                      child: VideoCover(
                           image: CachedImageProvider(cover!,
                               headers: hanimeImageHeaders),
-                          fit: BoxFit.contain)),
+                          shrinkToFit: false)),
                   Positioned(
                       left: 8,
                       top: 8,

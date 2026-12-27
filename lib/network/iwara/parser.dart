@@ -49,17 +49,19 @@ class IwaraParser {
   static String text(Object? value) =>
       value is String ? value.replaceAll(RegExp(r'\s+'), ' ').trim() : '';
 
-  static int number(Object? value) =>
-      value is int ? value : value is num ? value.toInt() : 0;
+  static int number(Object? value) => value is int
+      ? value
+      : value is num
+          ? value.toInt()
+          : 0;
 
   static String _mediaUrl(Object? value) {
     final raw = text(value);
     if (raw.isEmpty) return '';
     final uri = Uri.tryParse(raw.startsWith('//') ? 'https:$raw' : raw);
     if (uri == null) return '';
-    final resolved = uri.hasAuthority
-        ? uri
-        : Uri.parse(iwaraApiUrl).resolveUri(uri);
+    final resolved =
+        uri.hasAuthority ? uri : Uri.parse(iwaraApiUrl).resolveUri(uri);
     return {'http', 'https'}.contains(resolved.scheme) &&
             resolved.host.isNotEmpty &&
             resolved.userInfo.isEmpty &&
@@ -105,18 +107,40 @@ class IwaraParser {
     return '/profile/$username';
   }
 
+  static String _poster(
+      Map<String, dynamic> json, Map<String, dynamic> fileMap) {
+    final custom = json['customThumbnail'];
+    if (custom is Map) {
+      final cid = text(custom['id']);
+      final cname = text(custom['name']);
+      if (cid.isNotEmpty && cname.isNotEmpty) {
+        return '$iwaraMediaUrl/image/thumbnail/$cid/$cname';
+      }
+    }
+    final fid = text(fileMap['id']);
+    if (fid.isEmpty) return '';
+    final rawThumb = json['thumbnail'];
+    final idx = rawThumb is num ? rawThumb.toInt() : 0;
+    final padded = idx.clamp(0, 99).toString().padLeft(2, '0');
+    return '$iwaraMediaUrl/image/thumbnail/$fid/thumbnail-$padded.jpg';
+  }
+
   static IwaraVideoBrief brief(Map<String, dynamic> json) {
     final id = text(json['id']);
     if (!isIwaraId(id)) throw const FormatException('Invalid Iwara video id');
     final title = text(json['title']);
     if (title.isEmpty) throw const FormatException('Missing Iwara video title');
     final file = json['file'];
-    final fileMap = file is Map ? Map<String, dynamic>.from(file) : const <String, dynamic>{};
+    final fileMap = file is Map
+        ? Map<String, dynamic>.from(file)
+        : const <String, dynamic>{};
     final user = json['user'];
-    final userMap = user is Map ? Map<String, dynamic>.from(user) : const <String, dynamic>{};
+    final userMap = user is Map
+        ? Map<String, dynamic>.from(user)
+        : const <String, dynamic>{};
     return IwaraVideoBrief(
       title: title,
-      cover: iwaraPoster(text(fileMap['id'])),
+      cover: _poster(json, fileMap),
       id: id,
       duration: formatDuration(fileMap['duration']),
       info: formatDate(json['createdAt']),
@@ -162,7 +186,8 @@ class IwaraParser {
     final videos = <IwaraVideoBrief>[];
     final seen = <String>{};
     for (final item in results) {
-      final value = item is Map ? (item['video'] is Map ? item['video'] : item) : null;
+      final value =
+          item is Map ? (item['video'] is Map ? item['video'] : item) : null;
       if (value is! Map) continue;
       try {
         final video = brief(Map<String, dynamic>.from(value));
@@ -185,10 +210,15 @@ class IwaraParser {
     }
     final fileId = uri.pathSegments.where((part) => part.isNotEmpty).lastOrNull;
     final expires = uri.queryParameters['expires'];
-    if (fileId == null || fileId.isEmpty || expires == null || expires.isEmpty) {
+    if (fileId == null ||
+        fileId.isEmpty ||
+        expires == null ||
+        expires.isEmpty) {
       return null;
     }
-    return sha1.convert(utf8.encode('${fileId}_${expires}_$_mediaSalt')).toString();
+    return sha1
+        .convert(utf8.encode('${fileId}_${expires}_$_mediaSalt'))
+        .toString();
   }
 
   /// Parses the source list returned by a signed `fileUrl` request.
@@ -200,15 +230,17 @@ class IwaraParser {
       if (item is! Map) continue;
       final map = Map<String, dynamic>.from(item);
       final src = map['src'];
-      final srcMap =
-          src is Map ? Map<String, dynamic>.from(src) : const <String, dynamic>{};
+      final srcMap = src is Map
+          ? Map<String, dynamic>.from(src)
+          : const <String, dynamic>{};
       final url = _mediaUrl(srcMap['view'] ?? srcMap['download']);
       if (url.isEmpty) continue;
       final name = text(map['name']);
       final label = name.isEmpty ? 'Source' : name;
       streams.add(VideoStream(label, url));
     }
-    if (streams.isEmpty) throw const FormatException('No playable Iwara stream');
+    if (streams.isEmpty)
+      throw const FormatException('No playable Iwara stream');
     // The API orders variants from best to worst; keeping that order lets the
     // shared player pick a sane default without inventing a height for
     // non-numeric labels such as "Source".
@@ -226,9 +258,13 @@ class IwaraParser {
     final title = text(json['title']);
     if (title.isEmpty) throw const FormatException('Missing Iwara video title');
     final file = json['file'];
-    final fileMap = file is Map ? Map<String, dynamic>.from(file) : const <String, dynamic>{};
+    final fileMap = file is Map
+        ? Map<String, dynamic>.from(file)
+        : const <String, dynamic>{};
     final user = json['user'];
-    final userMap = user is Map ? Map<String, dynamic>.from(user) : const <String, dynamic>{};
+    final userMap = user is Map
+        ? Map<String, dynamic>.from(user)
+        : const <String, dynamic>{};
     final tags = <IwaraLink>[];
     final seenTags = <String>{};
     if (json['tags'] is List) {

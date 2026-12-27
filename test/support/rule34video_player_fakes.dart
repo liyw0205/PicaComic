@@ -47,6 +47,7 @@ class FakeR34Platform extends VideoPlayerPlatform {
   final paused = <int>[];
   final seeks = <(int, Duration)>[];
   final speeds = <(int, double)>[];
+  final volumes = <(int, double)>[];
   final positions = <int, Duration>{};
   final events = <int, StreamController<VideoEvent>>{};
   Future<int?> Function()? createLoader;
@@ -94,7 +95,8 @@ class FakeR34Platform extends VideoPlayerPlatform {
   @override
   Future<void> setLooping(int playerId, bool looping) async {}
   @override
-  Future<void> setVolume(int playerId, double volume) async {}
+  Future<void> setVolume(int playerId, double volume) async =>
+      volumes.add((playerId, volume));
   @override
   Future<void> setPreventsDisplaySleepDuringVideoPlayback(
       int playerId, bool value) async {}

@@ -4,6 +4,7 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/history_display_settings.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/download.dart';
 import 'accounts_page.dart';
 import 'package:pica_comic/pages/download_page.dart';
@@ -39,15 +40,8 @@ class MePage extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Column(
               children: [
-                const SizedBox(
-                  height: 12,
-                ),
-                buildHistory(context),
                 const SizedBox(height: 12),
-                buildHistory(context, browsing: true),
-                const SizedBox(height: 12),
-                const FollowUpdatesTile(),
-                if (LocalLibrary.supported) const LocalLibraryTile(),
+                // Account, downloads, image favorites and tools first
                 if (shouldShowTwoPanel)
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -55,30 +49,18 @@ class MePage extends StatelessWidget {
                       Expanded(
                         child: Column(
                           children: [
-                            const SizedBox(
-                              height: 12,
-                            ),
                             buildAccount(width),
-                            const SizedBox(
-                              height: 12,
-                            ),
+                            const SizedBox(height: 12),
                             buildDownload(context, width),
                           ],
                         ),
                       ),
-                      const SizedBox(
-                        width: 12,
-                      ),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           children: [
-                            const SizedBox(
-                              height: 12,
-                            ),
                             buildImageFavorite(context, width),
-                            const SizedBox(
-                              height: 12,
-                            ),
+                            const SizedBox(height: 12),
                             buildTools(width),
                           ],
                         ),
@@ -86,23 +68,26 @@ class MePage extends StatelessWidget {
                     ],
                   )
                 else ...[
-                  const SizedBox(
-                    height: 12,
-                  ),
                   buildAccount(width),
-                  const SizedBox(
-                    height: 12,
-                  ),
+                  const SizedBox(height: 12),
                   buildDownload(context, width),
-                  const SizedBox(
-                    height: 12,
-                  ),
+                  const SizedBox(height: 12),
                   buildImageFavorite(context, width),
-                  const SizedBox(
-                    height: 12,
-                  ),
+                  const SizedBox(height: 12),
                   buildTools(width),
                 ],
+                const SizedBox(height: 12),
+                // Follow/favorites updates and local library below Tools
+                const FollowUpdatesTile(),
+                if (LocalLibrary.supported) ...[
+                  const SizedBox(height: 12),
+                  const LocalLibraryTile(),
+                ],
+                // Browsing history and history below local library
+                const SizedBox(height: 12),
+                buildHistory(context, browsing: true),
+                const SizedBox(height: 12),
+                buildHistory(context),
               ],
             ),
           );
@@ -154,17 +139,19 @@ class MePage extends StatelessWidget {
                         scrollDirection: Axis.horizontal,
                         itemCount: history.length,
                         itemBuilder: (context, index) {
+                          final entry = history[index];
+                          final videoKey = sourceKeyForId(entry.type.value);
                           return InkWell(
-                            key: ValueKey((
-                              browsing,
-                              history[index].type.value,
-                              history[index].target
-                            )),
-                            onTap: () =>
-                                toComicPageWithHistory(context, history[index]),
+                            key: ValueKey(
+                                (browsing, entry.type.value, entry.target)),
+                            onTap: () => toComicPageWithHistory(context, entry),
                             borderRadius: BorderRadius.circular(8),
                             child: Container(
-                              width: text ? 240 : 96,
+                              width: text
+                                  ? 240
+                                  : videoKey == null
+                                      ? 96
+                                      : height * 16 / 9,
                               height: height,
                               margin: const EdgeInsets.symmetric(horizontal: 8),
                               decoration: BoxDecoration(
@@ -177,24 +164,8 @@ class MePage extends StatelessWidget {
                               ),
                               clipBehavior: Clip.antiAlias,
                               child: text
-                                  ? _historyText(
-                                      context, history[index], browsing)
-                                  : history[index].cover.isEmpty
-                                      ? const Center(
-                                          child: Icon(Icons.menu_book_outlined))
-                                      : AnimatedImage(
-                                          image: CachedImageProvider(
-                                            history[index].cover,
-                                            sourceKey: history[index]
-                                                .type
-                                                .comicSource
-                                                ?.key,
-                                          ),
-                                          width: 96,
-                                          height: 128,
-                                          fit: BoxFit.cover,
-                                          filterQuality: FilterQuality.medium,
-                                        ),
+                                  ? _historyText(context, entry, browsing)
+                                  : _historyCover(entry, videoKey),
                             ),
                           );
                         },
@@ -208,6 +179,20 @@ class MePage extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Widget _historyCover(History entry, String? videoKey) {
+    if (entry.cover.isEmpty) {
+      return Center(
+          child: Icon(videoKey == null
+              ? Icons.menu_book_outlined
+              : Icons.movie_outlined));
+    }
+    final image = CachedImageProvider(entry.cover,
+        sourceKey: videoKey ?? entry.type.comicSource?.key);
+    if (videoKey != null) return VideoCover(image: image);
+    return AnimatedImage(
+        image: image, width: 96, height: 128, fit: BoxFit.cover);
   }
 
   Widget _historyText(BuildContext context, History history, bool browsing) {

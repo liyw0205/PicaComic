@@ -181,13 +181,16 @@ void main() {
     expect(network.requests, 0);
     expect(find.text('Prestige'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('刷新当前分类'));
+    // Refresh icon removed from MissAV category header; pull-to-refresh is used.
+    await tester.drag(find.byType(ListView), const Offset(0, 300));
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
     expect(network.requests, 1);
     expect(find.text('Studio Example'), findsOneWidget);
     expect(find.text('Prestige'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('刷新当前分类'));
+    await tester.drag(find.byType(ListView), const Offset(0, 300));
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
     expect(network.requests, 2);
     expect(find.text('Studio Example'), findsOneWidget);
@@ -558,17 +561,17 @@ void main() {
       expect(find.byType(DropdownButton<String>), findsNothing);
       expect(find.byType(ChoiceChip), findsNothing);
       expect(find.byKey(const Key('missav-navigation-menu')), findsOneWidget);
-      expect(
-          tester.getCenter(find.byKey(const Key('missav-navigation-menu'))).dy,
-          closeTo(
-              tester.getCenter(find.byKey(const Key('missav-refresh'))).dy, 2));
       expect(find.textContaining('已加载'), findsNothing);
       await tester.tap(find.byKey(const Key('missav-navigation-menu')));
       await tester.pumpAndSettle();
-      expect(find.text('主页'), findsOneWidget);
+      expect(find.text('主页'), findsWidgets);
+      // Inline items are shown outside; popup only shows remaining items.
       expect(find.text('最近更新'), findsOneWidget);
-      expect(find.text('最新发布'), findsOneWidget);
-      expect(find.text('无码流出'), findsOneWidget);
+      final gridTexts = find.byType(GridView);
+      expect(find.descendant(of: gridTexts, matching: find.text('最近更新')),
+          findsNothing);
+      expect(find.descendant(of: gridTexts, matching: find.text('无码流出')),
+          findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   }
@@ -582,11 +585,10 @@ void main() {
         theme: ThemeData(splashFactory: NoSplash.splashFactory),
         home: MissAvBrowsePage(network: network)));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('missav-navigation-menu')));
+    // 最近更新 is directly visible as an inline tab; tapping it switches section.
+    expect(find.text('最近更新'), findsOneWidget);
+    await tester.tap(find.text('最近更新'));
     await tester.pumpAndSettle();
-    final updates = find.text('最近更新');
-    await tester.ensureVisible(updates);
-    await tester.tap(updates);
     await tester.pumpAndSettle();
     final body = tester.widget<MissAvBrowseBody>(find.byType(MissAvBrowseBody));
     expect(body.path, '/cn/new');
@@ -774,7 +776,9 @@ void main() {
     expect(requestsAfterRefresh, 1);
     expect(writes, 1);
     expect(find.text('已收藏'), findsOneWidget);
-    expect(tester.widget<InkWell>(favorite).onTap, isNull);
+    final saveButton = tester.widget<ButtonStyleButton>(find.descendant(
+        of: favorite, matching: find.bySubtype<ButtonStyleButton>()));
+    expect(saveButton.onPressed, isNull);
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(tester.takeException(), isNull);
   });

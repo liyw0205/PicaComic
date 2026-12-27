@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -7,12 +8,58 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
+import 'package:pica_comic/foundation/data_maintenance.dart';
+import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/reader_settings.dart';
+import 'package:pica_comic/foundation/secret_store.dart';
+import 'package:pica_comic/network/sync_transport.dart';
+import 'package:pica_comic/network/webdav.dart';
+import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/pages/main_page.dart';
+import 'package:pica_comic/pages/category_page.dart';
+import 'package:pica_comic/pages/explore_page.dart';
+import 'package:pica_comic/pages/favorites/main_favorites_page.dart';
+import 'package:pica_comic/pages/me_page.dart';
 import 'package:pica_comic/pages/settings/settings_page.dart';
 import 'package:pica_comic/pages/settings/app_files_page.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _StallingSyncTransport implements SyncTransport {
+  _StallingSyncTransport(this.gate);
+
+  final Future<void> gate;
+
+  @override
+  Future<List<String>> list() async {
+    await gate;
+    return const [];
+  }
+
+  @override
+  Future<String> readText(String name) async => throw StateError('unused');
+
+  @override
+  Future<void> download(String name, String destination) async {}
+
+  @override
+  Future<void> upload(String source, String name) async {}
+
+  @override
+  Future<void> writeText(String name, String text) async {}
+
+  @override
+  Future<SyncPointer> pointer() async => const SyncPointer(null);
+
+  @override
+  Future<bool> compareAndSetPointer(SyncPointer previous, String text) async =>
+      true;
+
+  @override
+  void close() {}
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -38,6 +85,8 @@ void main() {
     await favorites.init(
         databasePath: '${root.path}/favorites.db', importLegacy: false);
     LocalFavoritesManager.cache = favorites;
+    await HistoryManager()
+        .init(databasePath: '${root.path}/history.db', importLegacy: false);
   });
 
   tearDownAll(() async {
@@ -84,12 +133,208 @@ void main() {
     expect(searchSettings('missing', entries: const [entry]), isEmpty);
   });
 
+  test('old settings values keep their original page after the tabs move',
+      () async {
+    // Historical settings[23]: 0=我, 1=收藏, 2=探索, 3=分类 (and 4=设置).
+    for (final (id, tab) in [
+      ('0', MainTab.me),
+      ('1', MainTab.favorites),
+      ('2', MainTab.explore),
+      ('3', MainTab.category),
+      ('4', MainTab.settings),
+    ]) {
+      final legacy = Appdata().settings..[23] = id;
+      await appdata.readDataFromJson({'settings': legacy}, persist: false);
+      expect(appdata.initialTab, tab);
+      expect(appdata.settings[23], id);
+    }
+  });
+
+  test(
+      'settings[23] round-trips from disk and defaults only new installs to explore',
+      () async {
+    final data = Appdata();
+    expect(data.initialTab, MainTab.explore);
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    for (final (id, tab) in [
+      ('0', MainTab.me),
+      ('1', MainTab.favorites),
+      ('3', MainTab.category),
+    ]) {
+      final legacy = Appdata().settings..[23] = id;
+      await File('${root.path}/settings.bak').writeAsString(jsonEncode(legacy));
+      await File('${root.path}/settings').writeAsString(jsonEncode(legacy));
+      final loaded = Appdata()..settings[23] = '2';
+      await loaded.readSettings(prefs);
+      expect(loaded.settings[23], id);
+      expect(loaded.initialTab, tab);
+    }
+    for (final name in ['settings', 'settings.bak']) {
+      final file = File('${root.path}/$name');
+      if (await file.exists()) await file.delete();
+    }
+  });
+
+  test('slow or failing WebDAV upload never blocks local settings writes',
+      () async {
+    SecretStoreRegistry.configure(MemorySecretStore());
+    final data = appdata;
+    data.settings[45] = 'https://dav.example;;;/pica';
+    addTearDown(() {
+      data.settings[45] = '';
+      Webdav.transportFactory = WebdavSyncTransport.new;
+    });
+
+    final gate = Completer<void>();
+    final transport = _StallingSyncTransport(gate.future);
+    var factories = 0;
+    Webdav.transportFactory = (_) {
+      factories++;
+      return transport;
+    };
+    data.settings[25] = '1';
+    await data.updateSettings().timeout(const Duration(seconds: 3));
+    await data.waitForSettingsWrites();
+    var saved = jsonDecode(await File('${root.path}/settings').readAsString())
+        as List<dynamic>;
+    expect(saved[25], '1');
+    expect(factories, 0, reason: 'WebDAV upload must be debounced');
+    data.scheduleSettingsSync(delay: const Duration(milliseconds: 50));
+    data.scheduleSettingsSync(delay: const Duration(milliseconds: 80));
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(factories, 1, reason: 'debounced calls must coalesce into one sync');
+
+    // A second toggle while the first upload is still hanging still resolves.
+    data.settings[25] = '0';
+    await data.updateSettings().timeout(const Duration(seconds: 1));
+    await data.waitForSettingsWrites();
+    saved = jsonDecode(await File('${root.path}/settings').readAsString())
+        as List<dynamic>;
+    expect(saved[25], '0');
+
+    // Release the stalled transport with an error; background sync swallows it.
+    gate.completeError(StateError('slow webdav offline'));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await DataMaintenance.waitForIdle();
+  });
+
+  testWidgets('MainPage opens the tab saved by each legacy settings[23] value',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final oldFirstUse = List<String>.from(appdata.firstUse);
+    final oldSettings = List<String>.from(appdata.settings);
+    addTearDown(() {
+      appdata.firstUse.setAll(0, oldFirstUse);
+      appdata.settings.setAll(0, oldSettings);
+    });
+    appdata.firstUse[3] = '1';
+    appdata.settings[2] = '0';
+    appdata.settings[61] = '0';
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 720);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    for (final (String id, Type pageType) in [
+      ('0', MePage),
+      ('1', FavoritesPage),
+      ('2', ExplorePage),
+      ('3', AllCategoryPage),
+      ('4', SettingsPage),
+    ]) {
+      appdata.settings[23] = id;
+      await tester.pumpWidget(MaterialApp(
+        key: ValueKey(id),
+        navigatorKey: App.navigatorKey,
+        home: const MainPage(),
+      ));
+      await tester.pump();
+      // Drain the 250 ms top/bottom bar animation started in initState.
+      await tester.pump(const Duration(milliseconds: 300));
+      final pane = tester.state(find.byType(NaviPane)) as NaviPaneState;
+      expect(pane.currentPage, appdata.initialTab.index);
+      expect(find.byType(pageType), findsOneWidget,
+          reason: 'settings[23]=$id should open $pageType');
+      // Bottom order: me, favorites, explore, category, settings; settings
+      // gear is next to download on non-settings tabs and hidden on settings.
+      final bottomLabels = [
+        for (var i = 0; i < 5; i++)
+          tester
+              .widgetList<Semantics>(find.descendant(
+                  of: find.byKey(Key('bottom-pane-$i')),
+                  matching: find.byType(Semantics)))
+              .map((w) => w.properties.label)
+              .firstWhere((label) => label != null)
+      ];
+      expect(bottomLabels, ['我', '收藏', '探索', '分类', '设置']);
+      final settingsAction =
+          find.widgetWithIcon(IconButton, Icons.settings_outlined);
+      if (id == '4') {
+        expect(settingsAction, findsNothing);
+      } else {
+        expect(settingsAction, findsOneWidget);
+        final downloadRight = tester
+            .getTopRight(
+                find.widgetWithIcon(IconButton, Icons.download_outlined))
+            .dx;
+        expect(tester.getTopLeft(settingsAction).dx,
+            greaterThanOrEqualTo(downloadRight - 1));
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    }
+  });
+
+  testWidgets('initial page menu saves the chosen tab across restarts',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    addTearDown(() async {
+      for (final name in ['settings', 'settings.bak']) {
+        final file = File('${root.path}/$name');
+        if (await file.exists()) await file.delete();
+      }
+    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 720);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: App.navigatorKey,
+      home: const SettingsPage(initialPage: 0),
+    ));
+    await tester.pumpAndSettle();
+    final tile = find.widgetWithText(ListTile, '初始页面');
+    expect(
+        find.descendant(of: tile, matching: find.text('探索')), findsOneWidget);
+    for (final (label, tab) in [
+      ('分类', MainTab.category),
+      ('设置', MainTab.settings)
+    ]) {
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.widgetWithText(PopupMenuItem<int>, label));
+        await appdata.waitForSettingsWrites();
+        final prefs = await SharedPreferences.getInstance();
+        final loaded = Appdata();
+        await loaded.readSettings(prefs);
+        expect(loaded.initialTab, tab);
+      });
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: tile, matching: find.text(label)),
+          findsOneWidget);
+    }
+  });
+
   test('application files has a real app/data search target', () {
     for (final query in ['应用文件', '占用统计', 'files']) {
       final result =
           searchSettings(query, entries: settingsSearchIndexForTesting)
               .singleWhere((entry) => entry.title == '应用文件');
-      expect(result.category, 5);
+      expect(result.category, 6);
       expect(result.section, '数据');
     }
   });
@@ -100,7 +345,7 @@ void main() {
     await tester.runAsync(() =>
         File('${root.path}/settings').writeAsString('synthetic settings'));
     await tester
-        .pumpWidget(const MaterialApp(home: SettingsPage(initialPage: 5)));
+        .pumpWidget(const MaterialApp(home: SettingsPage(initialPage: 6)));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('应用文件'));
     await tester.pumpAndSettle();
@@ -133,6 +378,45 @@ void main() {
         await tester
             .runAsync(() => File('${root.path}/settings').readAsString()),
         'synthetic settings');
+  });
+
+  test('data management category sits above APP and owns the four data actions',
+      () {
+    expect(settingsSearchCategories[5], '数据管理');
+    expect(settingsSearchCategories[6], 'APP');
+    for (final title in ['删除所有数据', '导出用户数据', '导入用户数据', 'WebDAV 数据同步']) {
+      final result =
+          searchSettings(title, entries: settingsSearchIndexForTesting);
+      expect(result.where((e) => e.category == 5), hasLength(1), reason: title);
+      expect(result.where((e) => e.title == title && e.category == 6), isEmpty);
+    }
+  });
+
+  testWidgets(
+      'APP page hides data transfer buttons while Data Management shows them',
+      (tester) async {
+    tester.view.physicalSize = const Size(900, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(MaterialApp(
+        home: SettingsPage(key: const ValueKey('app-tab'), initialPage: 6)));
+    await tester.pumpAndSettle();
+    for (final title in ['删除所有数据', '导出用户数据', '导入用户数据', 'WebDAV 数据同步']) {
+      expect(find.text(title), findsNothing,
+          reason: 'APP should not show $title');
+    }
+    expect(find.text('应用文件'), findsOneWidget);
+
+    await tester.pumpWidget(MaterialApp(
+        home: SettingsPage(key: const ValueKey('data-tab'), initialPage: 5)));
+    await tester.pumpAndSettle();
+    for (final title in ['删除所有数据', '导出用户数据', '导入用户数据', 'WebDAV 数据同步']) {
+      expect(find.text(title), findsOneWidget,
+          reason: 'Data management should show $title');
+    }
+    expect(tester.takeException(), isNull);
   });
 
   test('duplicate target occurrence follows currently available settings', () {
@@ -393,7 +677,7 @@ void main() {
         find.byKey(const ValueKey('settings-search-field')), '已加载评论');
     await tester.pumpAndSettle();
     final result =
-        find.byKey(const ValueKey('settings-search-5-null-自动保存评论-0'));
+        find.byKey(const ValueKey('settings-search-6-null-自动保存评论-0'));
     expect(result, findsOneWidget);
     final label = find.descendant(
         of: result, matching: find.text('Automatically save comments'));
@@ -487,4 +771,157 @@ void main() {
     expect(rect.top, greaterThanOrEqualTo(0));
     expect(rect.bottom, lessThan(tester.view.physicalSize.height));
   });
+
+  testWidgets(
+      'WebDAV dialog saves settings without forcing upload and hides password',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final previousSettings = List<String>.from(appdata.settings);
+    addTearDown(() {
+      appdata.settings.setAll(0, previousSettings);
+    });
+    appdata.settings[45] = '';
+
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () => unawaited(syncDataSettings(context)),
+            child: const Text('open-webdav'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open-webdav'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+
+    expect(find.text('WebDAV 数据同步'), findsOneWidget);
+    expect(find.byKey(const Key('webdav-save-button')), findsOneWidget);
+    expect(find.byKey(const Key('webdav-upload-button')), findsOneWidget);
+    expect(find.byKey(const Key('webdav-download-button')), findsOneWidget);
+
+    // Password field is obscured by default and toggled by visibility icon.
+    TextField pwdField = tester
+        .widget<TextField>(find.byKey(const Key('webdav-password-field')));
+    expect(pwdField.obscureText, isTrue);
+
+    // Invalid URL scheme is rejected with inline message and dialog stays open.
+    await tester.enterText(
+        find.byKey(const Key('webdav-url-field')), 'ftp://bad.example');
+    await tester.tap(find.byKey(const Key('webdav-save-button')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('http://'), findsWidgets);
+    expect(find.text('WebDAV 数据同步'), findsOneWidget);
+
+    // Leaving URL empty saves without network and closes the dialog.
+    await tester.runAsync(() async {
+      await tester.enterText(find.byKey(const Key('webdav-url-field')), '');
+      await tester.tap(find.byKey(const Key('webdav-save-button')));
+      for (var i = 0; i < 40; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await tester.pump();
+        if (find.text('WebDAV 数据同步').evaluate().isEmpty) break;
+      }
+    });
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('WebDAV 数据同步'), findsNothing);
+    expect(appdata.settings[45], '');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'favorites bottom tab supports long-press shortcuts to open folder picker',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final oldFirstUse = List<String>.from(appdata.firstUse);
+    final oldSettings = List<String>.from(appdata.settings);
+    addTearDown(() {
+      appdata.firstUse.setAll(0, oldFirstUse);
+      appdata.settings.setAll(0, oldSettings);
+    });
+    appdata.firstUse[3] = '1';
+    appdata.settings[2] = '0';
+    appdata.settings[23] = '0';
+    appdata.settings[61] = '0';
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 720);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(MaterialApp(
+      key: const ValueKey('fav-long-press'),
+      navigatorKey: App.navigatorKey,
+      home: const MainPage(),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // Bottom index 1 is favorites in [我, 收藏, 探索, 分类, 设置].
+    await tester.longPress(find.byKey(const Key('bottom-pane-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('选择收藏夹'), findsOneWidget);
+
+    // Close the popup via its close action so no folder database is required.
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.close).last);
+    await tester.pumpAndSettle();
+    expect(find.text('选择收藏夹'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'WebDAV lightning button tests connection with timeout and closes transport',
+      (tester) async {
+    final previousFactory = Webdav.transportFactory;
+    final transport = _FakeTestTransport();
+    Webdav.transportFactory = (_) => transport;
+    addTearDown(() {
+      Webdav.transportFactory = previousFactory;
+    });
+
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () => unawaited(syncDataSettings(context)),
+            child: const Text('open-webdav-test'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open-webdav-test'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+        find.byKey(const Key('webdav-url-field')), 'https://dav.example.com/');
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const Key('webdav-test-button')));
+      await tester.pump();
+      expect(transport.listCalls, 1);
+      await Future<void>.delayed(const Duration(milliseconds: 2700));
+      await tester.pump();
+    });
+    expect(transport.closed, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+}
+
+class _FakeTestTransport extends _StallingSyncTransport {
+  _FakeTestTransport() : super(Future.value());
+
+  int listCalls = 0;
+  bool closed = false;
+
+  @override
+  Future<List<String>> list() async {
+    listCalls++;
+    return const [];
+  }
+
+  @override
+  void close() {
+    closed = true;
+  }
 }

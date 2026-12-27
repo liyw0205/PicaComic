@@ -6,6 +6,7 @@ const settingsSearchCategories = [
   "阅读",
   "外观",
   "本地收藏",
+  "数据管理",
   "APP",
   "网络",
   "关于",
@@ -338,86 +339,86 @@ final _settingsSearchIndex = <SettingsSearchEntry>[
   const SettingsSearchEntry(title: "点击漫画时", category: 4),
   const SettingsSearchEntry(title: "下拉更新拉取页数", category: 4),
 
+  // Data management (above APP)
+  const SettingsSearchEntry(title: "WebDAV 数据同步", category: 5, keywords: ["数据同步", "WebDAV", "备份"]),
+  const SettingsSearchEntry(title: "导出用户数据", category: 5),
+  const SettingsSearchEntry(title: "导入用户数据", category: 5),
+  const SettingsSearchEntry(title: "删除所有数据", category: 5),
+
   // App
   const SettingsSearchEntry(
-      title: "Logs", category: 5, keywords: ["日志", "log"]),
+      title: "Logs", category: 6, keywords: ["日志", "log"]),
   const SettingsSearchEntry(
     title: "MCP 调试",
-    category: 5,
+    category: 6,
     keywords: ["mcp", "webview", "调试", "开发者"],
     targetKey: Key("mcp-debug-setting"),
   ),
-  const SettingsSearchEntry(title: "检查更新", category: 5, keywords: ["版本"]),
-  const SettingsSearchEntry(title: "版本历史", category: 5, keywords: ["更新日志"]),
-  const SettingsSearchEntry(title: "启动时检查更新", category: 5),
+  const SettingsSearchEntry(title: "检查更新", category: 6, keywords: ["版本"]),
+  const SettingsSearchEntry(title: "版本历史", category: 6, keywords: ["更新日志"]),
+  const SettingsSearchEntry(title: "启动时检查更新", category: 6),
   const SettingsSearchEntry(
     title: '应用文件',
-    category: 5,
+    category: 6,
     section: '数据',
     keywords: ['文件管理', '目录', '占用统计', '存储', 'files', 'storage'],
   ),
   const SettingsSearchEntry(
     title: "自动保存评论",
-    category: 5,
+    category: 6,
     keywords: ["已加载评论", "离线评论", "评论快照"],
   ),
   SettingsSearchEntry(
     title: "设置下载目录",
-    category: 5,
+    category: 6,
     isAvailable: () => App.isDesktop || App.isAndroid,
   ),
-  const SettingsSearchEntry(title: "缓存大小限制", category: 5, keywords: ["缓存"]),
-  const SettingsSearchEntry(title: "清除缓存", category: 5),
+  const SettingsSearchEntry(title: "缓存大小限制", category: 6, keywords: ["缓存"]),
+  const SettingsSearchEntry(title: "清除缓存", category: 6),
   SettingsSearchEntry(
-      title: "清理下载残留", category: 5, keywords: ["分片", "临时文件", "残留"]),
+      title: "清理下载残留", category: 6, keywords: ["分片", "临时文件", "残留"]),
   SettingsSearchEntry(
-      title: "仅在 Wi-Fi 下下载", category: 5, keywords: ["Wi-Fi", "流量", "网络"]),
+      title: "仅在 Wi-Fi 下下载", category: 6, keywords: ["Wi-Fi", "流量", "网络"]),
   SettingsSearchEntry(
-      title: "单个下载失败不暂停队列", category: 5, keywords: ["下载失败", "继续下载", "队列"]),
-
-  const SettingsSearchEntry(title: "删除所有数据", category: 5),
-  const SettingsSearchEntry(title: "导出用户数据", category: 5),
-  const SettingsSearchEntry(title: "导入用户数据", category: 5),
-  const SettingsSearchEntry(
-      title: "数据同步", category: 5, keywords: ["WebDAV", "备份"]),
+      title: "单个下载失败不暂停队列", category: 6, keywords: ["下载失败", "继续下载", "队列"]),
   SettingsSearchEntry(
     title: "阻止屏幕截图",
-    category: 5,
+    category: 6,
     isAvailable: () => App.isAndroid,
   ),
   const SettingsSearchEntry(
-      title: "需要身份验证", category: 5, keywords: ["生物识别", "密码"]),
-  const SettingsSearchEntry(title: "语言", category: 5, keywords: ["language"]),
-  const SettingsSearchEntry(title: "下载并行", category: 5, keywords: ["并发", "线程"]),
+      title: "需要身份验证", category: 6, keywords: ["生物识别", "密码"]),
+  const SettingsSearchEntry(title: "语言", category: 6, keywords: ["language"]),
+  const SettingsSearchEntry(title: "下载并行", category: 6, keywords: ["并发", "线程"]),
   SettingsSearchEntry(
     title: "应用链接",
-    category: 5,
+    category: 6,
     isAvailable: () => App.isAndroid,
   ),
   SettingsSearchEntry(
     title: "Debug",
-    category: 5,
+    category: 6,
     keywords: ["调试"],
     isAvailable: () => kDebugMode,
   ),
 
   // Network
   const SettingsSearchEntry(
-      title: "设置代理", category: 6, keywords: ["HTTP", "SOCKS5"]),
+      title: "设置代理", category: 7, keywords: ["HTTP", "SOCKS5"]),
   const SettingsSearchEntry(
-      title: "源健康自检", category: 6, keywords: ["检测", "视频源"]),
+      title: "源健康自检", category: 7, keywords: ["检测", "视频源"]),
   const SettingsSearchEntry(
-      title: "VPN自动切换", category: 6, keywords: ["代理", "VPN"]),
+      title: "VPN自动切换", category: 7, keywords: ["代理", "VPN"]),
   const SettingsSearchEntry(
-      title: "启用", category: 6, section: "Hosts", keywords: ["hosts"]),
+      title: "启用", category: 7, section: "Hosts", keywords: ["hosts"]),
   const SettingsSearchEntry(
-      title: "规则", category: 6, section: "Hosts", keywords: ["hosts", "rule"]),
+      title: "规则", category: 7, section: "Hosts", keywords: ["hosts", "rule"]),
 
   // About
   const SettingsSearchEntry(
-      title: "项目地址", category: 7, keywords: ["GitHub", "源码"]),
+      title: "项目地址", category: 8, keywords: ["GitHub", "源码"]),
   const SettingsSearchEntry(
-      title: "问题反馈 (Github)", category: 7, keywords: ["issue", "反馈"]),
+      title: "问题反馈 (Github)", category: 8, keywords: ["issue", "反馈"]),
 ];
 
 @visibleForTesting

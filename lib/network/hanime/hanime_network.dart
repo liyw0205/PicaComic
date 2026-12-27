@@ -186,6 +186,25 @@ class HanimeNetwork implements VideoPlaybackSource {
     }
   }
 
+  /// Latest uploads from authors the user subscribes to (`/subscriptions`).
+  Future<Res<List<HanimeVideoBrief>>> getSubscriptions(int page) async {
+    final uri = Uri.parse('$hanimeBaseUrl/subscriptions')
+        .replace(queryParameters: page > 1 ? {'page': '$page'} : null);
+    final response = await _requestBody(uri, null);
+    if (response.error) return Res.fromErrorRes(response);
+    try {
+      final (videos, last) = HanimeParser.subscriptionsList(response.data, uri);
+      final current = int.tryParse(uri.queryParameters['page'] ?? '') ?? 1;
+      return Res(videos, subData: videos.isEmpty ? current : last);
+    } on FormatException catch (error) {
+      return Res.error(error.message == 'Login required'
+          ? '请先登录 Hanime 账号'
+          : 'Hanime 页面数据异常，请刷新重试');
+    } catch (e) {
+      return Res.error('Hanime 页面数据异常，请刷新重试');
+    }
+  }
+
   Future<Res<List<HanimeVideoBrief>>> getFavorites(int page) async {
     if (page < 1) return const Res.error('Invalid page');
     final userId = _source?.data['account'];

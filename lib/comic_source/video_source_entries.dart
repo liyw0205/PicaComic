@@ -1,7 +1,7 @@
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 
-const _videoSourcePageEntriesVersion = 2;
+const _videoSourcePageEntriesVersion = 3;
 
 /// Adds the source's page entries to the current settings without persisting.
 ///

@@ -35,36 +35,34 @@ class _HanimeBrowsePageState extends State<HanimeBrowsePage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-      body: SafeArea(
+        body: SafeArea(
           bottom: false,
           child: HanimeResults(
-              network: _network,
-              keyword: widget.keyword,
-              genre: _genre,
-              sort: _sort,
-              tag: widget.tag,
-              toolbarLeading: Row(mainAxisSize: MainAxisSize.min, children: [
-                if (ModalRoute.of(context)?.canPop == true) const BackButton(),
-                VideoSourceExpandMenu<String>(
-                    key: const Key('hanime-navigation-menu'),
-                    label: '分类',
-                    options: hanimeGenres,
-                    selected: _genre,
-                    onSelected: (value) => setState(() => _genre = value)),
-              ]),
-              toolbarActions: VideoSourceFiltersMenu(
-                  key: const Key('hanime-filters'),
-                  label: '筛选',
-                  children: [
-                    VideoSourceFilterButton<String>(
-                        key: const Key('hanime-sort'),
-                        label: '排序',
-                        icon: Icons.sort,
-                        value: _sort,
-                        options: const {'': '默认排序', ...hanimeSorts},
-                        onSelected: (value) => setState(() => _sort = value)),
-                  ]),
-              header: const SliverToBoxAdapter(child: SizedBox.shrink()))));
+            network: _network,
+            keyword: widget.keyword,
+            genre: _genre,
+            sort: _sort,
+            tag: widget.tag,
+            toolbarLeading: null,
+            toolbarActions: SourceQuickSelectBar<String>(
+                menuKey: const Key('hanime-navigation-menu'),
+                icon: Icons.grid_view_rounded,
+                options: hanimeGenres,
+                selected: _genre,
+                maxInline: 3,
+                onSelected: (value) => setState(() => _genre = value),
+                padding: EdgeInsets.zero,
+                trailing: VideoSourceFilterButton<String>(
+                    key: const Key('hanime-sort'),
+                    label: '排序',
+                    icon: Icons.sort,
+                    value: _sort,
+                    options: const {'': '默认排序', ...hanimeSorts},
+                    onSelected: (value) => setState(() => _sort = value))),
+            header: const SliverToBoxAdapter(child: SizedBox.shrink()),
+          ),
+        ),
+      );
 }
 
 class HanimeCategoryPage extends StatelessWidget {
@@ -72,7 +70,7 @@ class HanimeCategoryPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-      body: SafeArea(
+        body: SafeArea(
           bottom: false,
           child: ListView(children: [
             const VideoSourceHeader(title: 'Hanime 分类'),
@@ -92,7 +90,9 @@ class HanimeCategoryPage extends StatelessWidget {
                                             builder: (_) => HanimeBrowsePage(
                                                 genre: entry.key)))))
                         ]))),
-          ])));
+          ]),
+        ),
+      );
 }
 
 class HanimeResults extends StatefulWidget {
@@ -137,6 +137,7 @@ class _HanimeResultsState extends State<HanimeResults> {
           header: widget.header,
           toolbarLeading: widget.toolbarLeading,
           toolbarActions: widget.toolbarActions,
+          refreshTag: widget.keyword.isEmpty ? 'Hanime' : null,
           identity: (video) => video.id,
           visible: (video) =>
               !appdata.appSettings.fullyHideBlockedWorks ||

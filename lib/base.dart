@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:pica_comic/comic_source/comic_source.dart';
@@ -35,14 +36,34 @@ String get pathSep => Platform.pathSeparator;
 
 var downloadManager = DownloadManager();
 
+// Enum order matches the bottom navigation bar order. Stored IDs (.id) keep
+// the legacy settings[23] meaning: 0=我, 1=收藏, 2=探索, 3=分类, 4=设置.
+enum MainTab {
+  me('0', '我'),
+  favorites('1', '收藏'),
+  explore('2', '探索'),
+  category('3', '分类'),
+  settings('4', '设置');
+
+  const MainTab(this.id, this.label);
+  final String id;
+  final String label;
+}
+
 class Appdata {
   Future<void> _settingsWriteQueue = Future<void>.value();
   Future<void> _settingsWriteResult = Future<void>.value();
+  Timer? _settingsSyncTimer;
   late final List<String> _defaultSettings;
 
   Appdata() {
     _defaultSettings = List<String>.unmodifiable(settings);
   }
+
+  MainTab get initialTab => MainTab.values
+      .firstWhere((tab) => tab.id == settings[23], orElse: () => MainTab.me);
+
+  set initialTab(MainTab tab) => settings[23] = tab.id;
 
   ///搜索历史
   List<String> searchHistory = [];
@@ -76,7 +97,7 @@ class Appdata {
     "0", //20 Eh画廊站点, 1表示e-hentai, 2表示exhentai
     "111111", //21 启用的漫画源
     "", //22 下载目录, 仅Windows端, 为空表示使用App数据目录
-    "0", //23 初始页面,
+    MainTab.explore.id, //23 初始页面
     "1111111111", //24 [废弃]分类页面
     "0", //25 漫画列表显示模式
     "00", //26 已下载页面排序模式: 时间, 漫画名, 作者名, 大小
@@ -299,31 +320,49 @@ class Appdata {
   }
 
   Future<void> updateSettings([bool syncData = true]) async {
-    if (DataMaintenance.busy && !DataMaintenance.ownsScope) {
-      return DataMaintenance.run(
-          () => identical(this, appdata) ? updateSettings(syncData) : null);
-    }
-    // Capture the state at the call site. Otherwise a later UI mutation can
-    // accidentally change which settings an earlier asynchronous write saves.
     final snapshot = List<String>.unmodifiable(settings);
-    final shouldUpload = syncData && !DataMaintenance.syncSuppressed;
-    await DataMaintenance.run(() {
-      final operation =
-          _settingsWriteQueue.then((_) => _writeSettingsAtomically(snapshot));
-      _settingsWriteQueue = operation.then<void>((_) {}, onError: (_, __) {});
-      _settingsWriteResult = operation;
-      return operation;
-    });
+    // Serialize only the local file writes so two overlapping snapshots cannot
+    // interleave on disk. Do not route local writes through DataMaintenance.run:
+    // that global lock is also held by WebDAV sync for its whole network round
+    // trip, which would make settings disk writes wait on a slow remote server.
+    final operation =
+        _settingsWriteQueue.then((_) => _writeSettingsAtomically(snapshot));
+    _settingsWriteQueue = operation.then<void>((_) {}, onError: (_, __) {});
+    _settingsWriteResult = operation;
+    await operation;
     if (identical(this, appdata)) ReaderSettings.instance.restored();
-    if (syncData) DataMaintenance.recordSyncRequest();
-    // The caller must not observe a successful settings write before the
-    // requested remote publication has completed (or reported failure).
-    if (shouldUpload) await Webdav.uploadData();
+    if (syncData) {
+      DataMaintenance.recordSyncRequest();
+      if (!DataMaintenance.syncSuppressed) scheduleSettingsSync();
+    }
   }
 
   /// Wait until settings writes already requested by an import or UI update
   /// have reached disk before a dependent sync operation proceeds.
   Future<void> waitForSettingsWrites() => _settingsWriteResult;
+
+  /// Debounce remote uploads so rapid setting toggles trigger one background
+  /// sync after the local writes have landed.
+  void scheduleSettingsSync(
+      {Duration delay = const Duration(seconds: 2),
+      Duration timeout = const Duration(seconds: 30)}) {
+    if (!identical(this, appdata) || DataMaintenance.syncSuppressed) return;
+    _settingsSyncTimer?.cancel();
+    _settingsSyncTimer = Timer(delay, () {
+      _settingsSyncTimer = null;
+      unawaited(_syncSettingsToWebdav(timeout));
+    });
+  }
+
+  Future<void> _syncSettingsToWebdav(Duration timeout) async {
+    try {
+      await waitForSettingsWrites();
+      await Webdav.uploadData().timeout(timeout);
+    } catch (e, s) {
+      Log.warning('Settings',
+          'Background WebDAV sync failed: ${safeNetworkError(e)}\n$s');
+    }
+  }
 
   Future<List<String>?> _readSettingsFile(File file) async {
     if (!await file.exists()) {
@@ -426,26 +465,21 @@ class Appdata {
   }
 
   Future<void> writeData([bool sync = true]) async {
-    if (DataMaintenance.busy && !DataMaintenance.ownsScope) {
-      return DataMaintenance.run(
-          () => identical(this, appdata) ? writeData(sync) : null);
-    }
-    final shouldUpload = sync && !DataMaintenance.syncSuppressed;
-    await DataMaintenance.run(() async {
-      var s = await SharedPreferences.getInstance();
-      for (final entry in {
-        'blockingKeyword': List<String>.from(blockingKeyword),
-        'firstUse': List<String>.from(firstUse),
-        'favoriteTags': favoriteTags.toList(),
-      }.entries) {
-        if (!await s.setStringList(entry.key, entry.value)) {
-          throw FileSystemException('Failed to persist ${entry.key}');
-        }
+    var s = await SharedPreferences.getInstance();
+    for (final entry in {
+      'blockingKeyword': List<String>.from(blockingKeyword),
+      'firstUse': List<String>.from(firstUse),
+      'favoriteTags': favoriteTags.toList(),
+    }.entries) {
+      if (!await s.setStringList(entry.key, entry.value)) {
+        throw FileSystemException('Failed to persist ${entry.key}');
       }
-      await updateSettings(false);
-    });
-    if (sync) DataMaintenance.recordSyncRequest();
-    if (shouldUpload) await Webdav.uploadData();
+    }
+    await updateSettings(false);
+    if (sync) {
+      DataMaintenance.recordSyncRequest();
+      if (!DataMaintenance.syncSuppressed) scheduleSettingsSync();
+    }
   }
 
   Future<bool> readData({bool throwOnError = false}) async {
@@ -555,6 +589,8 @@ Future<void> clearAppdata() async {
     // Do not delete the files while a serialized settings write is still
     // pending; otherwise that write can resurrect the data just cleared.
     final oldAppdata = appdata;
+    oldAppdata._settingsSyncTimer?.cancel();
+    oldAppdata._settingsSyncTimer = null;
     await oldAppdata._settingsWriteQueue;
     if (Platform.isAndroid) {
       if (await File(ReaderTranslationTasks.path).exists()) {

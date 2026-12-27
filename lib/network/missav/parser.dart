@@ -215,74 +215,43 @@ class MissAvParser {
             .querySelectorAll('.video-card, article, a[href]')
             .where((e) => e.querySelector('img') != null);
     for (final card in cards) {
-      // Detail-page recommendation snapshots may split the thumbnail and
-      // its title link into sibling nodes inside an <article>.  Use that
-      // item wrapper when it contains only this thumbnail; never promote a
-      // thumbnail to a shared grid, otherwise every item would be repeated.
-      final parent = card.parent;
-      final item = parent != null &&
-              parent.querySelectorAll('.thumbnail.group').length == 1 &&
-              parent.querySelectorAll('a[href]').length <= 4
-          ? parent
-          : card;
-      final anchors = [
-        if (item.localName == 'a') item,
-        ...item.querySelectorAll('a[href]')
-      ];
-      final videoAnchors =
-          anchors.where((a) => idOf(a.attributes['href']) != null).toList();
-      if (videoAnchors.isEmpty) continue;
-      final anchor = videoAnchors.first;
+      final anchor = [
+        if (card.localName == 'a') card,
+        ...card.querySelectorAll('a[href]'),
+      ].where((a) => idOf(a.attributes['href']) != null).firstOrNull;
+      if (anchor == null) continue;
       final id = idOf(anchor.attributes['href'])!;
       if (seen.contains(id)) continue;
-      final named = videoAnchors
-          .where((a) => text(a).isNotEmpty)
-          // Duration badges are links too, but are not recommendation titles.
-          .where((a) => !RegExp(r'^(?:\d{1,2}:){1,2}\d{2}$').hasMatch(text(a)))
-          .toList();
-      final heading =
-          text(item.querySelector('.my-2, h2, h3, .title, .video-title'));
-      final title = (anchor.attributes['title'] ??
-              anchor.attributes['aria-label'] ??
-              (heading.isNotEmpty
-                  ? heading
-                  : named.isNotEmpty
-                      ? text(named.last)
-                      : ''))
-          .trim();
-      var resolvedTitle = title;
-      if (RegExp(r'^(?:\d{1,2}:){1,2}\d{2}$').hasMatch(resolvedTitle)) {
-        resolvedTitle = '';
-      }
-      // MissAV's detail recommendations put the title link beside the
-      // thumbnail. A browser snapshot may retain only the thumbnail as the
-      // selected card, so look at the nearest single-card ancestor for a
-      // named video link outside the thumbnail itself.
-      if (resolvedTitle.isEmpty) {
-        final nestedAnchors = item.querySelectorAll('a[href]').toSet();
-        for (var parent = item.parent;
-            parent != null &&
-                !{'main', 'body', 'html'}.contains(parent.localName);
-            parent = parent.parent) {
-          if (parent.querySelectorAll('.thumbnail.group').length != 1) {
-            continue;
-          }
-          final outside = parent.querySelectorAll('a[href]').where((a) =>
-              !nestedAnchors.contains(a) &&
-              idOf(a.attributes['href']) != null &&
-              text(a).isNotEmpty);
-          final candidate = outside.lastOrNull;
-          if (candidate != null) {
-            resolvedTitle = text(candidate);
-            break;
-          }
+      // The mobile template places item.full_title beside a wrapper with
+      // several links for the same DVD (cover, badges, duration).
+      var item = card;
+      if (thumbnails.isNotEmpty) {
+        for (var depth = 0; depth < 4; depth++) {
+          final parent = item.parent;
+          if (parent == null || const {'main','body','html'}.contains(parent.localName) ||
+              parent.querySelectorAll('.thumbnail.group').length != 1) break;
+          item = parent;
+          if (item.querySelector('a[x-text="item.full_title"]') != null) break;
         }
       }
+      final links = item.querySelectorAll('a[href]').where((a) =>
+          idOf(a.attributes['href']) == id).toList();
+      final heading = item.querySelector('.my-2, h2, h3, .title, .video-title');
+      final headingLink = heading?.localName == 'a' ? heading : heading?.querySelector('a[href]');
+      final candidates = [
+        ...links.where((a) => a.attributes['x-text'] == 'item.full_title').map(text),
+        if (headingLink == null || idOf(headingLink.attributes['href']) == id) text(heading),
+        ...links.reversed.map(text),
+        anchor.attributes['title'] ?? '',
+        anchor.attributes['aria-label'] ?? '',
+      ];
+      final resolvedTitle = candidates.map((v) => v.trim()).where((v) =>
+        v.isNotEmpty && !RegExp(r'^(?:(?:\d{1,2}:){1,2}\d{2}|(?:加载中?|載入中?|加載中?|loading|undefined|null)[.…。]*)$',caseSensitive:false).hasMatch(v)).firstOrNull;
+      if (resolvedTitle == null) continue;
       final cover = item
           .querySelectorAll('img')
           .map((element) => image(element, pageUrl: pageUrl))
           .firstWhere((url) => url.isNotEmpty, orElse: () => '');
-      if (resolvedTitle.isEmpty) continue;
       seen.add(id);
       final durationText = text(item.querySelector('time,.duration'));
       final duration = durationText.isNotEmpty

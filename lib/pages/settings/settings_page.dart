@@ -103,9 +103,13 @@ class SettingsPage extends StatefulWidget {
     App.globalTo(() => SettingsPage(initialPage: initialPage));
   }
 
-  const SettingsPage({this.initialPage = -1, super.key});
+  const SettingsPage({this.initialPage = -1, this.embedded = false, super.key});
 
   final int initialPage;
+
+  /// Renders the page inside the main navigation pane, which already provides
+  /// the page title and the top safe area.
+  final bool embedded;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -126,6 +130,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
     Icons.book,
     Icons.color_lens,
     Icons.collections_bookmark_rounded,
+    Icons.storage_outlined,
     Icons.apps,
     Icons.public,
     Icons.info
@@ -253,8 +258,9 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           Positioned.fill(child: buildLeft()),
           Positioned(
             left: offset,
+            top: 0,
+            bottom: 0,
             width: MediaQuery.of(context).size.width,
-            height: MediaQuery.of(context).size.height,
             child: Listener(
               onPointerDown: handlePointerDown,
               child: AnimatedSwitcher(
@@ -294,38 +300,42 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
     return Material(
       child: Column(
         children: [
-          SizedBox(
-            height: MediaQuery.of(context).padding.top,
-          ),
-          SizedBox(
-            height: 56,
-            child: Row(children: [
-              const SizedBox(
-                width: 8,
-              ),
-              Tooltip(
-                message: "Back",
-                child: IconButton(
-                  icon: const Icon(Icons.arrow_back),
-                  onPressed: () => App.globalBack(),
+          if (widget.embedded)
+            const SizedBox(height: 8)
+          else ...[
+            SizedBox(
+              height: MediaQuery.of(context).padding.top,
+            ),
+            SizedBox(
+              height: 56,
+              child: Row(children: [
+                const SizedBox(
+                  width: 8,
                 ),
-              ),
-              const SizedBox(
-                width: 24,
-              ),
-              Expanded(
-                child: Text(
-                  "设置".tl,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.headlineSmall,
+                Tooltip(
+                  message: "Back",
+                  child: IconButton(
+                    icon: const Icon(Icons.arrow_back),
+                    onPressed: () => App.globalBack(),
+                  ),
                 ),
-              )
-            ]),
-          ),
-          const SizedBox(
-            height: 4,
-          ),
+                const SizedBox(
+                  width: 24,
+                ),
+                Expanded(
+                  child: Text(
+                    "设置".tl,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                )
+              ]),
+            ),
+            const SizedBox(
+              height: 4,
+            ),
+          ],
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: TextField(
@@ -558,9 +568,9 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
               case AppFileOwner.settings:
               case AppFileOwner.cache:
               case AppFileOwner.comments:
-                openSettings(5);
-              case AppFileOwner.network:
                 openSettings(6);
+              case AppFileOwner.network:
+                openSettings(7);
               case AppFileOwner.sources:
                 openSettings(1);
               case AppFileOwner.favorites:
@@ -617,6 +627,37 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
         showToast(message: '已清理 $count 个残留文件'.tl);
       }));
     });
+  }
+
+  Widget buildDataManagementSettings() {
+    return Column(
+      children: [
+        ListTile(
+          leading: const Icon(Icons.cloud_sync_outlined),
+          title: Text("WebDAV 数据同步".tl),
+          trailing: const Icon(Icons.arrow_right),
+          onTap: () => syncDataSettings(context),
+        ),
+        ListTile(
+          leading: const Icon(Icons.sim_card_download),
+          title: Text("导出用户数据".tl),
+          trailing: const Icon(Icons.arrow_right),
+          onTap: () => exportDataSetting(context),
+        ),
+        ListTile(
+          leading: const Icon(Icons.data_object),
+          title: Text("导入用户数据".tl),
+          trailing: const Icon(Icons.arrow_right),
+          onTap: () => importDataSetting(context),
+        ),
+        ListTile(
+          leading: const Icon(Icons.delete_forever),
+          title: Text("删除所有数据".tl),
+          trailing: const Icon(Icons.arrow_right),
+          onTap: () => clearUserData(context),
+        ),
+      ],
+    );
   }
 
   Widget buildAppSettings() {
@@ -725,30 +766,6 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           title: Text('清理下载残留'.tl),
           subtitle: Text('清理暂停或旧下载遗留的分片和临时文件'.tl),
           onTap: () => unawaited(_cleanDownloadResidues(context)),
-        ),
-        ListTile(
-          leading: const Icon(Icons.delete_forever),
-          title: Text("删除所有数据".tl),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: () => clearUserData(context),
-        ),
-        ListTile(
-          leading: const Icon(Icons.sim_card_download),
-          title: Text("导出用户数据".tl),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: () => exportDataSetting(context),
-        ),
-        ListTile(
-          leading: const Icon(Icons.data_object),
-          title: Text("导入用户数据".tl),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: () => importDataSetting(context),
-        ),
-        ListTile(
-          leading: const Icon(Icons.sync),
-          title: Text("数据同步".tl),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: () => syncDataSettings(context),
         ),
         ListTile(
           title: Text("隐私".tl),
@@ -957,9 +974,10 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
       2 => const ReadingSettings(false),
       3 => buildAppearanceSettings(),
       4 => const LocalFavoritesSettings(),
-      5 => buildAppSettings(),
-      6 => const NetworkSettings(),
-      7 => buildAbout(),
+      5 => buildDataManagementSettings(),
+      6 => buildAppSettings(),
+      7 => const NetworkSettings(),
+      8 => buildAbout(),
       _ => throw UnimplementedError()
     };
 

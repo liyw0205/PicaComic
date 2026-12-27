@@ -64,7 +64,10 @@ class GG {
   void _useCachedGg() {
     numbers = List<String>.from(cacheNumbers ?? const []);
     b = cacheB;
+    initialG = cacheInitialG ?? 1;
   }
+
+  static int? cacheInitialG;
 
   Future<void> _loadGg(String galleryId) async {
     var dio = logDio(BaseOptions(responseType: ResponseType.plain, headers: {
@@ -86,6 +89,7 @@ class GG {
     cacheTime = DateTime.now();
     cacheB = b;
     cacheNumbers = List<String>.from(numbers);
+    cacheInitialG = initialG;
   }
 
   String subdomainFromUrl(String url, String? base) {
@@ -136,7 +140,7 @@ class GG {
     ext ??= dir ??= image.name.split('.').last;
     dir ??= 'images';
     var url = "";
-    if (dir.contains('small')) {
+    if (dir.contains('small') || dir.endsWith('tn')) {
       url = urlFromUrl(
           'https://$baseDomain/$dir/${realFullPathFromHash(image.hash)}.$ext',
           'tn');

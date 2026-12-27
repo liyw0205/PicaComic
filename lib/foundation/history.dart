@@ -485,8 +485,8 @@ class HistoryManager {
         if (legacy == stable) continue;
         _db.execute(
             'update history set type = ? where type = ?', [stable, legacy]);
-        final legacyRows = _db.select(
-            'select * from browsing_history where type = ?', [legacy]);
+        final legacyRows = _db
+            .select('select * from browsing_history where type = ?', [legacy]);
         for (final row in legacyRows) {
           final target = row['target'];
           final stableRows = _db.select(
@@ -825,14 +825,15 @@ class HistoryManager {
     return res.map((element) => History.fromRow(element)).toList();
   }
 
-  /// Keyset pagination stays stable when preceding rows are deleted or added.
-  List<History> getPage({
-    int limit = 60,
-    History? after,
-    String keyword = '',
-    bool browsing = false,
-  }) {
-    if (limit <= 0) return [];
+  static final _videoHistoryTypeIds = {
+    for (final key in videoSourceKeys) ...[
+      sourceIdForKey(key),
+      legacySourceId(key)
+    ]
+  };
+
+  static (List<String>, List<Object?>) _historyFilters(
+      String keyword, bool? video) {
     final conditions = <String>[];
     final parameters = <Object?>[];
     // Treat whitespace-only input as an empty search, matching the other
@@ -843,6 +844,25 @@ class HistoryManager {
           '(instr(pica_lower(title), ?) > 0 or instr(pica_lower(subtitle), ?) > 0)');
       parameters.addAll([normalizedKeyword, normalizedKeyword]);
     }
+    if (video != null) {
+      final ids = _videoHistoryTypeIds;
+      conditions.add(
+          'type ${video ? 'in' : 'not in'} (${List.filled(ids.length, '?').join(',')})');
+      parameters.addAll(ids);
+    }
+    return (conditions, parameters);
+  }
+
+  /// Keyset pagination stays stable when preceding rows are deleted or added.
+  List<History> getPage({
+    int limit = 60,
+    History? after,
+    String keyword = '',
+    bool browsing = false,
+    bool? video,
+  }) {
+    if (limit <= 0) return [];
+    final (conditions, parameters) = _historyFilters(keyword, video);
     if (after != null) {
       conditions.add(browsing
           ? '(time <= ? and (time < ? or target > ? or (target = ? and type > ?)))'
@@ -896,17 +916,11 @@ class HistoryManager {
       getPage(limit: 20, browsing: browsing);
 
   /// 获取历史记录的数量，可按与 [getPage] 相同的关键词过滤。
-  int count({String keyword = '', bool browsing = false}) {
-    final normalizedKeyword = keyword.trim().toLowerCase();
-    final parameters = normalizedKeyword.isEmpty
-        ? const <Object?>[]
-        : <Object?>[normalizedKeyword, normalizedKeyword];
+  int count({String keyword = '', bool browsing = false, bool? video}) {
+    final (conditions, parameters) = _historyFilters(keyword, video);
     final rows = _db.select('''
       select count(*) as total from ${browsing ? 'browsing_history' : 'history'}
-      ${normalizedKeyword.isEmpty ? '' : '''
-      where instr(pica_lower(title), ?) > 0
-         or instr(pica_lower(subtitle), ?) > 0
-      '''};
+      ${conditions.isEmpty ? '' : 'where ${conditions.join(' and ')}'};
     ''', parameters);
     return rows.single['total'] as int;
   }

@@ -52,7 +52,9 @@ class HtComicPage extends BaseComicPage<HtComicInfo> {
   }
 
   @override
-  String? get cover => data?.cover ?? comicCover;
+  String? get cover => comicCover?.isNotEmpty == true
+      ? comicCover
+      : (data?.cover.isNotEmpty == true ? data!.cover : null);
 
   @override
   void download() {

@@ -12,6 +12,7 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/rule34video_state.dart';
 import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/iwara/iwara_network.dart';
+import 'package:pica_comic/network/iwara/iwara_auth.dart';
 import 'package:pica_comic/network/iwara/models.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/download.dart';
@@ -189,7 +190,12 @@ class _IwaraVideoPageState extends State<IwaraVideoPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => CloudflareScopeMarker.sources(
+        {iwaraKey},
+        child: _buildPage(context),
+      );
+
+  Widget _buildPage(BuildContext context) {
     if (_video == null) {
       return Scaffold(
         appBar: AppBar(title: const Text('Iwara')),
@@ -352,26 +358,27 @@ class _IwaraDetail extends BaseComicPage<IwaraVideo> {
   }
 
   @override
-  void openFavoritePanel() => favoriteComic(FavoriteComicWidget(
-        havePlatformFavorite: false,
-        needLoadFolderData: false,
-        folders: const {},
-        localFavoriteItem: toLocalFavoriteItem(),
-        setFavorite: (value) {
-          if (favorite != value) {
-            favorite = value;
-            update();
-          }
-        },
-        selectFolderCallback: (folder, type) async {
-          await LocalFavoritesManager().addComic(folder, toLocalFavoriteItem());
-          if (!favorite) {
-            favorite = true;
-            update();
-          }
-          return const Res(true);
-        },
-      ));
+  void openFavoritePanel() {
+    final logged = IwaraAuth.instance.isLoggedIn;
+    favoriteComic(videoFavoriteWidget(
+      localFavoriteItem: toLocalFavoriteItem(),
+      havePlatformFavorite: logged,
+      favoriteOnPlatform: logged ? null : false,
+      platformName: 'Iwara'.tl,
+      favoriteOnPlatformLoader:
+          logged ? () => IwaraAccountApi().getLiked(video.id) : null,
+      setFavorite: (value) {
+        if (favorite != value) {
+          favorite = value;
+          update();
+        }
+      },
+      addPlatformFavorite: () =>
+          IwaraAccountApi().setLiked(video.id, liked: true),
+      cancelPlatformFavorite: () =>
+          IwaraAccountApi().setLiked(video.id, liked: false),
+    ));
+  }
 
   @override
   void tapOnTag(String value, String key) {
@@ -382,38 +389,18 @@ class _IwaraDetail extends BaseComicPage<IwaraVideo> {
   @override
   Widget buildActions(
           ComicPageLogic logic, BuildContext context, bool center) =>
-      Wrap(
-          spacing: 12,
-          runSpacing: 8,
-          alignment: center ? WrapAlignment.center : WrapAlignment.start,
-          children: [
-            FilledButton.icon(
-                key: const Key('iwara-detail-play'),
-                onPressed: opening || video.sources.isEmpty
-                    ? null
-                    : () => unawaited(onPlay()),
-                icon: const Icon(Icons.play_arrow),
-                label: Text(video.sources.isEmpty ? '暂无可用视频源'.tl : '播放'.tl)),
-            IconButton(
-                tooltip: '分享'.tl,
-                icon: const Icon(Icons.share),
-                onPressed: () => unawaited(
-                    Share.share('${video.title}\n${video.publicUrl}'))),
-            IconButton(
-                tooltip: '收藏'.tl,
-                onPressed: openFavoritePanel,
-                icon: const Icon(Icons.collections_bookmark_outlined)),
-            IconButton(
-                key: const Key('iwara-download'),
-                tooltip: '下载'.tl,
-                onPressed: video.sources.isEmpty ? null : download,
-                icon: const Icon(Icons.download_outlined)),
-            IconButton(
-                tooltip: '使用浏览器打开'.tl,
-                icon: const Icon(Icons.open_in_new),
-                onPressed: () => unawaited(launchUrl(Uri.parse(video.publicUrl),
-                    mode: LaunchMode.externalApplication))),
-          ]);
+      VideoDetailActions(
+          playKey: const Key('iwara-detail-play'),
+          playLabel: video.sources.isEmpty ? '暂无可用视频源'.tl : null,
+          onPlay: opening || video.sources.isEmpty ? null : onPlay,
+          downloadKey: const Key('iwara-download'),
+          onDownload: video.sources.isEmpty ? null : download,
+          favoriteAdded: favorite,
+          onFavorite: openFavoritePanel,
+          onShare: () =>
+              unawaited(Share.share('${video.title}\n${video.publicUrl}')),
+          onOpenInBrowser: () => unawaited(launchUrl(Uri.parse(video.publicUrl),
+              mode: LaunchMode.externalApplication)));
 
   @override
   Widget buildCover(
@@ -432,9 +419,9 @@ class _IwaraDetail extends BaseComicPage<IwaraVideo> {
                 child: Stack(fit: StackFit.expand, children: [
                   Hero(
                       tag: 'image$tag',
-                      child: AnimatedImage(
+                      child: VideoCover(
                           image: CachedImageProvider(cover!, headers: headers),
-                          fit: BoxFit.contain)),
+                          shrinkToFit: false)),
                   Positioned(
                       left: 8,
                       top: 8,

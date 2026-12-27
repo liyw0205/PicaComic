@@ -199,6 +199,11 @@ void main() {
     }
   }
 
+  ButtonStyleButton detailButton(WidgetTester tester, String action) =>
+      tester.widget<ButtonStyleButton>(find.descendant(
+          of: find.byKey(Key('r34-detail-$action')),
+          matching: find.bySubtype<ButtonStyleButton>()));
+
   Future<R34DownloadedVideo> seedDownload() async {
     final local = R34DownloadedVideo(fixtureVideo(), '720p', 1);
     final directory = Directory('${root.path}/downloaded');
@@ -306,12 +311,7 @@ void main() {
     expect(find.text('Fixture video'), findsOneWidget);
     expect(network.requests, 0);
     expect(find.byType(AnimatedImage), findsNothing);
-    expect(
-        tester
-            .widget<OutlinedButton>(
-                find.byKey(const Key('r34-detail-download')))
-            .onPressed,
-        isNull);
+    expect(detailButton(tester, 'download').onPressed, isNull);
     expect(history.count(), 0);
   });
 
@@ -443,9 +443,7 @@ video_url_text: '720p', preview_url: '' };</script>'''));
     await store.save(saved, store.claim(saved.id));
     await mount(tester, nestedNavigator: true);
     expect(find.text('继续播放 00:20'), findsOneWidget);
-    final play = tester
-        .widget<FilledButton>(find.byKey(const Key('r34-detail-play')))
-        .onPressed!;
+    final play = detailButton(tester, 'play').onPressed!;
     play();
     play();
     await waitFor(() => players.isNotEmpty);
@@ -502,18 +500,11 @@ video_url_text: '720p', preview_url: '' };</script>'''));
     for (var attempt = 0; attempt < 100; attempt++) {
       await Future<void>.delayed(const Duration(milliseconds: 2));
       await tester.pump();
-      if (tester
-              .widget<FilledButton>(find.byKey(const Key('r34-detail-play')))
-              .onPressed !=
-          null) {
+      if (detailButton(tester, 'play').onPressed != null) {
         break;
       }
     }
-    expect(
-        tester
-            .widget<FilledButton>(find.byKey(const Key('r34-detail-play')))
-            .onPressed,
-        isNotNull);
+    expect(detailButton(tester, 'play').onPressed, isNotNull);
     await tester.pumpAndSettle();
     expect(find.text('继续播放 00:25'), findsOneWidget);
     expect(find.byType(R34PlayerPage), findsNothing);
@@ -610,6 +601,13 @@ video_url_text: '720p', preview_url: '' };</script>'''));
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+      const saved = R34WatchState(
+          id: '42/fixture',
+          position: Duration(seconds: 20),
+          duration: Duration(seconds: 120),
+          quality: '720p',
+          speed: 1);
+      await store.save(saved, store.claim(saved.id));
       await mount(tester,
           page: R34VideoPage(id: '42/fixture', network: network, store: store));
       await tester.pumpWidget(MaterialApp(
@@ -622,9 +620,31 @@ video_url_text: '720p', preview_url: '' };</script>'''));
       await Future<void>.delayed(const Duration(milliseconds: 30));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      final play = tester.getRect(find.byKey(const Key('r34-detail-play')));
-      expect(play.left, greaterThanOrEqualTo(0));
-      expect(play.right, lessThanOrEqualTo(size.width));
+      expect(find.text('继续播放 00:20'), findsOneWidget);
+      final controls = [
+        for (final action in ['play', 'download', 'favorite', 'share'])
+          tester.getRect(find.byKey(Key('r34-detail-$action'))),
+      ];
+      final [play, download, favorite, share] = controls;
+      for (final rect in controls) {
+        expect(rect.left, greaterThanOrEqualTo(0));
+        expect(rect.right, lessThanOrEqualTo(size.width));
+        expect(rect.width, closeTo(play.width, 0.01));
+        expect(rect.height, greaterThanOrEqualTo(kMinInteractiveDimension));
+      }
+      expect(download.top, play.top);
+      expect(download.bottom, play.bottom);
+      expect(download.left, greaterThan(play.right));
+      expect(share.top, favorite.top);
+      if (size.width == 320) {
+        expect(favorite.top, greaterThan(play.bottom));
+        expect(favorite.left, play.left);
+        expect(share.left, download.left);
+      } else {
+        expect(favorite.top, play.top);
+        expect(favorite.left, greaterThan(download.right));
+        expect(share.left, greaterThan(favorite.right));
+      }
     });
   }
 }

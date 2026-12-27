@@ -274,7 +274,10 @@ const missAvBrowseSnapshot = _missAvDocumentGuard +
     clone.querySelectorAll('script,iframe,video,template,form').forEach(e=>e.remove());
     return clone.outerHTML;
   }).join('');
-  return JSON.stringify({url:location.href,challenge:false,widget:state.widget,ready:document.readyState,
+  const bundleFailed = !window.Alpine && typeof performance !== 'undefined' &&
+    performance.getEntriesByType('resource').some(r =>
+      /\/app[.-][^/]+\.js(?:\?|$)/.test(r.name) && r.responseStatus >= 400);
+  return JSON.stringify({url:location.href,challenge:false,widget:state.widget,ready:document.readyState,bundleFailed,
     loading,cards:cards.length,html,navigation,next,empty,
     more:!empty && !exhausted &&
       (canLoadMore || !window.__picaMissAvRecommendationsMode && controls.length>0),
@@ -354,8 +357,9 @@ try {
 }
 ''';
 
-const missAvPlayerBootstrap = _missAvDocumentGuard +
-    r'''(() => {
+String missAvPlayerBootstrap({required bool muted, required double volume}) =>
+    _missAvDocumentGuard +
+    r'''((initialMuted,initialVolume) => {
   const controlsTimeout=15000;
   window.__picaMissAvPlayer?.restoreUi?.();
   const documentState=window.__picaMissAvDocumentState();
@@ -381,7 +385,9 @@ const missAvPlayerBootstrap = _missAvDocumentGuard +
   }
   if(existing?.video===video){
     existing.setupUi?.();
-    return JSON.stringify({...mediaState(),error:existing.error||null});
+    const userVolume=existing.audioEdited?(video.muted?0:video.volume):undefined;
+    existing.audioEdited=false;
+    return JSON.stringify({...mediaState(),userVolume,error:existing.error||null});
   }
   let url=null;
   try{url=typeof source==='string'?source:null;}catch{}
@@ -399,6 +405,14 @@ const missAvPlayerBootstrap = _missAvDocumentGuard +
     engine,uiReady:false,uiBlocked:false,played:false,networkRetries:0,mediaRetries:0,
     fullscreen:window.__picaMissAvFullscreen===true,zoom:1,panX:0,panY:0,
     controlsVisible:true};
+  // Apply the saved audio state before attaching HLS or asking for autoplay.
+  state.setAudio=(muted,volume)=>{
+    state.audioEdited=false;
+    if(muted)video.muted=true;
+    video.volume=volume;
+    if(!muted)video.muted=false;
+  };
+  state.setAudio(initialMuted,initialVolume);
   state.applyZoom=()=>{
     const rect=(video.closest('.plyr')||video).getBoundingClientRect();
     const limitX=rect.width*(state.zoom-1)/2,limitY=rect.height*(state.zoom-1)/2;
@@ -444,6 +458,7 @@ const missAvPlayerBootstrap = _missAvDocumentGuard +
     let controls=video.plyr || (window.player?.media===video?window.player:null);
     if(!controls && typeof Plyr==='function' && engine?.levels?.length){
       controls=window.player=new Plyr(video,{hideControls:false,settings:['quality','speed'],
+        muted:video.muted,volume:video.volume,storage:{enabled:false},
         quality:{forced:true,default:0,options:[0,...new Set(engine.levels.map(l=>l.height))],
           onChange:height=>{if(!engine)return;engine.currentLevel=height===0?-1:
             engine.levels.findIndex(l=>l.height===height);}}});
@@ -454,6 +469,10 @@ const missAvPlayerBootstrap = _missAvDocumentGuard +
     const host=video.closest('.plyr')||video.parentElement||video;
     if(state.uiHost!==host){
       state.restoreSpeed?.();state.uiHost=host;
+      for(const event of ['click','input'])host.addEventListener(event,e=>{
+        if(e.isTrusted && e.target?.closest?.('.plyr__volume,[data-plyr="mute"]'))
+          state.audioEdited=true;
+      },true);
       state.uiReady=true;
       if(host!==video && host.appendChild){
         // Plyr already owns the play/pause control. Do not add a second
@@ -797,7 +816,8 @@ const missAvPlayerBootstrap = _missAvDocumentGuard +
     }
   }catch{state.error='Player initialization failed';}
   return JSON.stringify({...mediaState(),error:state.error});
-})()''';
+})''' +
+    '($muted,$volume)';
 
 const missAvPausePlayback = r'''(() => {
   if(location.origin!=='https://missav.ai')return false;
@@ -835,8 +855,11 @@ const missAvPlayerControl = r'''(command,value) => {
       command==='seekTo'?value:video.currentTime+value));
     return true;
   }
+  if(command==='audio' && state?.setAudio){
+    state.setAudio(value.muted,value.volume);return true;
+  }
   if(command==='speed'){
-    if(![0.75,1,1.25,1.5,1.75,2].includes(value))return false;
+    if(![0.5,0.75,1,1.25,1.5,1.75,2].includes(value))return false;
     if(state?.setSpeed)state.setSpeed(value);else video.playbackRate=value;
     return true;
   }

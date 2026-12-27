@@ -12,7 +12,10 @@ class NhentaiLoginPage extends StatefulWidget {
     required this.verify,
     required this.cookieLogin,
     required this.webLogin,
+    this.webAutoLogin,
   });
+
+  final Future<bool> Function(String username, String password)? webAutoLogin;
 
   final Future<void> Function(String username, String password, String captcha,
       CancelToken cancelToken) login;
@@ -60,7 +63,35 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
   }
 
   Future<void> _submit() async {
-    if (_busy || _captcha == null || !_formKey.currentState!.validate()) return;
+    if (_busy || !_formKey.currentState!.validate()) return;
+    final auto = widget.webAutoLogin;
+    if (auto != null) {
+      setState(() {
+        _busy = true;
+        _error = null;
+      });
+      try {
+        final ok = await auto(_username.text.trim(), _password.text);
+        if (!mounted) return;
+        if (ok) {
+          Navigator.of(context).pop(true);
+        } else {
+          setState(() {
+            _busy = false;
+            _error = '自动登录未完成：若人机验证未通过，可点击下方「通过网页登录」手动完成'.tl;
+          });
+        }
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _error = '登录失败，请重试或使用网页登录'.tl;
+          });
+        }
+      }
+      return;
+    }
+    if (_captcha == null) return;
     final token = _captcha!;
     setState(() {
       _busy = true;
@@ -154,18 +185,33 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
                               value?.isNotEmpty == true ? null : '请输入密码'.tl,
                         ),
                         const SizedBox(height: 16),
-                        OutlinedButton.icon(
-                          onPressed: _busy ? null : () => unawaited(_verify()),
-                          icon: Icon(_captcha == null
-                              ? Icons.verified_user_outlined
-                              : Icons.check_circle_outline),
-                          label: Text((_captcha == null ? '验证' : '重新验证').tl),
-                        ),
-                        if (_captcha != null)
+                        if (widget.webAutoLogin != null)
                           Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Text('验证已完成'.tl),
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Text(
+                              '点击登录后将打开官方登录页自动填入账号；若出现人机验证勾选框，点一下即可自动完成登录。',
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant),
+                            ),
+                          )
+                        else ...[
+                          OutlinedButton.icon(
+                            onPressed:
+                                _busy ? null : () => unawaited(_verify()),
+                            icon: Icon(_captcha == null
+                                ? Icons.verified_user_outlined
+                                : Icons.check_circle_outline),
+                            label: Text((_captcha == null ? '验证' : '重新验证').tl),
                           ),
+                          if (_captcha != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Text('验证已完成'.tl),
+                            ),
+                        ],
                         if (_error != null)
                           Padding(
                             padding: const EdgeInsets.only(top: 12),
@@ -176,7 +222,9 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
                           ),
                         const SizedBox(height: 16),
                         FilledButton(
-                          onPressed: _busy || _captcha == null
+                          onPressed: _busy ||
+                                  (widget.webAutoLogin == null &&
+                                      _captcha == null)
                               ? null
                               : () => unawaited(_submit()),
                           child: _busy

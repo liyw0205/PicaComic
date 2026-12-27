@@ -1,5 +1,7 @@
 import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/components/source_group_tabs.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/pages/ranking_page.dart';
@@ -20,50 +22,29 @@ class AllCategoryPage extends StatefulWidget {
 
 class AllCategoryPageState extends State<AllCategoryPage>
     with SingleTickerProviderStateMixin {
-  TabController? _tabs;
-  String? _initializedCategories;
+  final SourceGroupSwitcherController _switcher =
+      SourceGroupSwitcherController();
 
-  @override
-  void dispose() {
-    _tabs?.dispose();
-    super.dispose();
-  }
+  String? get currentPageKey => _switcher.currentKey;
 
-  @override
-  void didUpdateWidget(covariant AllCategoryPage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialPageKey != widget.initialPageKey) {
-      selectPageKey(widget.initialPageKey);
+  void _reportScopeFor(String? key) {
+    if (key == null) {
+      CloudflareChallengeCenter.instance.setScope(CloudflareScope.none);
+      return;
     }
-    _syncTabs();
+    CloudflareChallengeCenter.instance
+        .setScope(CloudflareScope.sources({_sourceKeyForCategory(key)}));
   }
 
-  void _syncTabs() {
-    final next = _resolvedCategories();
-    final nextKey = next.join('\u0000');
-    if (nextKey == _initializedCategories) return;
-    final previous = _tabs;
-    final initialIndex = _initialTabIndex(next, widget.initialPageKey);
-    _tabs = TabController(
-        length: next.length, vsync: this, initialIndex: initialIndex);
-    _initializedCategories = nextKey;
-    WidgetsBinding.instance.addPostFrameCallback((_) => previous?.dispose());
-  }
-
-  int _initialTabIndex(List<String> categories, String? key) {
-    final requested = key == null ? -1 : categories.indexOf(key);
-    if (requested >= 0) return requested;
-    final selected = _tabs?.index;
-    return selected != null && selected < categories.length ? selected : 0;
+  String _sourceKeyForCategory(String category) {
+    for (final source in ComicSource.sources) {
+      if (source.categoryData?.key == category) return source.key;
+    }
+    return category;
   }
 
   void selectPageKey(String? key) {
-    if (key == null) return;
-    final categories = _resolvedCategories();
-    final index = categories.indexOf(key);
-    if (index < 0 || _tabs == null) return;
-    if (index == _tabs!.index) return;
-    _tabs!.animateTo(index);
+    _switcher.selectPageKey(key);
   }
 
   List<String> _resolvedCategories() {
@@ -75,6 +56,23 @@ class AllCategoryPageState extends State<AllCategoryPage>
     return categories.where(available.contains).toList();
   }
 
+  String _categoryTitle(String key) {
+    try {
+      return getCategoryDataWithKey(key).title;
+    } catch (_) {
+      return key;
+    }
+  }
+
+  bool _isVideoCategoryKey(String key) {
+    for (final source in ComicSource.sources) {
+      if (source.categoryData?.key == key) {
+        return isVideoSourceKey(source.key);
+      }
+    }
+    return isVideoSourceKey(key);
+  }
+
   @override
   Widget build(BuildContext context) {
     return StateBuilder<SimpleController>(
@@ -82,29 +80,21 @@ class AllCategoryPageState extends State<AllCategoryPage>
       init: SimpleController(),
       builder: (controller) {
         final categories = _resolvedCategories();
-        _syncTabs();
-
-        return Material(
-          child: Column(
-            children: [
-              FilledTabBar(
-                controller: _tabs,
-                tabs: categories.map((e) {
-                  String title = e;
-                  try {
-                    title = getCategoryDataWithKey(e).title;
-                  } catch (_) {}
-                  return Tab(text: title.tl, key: Key(e));
-                }).toList(),
+        return SourceGroupSwitcher(
+          items: [
+            for (final key in categories)
+              SourceGroupItem(
+                key: key,
+                title: _categoryTitle(key),
+                isVideo: _isVideoCategoryKey(key),
               ),
-              Expanded(
-                child: TabBarView(
-                  controller: _tabs,
-                  children: categories.map((e) => CategoryPage(e)).toList(),
-                ),
-              ),
-            ],
-          ),
+          ],
+          initialPageKey: widget.initialPageKey,
+          switcherController: _switcher,
+          emptyMessage: '暂未启用本子或视频分类',
+          onSelectedKeyChanged: _reportScopeFor,
+          bodyBuilder: (context, item) =>
+              CategoryPage(item.key, key: PageStorageKey(item.key)),
         );
       },
     );

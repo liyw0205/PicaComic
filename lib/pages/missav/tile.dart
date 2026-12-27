@@ -50,10 +50,8 @@ class MissAvVideoTile extends ComicTile {
       ? const ColoredBox(
           color: Colors.black12,
           child: Center(child: Icon(Icons.movie_outlined)))
-      : AnimatedImage(
-          image: CachedImageProvider(video.cover, headers: missAvImageHeaders),
-          cacheWidth: 480,
-          fit: BoxFit.cover);
+      : VideoCover(
+          image: CachedImageProvider(video.cover, headers: missAvImageHeaders));
   @override
   FavoriteItem? get favoriteItem => FavoriteItem(
       target: video.id,
@@ -128,6 +126,12 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) unawaited(_stopPreview());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!TickerMode.valuesOf(context).enabled) unawaited(_stopPreview());
   }
 
   Future<void> _togglePreview(MissAvVideoBrief video) async {
@@ -261,25 +265,21 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
                           fit: StackFit.expand,
                           children: [
                             if (previewing && _isGif(video))
-                              ThumbnailImage(
+                              VideoCover(
                                   image: CachedImageProvider(previewUrl!,
-                                      headers: missAvImageHeaders),
-                                  fit: BoxFit.cover)
+                                      headers: missAvImageHeaders))
                             else if (previewing &&
                                 previewController?.value.isInitialized == true)
                               FittedBox(
                                   fit: BoxFit.cover,
-                                  child: SizedBox(
-                                      width:
-                                          previewController!.value.size.width,
-                                      height:
-                                          previewController.value.size.height,
+                                  clipBehavior: Clip.hardEdge,
+                                  child: SizedBox.fromSize(
+                                      size: previewController!.value.size,
                                       child: VideoPlayer(previewController)))
                             else if (video.cover.isNotEmpty)
-                              ThumbnailImage(
+                              VideoCover(
                                   image: CachedImageProvider(video.cover,
-                                      headers: missAvImageHeaders),
-                                  fit: BoxFit.cover)
+                                      headers: missAvImageHeaders))
                             else
                               ColoredBox(
                                   color: scheme.surfaceContainerHighest,

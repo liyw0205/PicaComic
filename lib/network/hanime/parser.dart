@@ -87,22 +87,51 @@ class HanimeParser {
     return mediaUrl(background);
   }
 
+  static const _cardClasses = {
+    'video-item-container',
+    'video-item',
+    'video-card',
+    'thumb',
+    'item',
+    'horizontal-card',
+    'playlist-video-card',
+    'search-doujin-videos',
+    'related-watch-wrap',
+  };
+
+  static bool _isCardElement(Element element) =>
+      element.localName == 'article' ||
+      element.classes.any(_cardClasses.contains);
+
+  static int _watchIdsIn(Element element) => element
+      .querySelectorAll('a[href]')
+      .map((a) => hanimeIdOf(a.attributes['href'] ?? ''))
+      .whereType<String>()
+      .toSet()
+      .length;
+
   static Element _card(Element anchor) {
+    // Prefer the closest single-video container that actually holds a title.
+    // Playlist cards wrap the thumbnail in .horizontal-card and put
+    // .video-title in a sibling .video-info-container, so stopping at
+    // .horizontal-card only sees duration and view/like stats.
     var parent = anchor.parent;
+    Element? best;
     while (parent != null) {
-      if (parent.localName == 'article' ||
-          parent.classes.any((c) => const {
-                'video-item-container',
-                'video-item',
-                'video-card',
-                'thumb',
-                'item',
-                'horizontal-card',
-                'playlist-video-card',
-                'search-doujin-videos',
-                'related-watch-wrap',
-              }.contains(c))) {
-        return parent;
+      if (_isCardElement(parent)) {
+        if (_watchIdsIn(parent) == 1) {
+          best ??= parent;
+          if (parent.querySelector(
+                    '.home-rows-videos-title, .card-mobile-title, '
+                    '.video-title, .playlist-video-title, .title',
+                  ) !=
+                  null ||
+              parent.attributes['title']?.trim().isNotEmpty == true) {
+            return parent;
+          }
+        } else if (best == null) {
+          return anchor;
+        }
       }
       if (parent.localName == 'body' ||
           parent.localName == 'main' ||
@@ -111,41 +140,72 @@ class HanimeParser {
       }
       parent = parent.parent;
     }
-    return anchor;
+    return best ?? anchor;
   }
 
-  static List<HanimeVideoBrief> _videos(Element root) {
+  static List<HanimeVideoBrief> _videos(
+    Element root, {
+    String? currentId,
+    String? currentTitle,
+  }) {
     final result = <String, HanimeVideoBrief>{};
     for (final anchor in root.querySelectorAll('a[href]')) {
       final id = hanimeIdOf(anchor.attributes['href'] ?? '');
       if (id == null) continue;
+      final isMetaLink = anchor.parent?.classes.any((c) => const {
+                    'meta-author',
+                    'meta-stats',
+                    'video-meta-data',
+                  }.contains(c)) ==
+              true ||
+          anchor.classes.contains('card-mobile-user');
+      if (isMetaLink) continue;
       final card = _card(anchor);
-      final images = (anchor.querySelectorAll('img').isNotEmpty
-              ? anchor.querySelectorAll('img')
-              : card.querySelectorAll('img'))
+      const titles = '.home-rows-videos-title, .card-mobile-title, '
+          '.video-title, .playlist-video-title, .title';
+      final cardImages = card
+          .querySelectorAll('img')
           .where(
               (image) => !_imageUrl(image).contains('card_doujin_background'))
           .toList();
-      final image = images.lastOrNull;
+      final images =
+          cardImages.isNotEmpty ? cardImages : anchor.querySelectorAll('img');
+      final image = cardImages.lastOrNull;
       final cover =
           images.map(_imageUrl).where((url) => url.isNotEmpty).lastOrNull ?? '';
-      const titles =
-          '.home-rows-videos-title, .card-mobile-title, .video-title, .title';
-      final title = [
-            text(anchor.querySelector(titles)),
-            card.attributes['title'] ?? '',
-            text(card.querySelector(titles)),
-            anchor.attributes['title'] ?? '',
-            image?.attributes['alt'] ?? '',
-          ].where((s) => s.trim().isNotEmpty).firstOrNull?.trim() ??
-          id;
+      // Never use a thumbnail anchor's innerText (duration + like/view stats)
+      // as a title. Anchor text is only trusted when the anchor is or wraps
+      // the actual title element.
+      final titleAnchorText = anchor.querySelector(titles) != null ||
+              anchor.parent?.classes.contains('video-title') == true
+          ? text(anchor)
+          : '';
+      final titleCandidates = [
+        if (id == currentId && currentTitle != null) currentTitle,
+        text(anchor.querySelector(titles)),
+        text(card.querySelector(titles)),
+        anchor.attributes['title'] ?? '',
+        anchor.attributes['aria-label'] ?? '',
+        card.attributes['title'] ?? '',
+        image?.attributes['alt'] ?? '',
+        titleAnchorText,
+      ];
+      final title = titleCandidates
+              .map((v) => v.trim())
+              .where((v) =>
+                  v.isNotEmpty &&
+                  v != id &&
+                  !RegExp(r'^\d{1,3}:\d{2}(?::\d{2})?$').hasMatch(v))
+              .firstOrNull ??
+          '';
+      final existing = result[id];
+      if (title.isEmpty && existing == null) continue;
       final video = HanimeVideoBrief(
           id: id,
-          title: title,
-          cover: cover,
+          title: title.isEmpty ? existing!.title : title,
+          cover: cover.isNotEmpty ? cover : (existing?.cover ?? ''),
           duration: [
-                ...anchor.querySelectorAll('.duration, .card-mobile-duration'),
-                ...card.querySelectorAll('.duration, .card-mobile-duration')
+                ...card.querySelectorAll('.duration, .card-mobile-duration'),
               ]
                   .map(text)
                   .where(
@@ -154,10 +214,19 @@ class HanimeParser {
               '',
           info: text(card.querySelector(
               '.subtitle, .video-meta-data, .meta-stats, .card-mobile-user')));
-      final previous = result[id];
-      if (previous == null ||
-          previous.cover.isEmpty && video.cover.isNotEmpty) {
+      if (existing == null) {
         result[id] = video;
+      } else {
+        result[id] = HanimeVideoBrief(
+            id: id,
+            title: video.title.isNotEmpty && video.title != id
+                ? video.title
+                : existing.title,
+            cover: existing.cover.isNotEmpty ? existing.cover : video.cover,
+            duration: existing.duration.isNotEmpty
+                ? existing.duration
+                : video.duration,
+            info: existing.info.isNotEmpty ? existing.info : video.info);
       }
     }
     return result.values.toList();
@@ -225,6 +294,31 @@ class HanimeParser {
       final uri = Uri.tryParse(anchor.attributes['href'] ?? '');
       final page = int.tryParse(uri?.queryParameters['page'] ?? '');
       if (page != null && page > last) last = page;
+    }
+    return (videos, last);
+  }
+
+  /// Parses the logged-in /subscriptions page (followed artists' latest uploads).
+  static (List<HanimeVideoBrief>, int) subscriptionsList(
+      String source, Uri target) {
+    final document = html.parse(source);
+    if (document.querySelector('a[href*="/login"]') != null &&
+        document.querySelector('main') == null) {
+      throw const FormatException('Login required');
+    }
+    final root = document.querySelector('main, #content') ?? document.body!;
+    final videos = _videos(root);
+    var last = int.tryParse(target.queryParameters['page'] ?? '') ?? 1;
+    for (final anchor
+        in document.querySelectorAll('.pagination a[href], a[rel="next"]')) {
+      final uri = Uri.tryParse(anchor.attributes['href'] ?? '');
+      final page = int.tryParse(uri?.queryParameters['page'] ?? '');
+      if (page != null && page > last) last = page;
+    }
+    if (videos.isEmpty) {
+      final container = document.querySelector(
+          '.home-rows-videos-wrapper, .search-results, .no-results, main');
+      if (container == null) throw const FormatException('Missing Hanime list');
     }
     return (videos, last);
   }
@@ -304,12 +398,14 @@ class HanimeParser {
         if (count != null) tagCounts[label] = count;
       }
     }
-    final seriesRoot = document.querySelector('#playlist-scroll, '
-        '.hover-video-playlist, #video-playlist-wrapper');
+    final seriesRoot = document.querySelector('#playlist-scroll') ??
+        document.querySelector('#video-playlist-wrapper') ??
+        document.querySelector('.hover-video-playlist');
     final saveCheckbox =
         document.querySelector('#playlist-save-checkbox input, input#save');
-    final playlist =
-        seriesRoot == null ? <HanimeVideoBrief>[] : _videos(seriesRoot);
+    final playlist = seriesRoot == null
+        ? <HanimeVideoBrief>[]
+        : _videos(seriesRoot, currentId: id, currentTitle: title);
     final series = playlist.where((video) => video.id != id).toList();
     final seriesIds = series.map((v) => v.id).toSet();
     final relatedRoot = document.querySelector('#related-tabcontent');

@@ -104,7 +104,76 @@ class _OverlayWidgetState extends State<OverlayWidget> {
   Widget build(BuildContext context) {
     return Overlay(
       key: overlayKey,
-      initialEntries: [OverlayEntry(builder: (context) => widget.child)],
+      initialEntries: [
+        OverlayEntry(builder: (context) => widget.child),
+        OverlayEntry(builder: (context) => const _CloudflareChallengeOverlay()),
+      ],
+    );
+  }
+}
+
+/// Small, interactive edge affordance for challenges discovered by background
+/// requests.  It occupies only a narrow strip at the right edge and leaves
+/// the page body, scrolling, and dialogs untouched until the user taps it.
+class _CloudflareChallengeOverlay extends StatelessWidget {
+  const _CloudflareChallengeOverlay();
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: CloudflareChallengeCenter.instance,
+      builder: (context, _) {
+        final center = CloudflareChallengeCenter.instance;
+        final items = center.visiblePending;
+        if (items.isEmpty || center.opening) return const SizedBox.shrink();
+        final media = MediaQuery.of(context);
+        final available = media.size.height -
+            media.padding.top -
+            math.max(media.padding.bottom, media.viewInsets.bottom);
+        final panelHeight = math.min(available * .6, items.length * 56.0);
+        return Positioned(
+          right: media.padding.right,
+          top: media.padding.top + (available - panelHeight) / 2,
+          width: 48,
+          height: panelHeight,
+          child: SingleChildScrollView(
+            primary: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                for (final challenge in items)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Tooltip(
+                      message: 'Cloudflare 验证 · ${challenge.key}',
+                      child: Material(
+                        color: Theme.of(context).colorScheme.primaryContainer,
+                        elevation: 3,
+                        borderRadius: const BorderRadius.horizontal(
+                            left: Radius.circular(16)),
+                        child: InkWell(
+                          key: ValueKey('cloudflare-edge-${challenge.key}'),
+                          onTap: () => unawaited(center.open(challenge.key)),
+                          borderRadius: const BorderRadius.horizontal(
+                              left: Radius.circular(16)),
+                          child: SizedBox(
+                            width: 48,
+                            height: 48,
+                            child: Icon(Icons.shield_outlined,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onPrimaryContainer),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

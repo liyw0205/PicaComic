@@ -57,8 +57,9 @@ class _McpDebugSettingState extends State<McpDebugSetting> {
             ? (address == null
                 ? (server.error == null ? '正在启动…' : '启动失败：${server.error}').tl
                 : '${server.bindHost ?? '127.0.0.1'}:${server.port}'
-                    '${server.lanEnabled ? ' · 局域网已开启' : ''}\n'
-                    '点击打开 MCP 设置，长按复制本机地址'.tl)
+                        '${server.lanEnabled ? ' · 局域网已开启' : ''}\n'
+                        '点击打开 MCP 设置，长按复制本机地址'
+                    .tl)
             : '开启后提供本机 MCP 控制与 WebView 网页调试'.tl;
         return ListTile(
           key: const Key('mcp-debug-setting'),
@@ -66,10 +67,8 @@ class _McpDebugSettingState extends State<McpDebugSetting> {
           title: const Text('MCP 调试'),
           subtitle: Text(subtitle),
           isThreeLine: enabled && address != null,
-          onTap: enabled
-              ? () => Navigator.of(context).push(MaterialPageRoute<void>(
-                  builder: (_) => const McpDebugSettingsPage()))
-              : () => unawaited(_toggle(!enabled)),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => const McpDebugSettingsPage())),
           onLongPress: enabled && address != null ? _copy : null,
           trailing: Switch(
             key: const Key('mcp-debug-switch'),

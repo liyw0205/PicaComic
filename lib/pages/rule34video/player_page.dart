@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/video_player_preferences.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/video/playback_source.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -70,7 +71,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
   final _transform = TransformationController();
   bool _controlsVisible = true;
   bool _holdingSpeed = false;
-  double? _heldSpeed;
+  VideoPlayerPreferences? _preferences;
   Timer? _hideControls;
   Timer? _fullscreenUiRetry;
   int _seekGeneration = 0;
@@ -94,9 +95,15 @@ class R34PlayerPageState extends State<R34PlayerPage>
   bool get _foreground =>
       _lifecycle == null || _lifecycle == AppLifecycleState.resumed;
 
-  void _loadPlayback() {
+  Future<void> _loadPlayback() async {
+    final playback = _playback;
+    final preferences = await VideoPlayerPreferences.load();
+    if (!mounted || _departed || !identical(playback, _playback)) return;
+    _preferences = preferences;
+    playback.restorePreferences(preferences, sourceKey);
     final wantsPlaying = _playback.wantsPlaying;
-    _pausedForLifecycle = !_foreground && wantsPlaying;
+    _pausedForLifecycle |= !_foreground && wantsPlaying;
+    setState(() {});
     unawaited(_playback.load(autoplay: _foreground && wantsPlaying));
   }
 
@@ -128,6 +135,8 @@ class R34PlayerPageState extends State<R34PlayerPage>
       oldWidget.playback.removeListener(_changed);
       oldWidget.playback.dispose();
       _preview = null;
+      _holdingSpeed = false;
+      _preferences = null;
       _handledCompletion = false;
       ++_seekGeneration;
       _playback.addListener(_changed);
@@ -283,78 +292,235 @@ class R34PlayerPageState extends State<R34PlayerPage>
 
   Future<void> _showEpisodes() async {
     _hideControls?.cancel();
-    final anchor = _episodesAnchor.currentContext?.findRenderObject();
-    final overlay = Overlay.of(context).context.findRenderObject();
-    if (anchor is! RenderBox || overlay is! RenderBox) return;
-    final topLeft = anchor.localToGlobal(Offset.zero, ancestor: overlay);
-    final maxHeight = topLeft.dy.clamp(48.0, 360.0);
-    final menuWidth = (overlay.size.width - 32).clamp(96.0, 320.0);
-    final textStyle =
-        Theme.of(context).textTheme.labelLarge ?? const TextStyle(fontSize: 14);
-    final heights = [
-      for (final episode in widget.episodes)
-        _episodeHeight(episode, textStyle, menuWidth - 58),
-    ];
-    final menuHeight = (heights.fold<double>(16, (sum, height) => sum + height))
-        .clamp(0.0, maxHeight);
-    // showMenu positions from the top edge, rather than treating bottom as an
-    // anchor. Reserve the actual menu height above the button explicitly.
-    final selection = await showMenu<VideoEpisode>(
-        context: context,
-        constraints: BoxConstraints(
-            minWidth: menuWidth, maxWidth: menuWidth, maxHeight: maxHeight),
-        position: RelativeRect.fromLTRB(
-            topLeft.dx,
-            topLeft.dy - menuHeight,
-            overlay.size.width - topLeft.dx - anchor.size.width,
-            overlay.size.height - topLeft.dy),
-        items: [
-          for (var index = 0; index < widget.episodes.length; index++)
-            PopupMenuItem<VideoEpisode>(
-                height: heights[index],
-                key: Key('r34-episode-${widget.episodes[index].id}'),
-                value: widget.episodes[index],
-                enabled: index != _episodeIndex,
+    final wasPlaying = _playback.wantsPlaying;
+    // Pause while the half-screen picker is open for comfortable browsing.
+    if (wasPlaying && _playback.value.isPlaying) {
+      unawaited(_playback.setPlaying(false));
+    }
+    final chosen = await showModalBottomSheet<VideoEpisode>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black54,
+      isScrollControlled: false,
+      builder: (sheetContext) {
+        final colors = Theme.of(context).colorScheme;
+        final height = MediaQuery.sizeOf(sheetContext).height * 0.72;
+        return Material(
+          color: colors.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          clipBehavior: Clip.antiAlias,
+          child: SizedBox(
+            height: height,
+            child: Column(children: [
+              const SizedBox(height: 8),
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: colors.outlineVariant,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
                 child: Row(children: [
-                  if (index == _episodeIndex)
-                    const Padding(
-                        padding: EdgeInsets.only(right: 8),
-                        child: Icon(Icons.play_arrow, size: 18)),
                   Expanded(
-                      child: Text(widget.episodes[index].title,
-                          style: textStyle,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis)),
-                ])),
-        ]);
+                    child: Text('选集（共 ${widget.episodes.length} 集）',
+                        style: const TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.w600)),
+                  ),
+                  IconButton(
+                    key: const Key('r34-episodes-close'),
+                    tooltip: '关闭'.tl,
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                    icon: const Icon(Icons.close),
+                  ),
+                ]),
+              ),
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+                  child: Column(
+                    children: [
+                      for (var index = 0;
+                          index < widget.episodes.length;
+                          index++) ...[
+                        if (index > 0) const SizedBox(height: 10),
+                        _EpisodeCard(
+                          key: Key('r34-episode-${widget.episodes[index].id}'),
+                          episode: widget.episodes[index],
+                          index: index,
+                          isCurrent: index == _episodeIndex,
+                          onTap: index == _episodeIndex
+                              ? null
+                              : () => Navigator.of(sheetContext)
+                                  .pop(widget.episodes[index]),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ]),
+          ),
+        );
+      },
+    );
     if (!mounted || _departed) return;
+    if (wasPlaying) unawaited(_playback.setPlaying(true));
     _showControls();
-    if (selection != null) await _selectEpisode(selection);
+    if (chosen != null) await _selectEpisode(chosen);
   }
 
-  double _episodeHeight(VideoEpisode episode, TextStyle style, double width) {
-    final painter = TextPainter(
-        text: TextSpan(text: episode.title, style: style),
-        maxLines: 2,
-        ellipsis: '…',
-        textDirection: Directionality.of(context),
-        textScaler: MediaQuery.textScalerOf(context))
-      ..layout(maxWidth: width);
-    final height = (painter.height + 32).clamp(64.0, double.infinity);
-    painter.dispose();
-    return height;
+  void _toggleMute() {
+    final prefs = _preferences!;
+    prefs.saveVolume(_playback.volume == 0 ? prefs.audibleVolume : 0);
+    unawaited(_playback.setVolume(prefs.volume));
+    _showControls();
+  }
+
+  /// Clean three-dot menu with grouped bottom-sheet pickers instead of a
+  /// long flat list of speeds and qualities.
+  Widget _moreMenu() => PopupMenuButton<String>(
+      key: const Key('r34-more'),
+      enabled: _preferences != null,
+      tooltip: '更多'.tl,
+      icon: const Icon(Icons.more_vert),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      onSelected: (option) {
+        if (option == 'speed') {
+          unawaited(_pickSpeed());
+        } else if (option == 'quality') {
+          unawaited(_pickQuality());
+        } else if (option == 'mute') {
+          _toggleMute();
+        } else if (option == 'external') {
+          unawaited(_openExternal());
+        } else if (option == 'reload') {
+          unawaited(_playback.load());
+        }
+      },
+      itemBuilder: (_) {
+        final sources = (_playback.video ?? widget.video).sources;
+        return [
+          PopupMenuItem<String>(
+              value: 'speed',
+              child: _menuRow(Icons.speed, '倍速'.tl,
+                  trailing: '${_playback.speed}x')),
+          if (!_playback.isLocal && sources.isNotEmpty)
+            PopupMenuItem<String>(
+                value: 'quality',
+                child: _menuRow(Icons.high_quality_outlined, '视频清晰度'.tl,
+                    trailing: _playback.quality)),
+          PopupMenuItem<String>(
+              value: 'mute',
+              child: _menuRow(
+                  _playback.volume == 0
+                      ? Icons.volume_up_outlined
+                      : Icons.volume_off_outlined,
+                  (_playback.volume == 0 ? '取消静音' : '静音').tl)),
+          const PopupMenuDivider(height: 8),
+          PopupMenuItem<String>(
+              value: 'reload', child: _menuRow(Icons.refresh, '重载'.tl)),
+          PopupMenuItem<String>(
+              key: const Key('r34-external-open'),
+              value: 'external',
+              enabled: !_openingExternal,
+              child: _menuRow(Icons.open_in_new, '外部打开'.tl)),
+        ];
+      });
+
+  Widget _menuRow(IconData icon, String label, {String? trailing}) => Row(
+        children: [
+          Icon(icon, size: 20),
+          const SizedBox(width: 14),
+          Expanded(child: Text(label, style: const TextStyle(fontSize: 14))),
+          if (trailing != null && trailing.isNotEmpty)
+            Text(trailing,
+                style: TextStyle(
+                    fontSize: 13,
+                    color: Theme.of(context).colorScheme.primary)),
+        ],
+      );
+
+  Future<void> _pickSpeed() async {
+    final selected = await _showOptionSheet<double>(
+      title: '倍速'.tl,
+      options: R34Playback.speeds,
+      labelOf: (s) => '${s}x',
+      current: _playback.speed,
+    );
+    if (!mounted || selected == null) return;
+    _preferences?.saveSpeed(selected);
+    unawaited(_playback.setSpeed(selected));
+  }
+
+  Future<void> _pickQuality() async {
+    final sources = (_playback.video ?? widget.video).sources;
+    if (sources.isEmpty) return;
+    final selected = await _showOptionSheet<String>(
+      title: '视频清晰度'.tl,
+      options: [for (final s in sources) s.label],
+      labelOf: (s) => s,
+      current: _playback.quality,
+      keyPrefix: 'r34-quality-',
+    );
+    if (!mounted || selected == null || _playback.isLocal) return;
+    _preferences?.saveQuality(sourceKey, selected);
+    if (selected != _playback.quality) {
+      unawaited(_playback.load(quality: selected));
+    }
+  }
+
+  Future<T?> _showOptionSheet<T>({
+    required String title,
+    required List<T> options,
+    required String Function(T) labelOf,
+    required T current,
+    String? keyPrefix,
+  }) {
+    return showModalBottomSheet<T>(
+      context: context,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(title,
+                style:
+                    const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                for (final option in options)
+                  ChoiceChip(
+                    key: keyPrefix != null
+                        ? Key('$keyPrefix${labelOf(option)}')
+                        : Key(
+                            'r34-speed-${labelOf(option).replaceAll('x', '')}'),
+                    label: Text(labelOf(option)),
+                    selected: option == current,
+                    onSelected: (_) => Navigator.of(sheetContext).pop(option),
+                  ),
+              ],
+            ),
+          ]),
+        ),
+      ),
+    );
   }
 
   void _holdSpeed(bool holding) {
     if (holding && !_holdingSpeed && _enabled) {
-      _heldSpeed = _playback.speed;
       setState(() => _holdingSpeed = true);
-      unawaited(_playback.setSpeed(2));
+      unawaited(_playback.setSpeed(2, temporary: true));
     } else if (!holding && _holdingSpeed) {
-      final speed = _heldSpeed ?? 1;
-      _heldSpeed = null;
       setState(() => _holdingSpeed = false);
-      unawaited(_playback.setSpeed(speed));
+      unawaited(_playback.setSpeed(_playback.speed));
       _showControls();
     }
   }
@@ -386,7 +552,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
                     : Matrix4.identity()
                   ..translateByDouble(-constraints.maxWidth * 0.25,
                       -constraints.maxHeight * 0.25, 0, 1)
-                  ..scaleByDouble(1.5, 1.5, 1, 1);
+                  ..scaleByDouble(2.0, 2.0, 1, 1);
               });
             }
           },
@@ -400,7 +566,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
           child: InteractiveViewer(
               transformationController: _transform,
               minScale: 1,
-              maxScale: 2.5,
+              maxScale: 5.0,
               scaleEnabled: true,
               panEnabled: _transform.value.getMaxScaleOnAxis() > 1,
               onInteractionUpdate: (_) {
@@ -556,6 +722,41 @@ class R34PlayerPageState extends State<R34PlayerPage>
     });
   }
 
+  /// Flush-right episode drawer handle attached to the video's right edge in
+  /// both fullscreen and embedded modes. It stays visible beside the video
+  /// while controls are hidden so switching episodes is always one tap away.
+  Widget _episodesEdgeButton() {
+    if (widget.episodes.length <= 1 || widget.onEpisodeSelected == null) {
+      return const SizedBox.shrink();
+    }
+    return Align(
+      alignment: Alignment.centerRight,
+      child: Padding(
+        padding:
+            EdgeInsets.only(right: 0, top: 96, bottom: _fullscreen ? 96 : 128),
+        child: Material(
+          color: Colors.black.withValues(alpha: 0.42),
+          shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.horizontal(left: Radius.circular(12))),
+          clipBehavior: Clip.antiAlias,
+          child: Tooltip(
+            message: '选集'.tl,
+            child: InkWell(
+              key: _episodesAnchor,
+              onTap:
+                  _selectingEpisode ? null : () => unawaited(_showEpisodes()),
+              child: const SizedBox(
+                width: 34,
+                height: 72,
+                child: Icon(Icons.chevron_left, color: Colors.white, size: 28),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _controls() {
     final value = _playback.value;
     final enabled = value.isInitialized &&
@@ -612,26 +813,30 @@ class R34PlayerPageState extends State<R34PlayerPage>
                     Text(_time(value.duration),
                         style: const TextStyle(fontSize: 12)),
                   ]),
+                  const SizedBox(height: 6),
                   Builder(builder: (context) {
                     final tight = MediaQuery.sizeOf(context).width < 380 &&
                         (previous != null || next != null);
                     final constraints = BoxConstraints(
-                        minWidth: tight ? 32 : 40, minHeight: 48);
+                        minWidth: tight ? 32 : 40, minHeight: 40);
+                    final buttonStyle = IconButton.styleFrom(
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      minimumSize: Size(tight ? 32 : 40, 40),
+                      padding: EdgeInsets.zero,
+                    );
                     return Row(children: [
-                      if (widget.episodes.length > 1 &&
-                          widget.onEpisodeSelected != null)
-                        IconButton(
-                            key: _episodesAnchor,
-                            padding: const EdgeInsets.all(2),
-                            constraints: constraints,
-                            tooltip: '选集'.tl,
-                            icon: const Icon(Icons.playlist_play),
-                            onPressed: _selectingEpisode
-                                ? null
-                                : () => unawaited(_showEpisodes())),
+                      IconButton(
+                          key: const Key('r34-previous-episode'),
+                          style: buttonStyle,
+                          constraints: constraints,
+                          tooltip: '上一集'.tl,
+                          icon: const Icon(Icons.skip_previous),
+                          onPressed: !_selectingEpisode && previous != null
+                              ? () => unawaited(_selectEpisode(previous))
+                              : null),
                       IconButton(
                           key: const Key('r34-play-pause'),
-                          padding: const EdgeInsets.all(2),
+                          style: buttonStyle,
                           constraints: constraints,
                           tooltip: (_playback.wantsPlaying ? '暂停' : '播放').tl,
                           icon: value.isBuffering ||
@@ -647,61 +852,62 @@ class R34PlayerPageState extends State<R34PlayerPage>
                                   : Icons.play_arrow),
                           onPressed: enabled ? _togglePlaying : null),
                       IconButton(
-                          key: const Key('r34-previous-episode'),
-                          padding: const EdgeInsets.all(2),
-                          constraints: constraints,
-                          tooltip: '上一集'.tl,
-                          icon: const Icon(Icons.skip_previous),
-                          onPressed: !_selectingEpisode && previous != null
-                              ? () => unawaited(_selectEpisode(previous))
-                              : null),
-                      IconButton(
                           key: const Key('r34-next-episode'),
-                          padding: const EdgeInsets.all(2),
+                          style: buttonStyle,
                           constraints: constraints,
                           tooltip: '下一集'.tl,
                           icon: const Icon(Icons.skip_next),
                           onPressed: !_selectingEpisode && next != null
                               ? () => unawaited(_selectEpisode(next))
                               : null),
-                      IconButton(
-                          key: const Key('r34-volume'),
-                          padding: const EdgeInsets.all(2),
-                          constraints: constraints,
-                          tooltip: (_playback.volume == 0 ? '取消静音' : '静音').tl,
-                          icon: Icon(_playback.volume == 0
-                              ? Icons.volume_off
-                              : Icons.volume_up),
-                          onPressed: enabled
-                              ? () => unawaited(_playback
-                                  .setVolume(_playback.volume == 0 ? 1 : 0))
-                              : null),
                       Expanded(
                           child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: SizedBox(
-                                  width: _fullscreen ? 120 : (tight ? 88 : 96),
-                                  child: Slider(
-                                      key: const Key('r34-volume-slider'),
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 12),
-                                      value: _playback.volume,
-                                      onChanged: enabled
-                                          ? (volume) {
-                                              _showControls();
-                                              unawaited(
-                                                  _playback.setVolume(volume));
-                                            }
-                                          : null)))),
-                      IconButton(
-                          key: const Key('r34-fullscreen'),
-                          padding: const EdgeInsets.all(2),
-                          constraints: constraints,
-                          tooltip: (_fullscreen ? '退出全屏' : '全屏').tl,
-                          icon: Icon(_fullscreen
-                              ? Icons.fullscreen_exit
-                              : Icons.fullscreen),
-                          onPressed: _toggleFullscreen),
+                              alignment: Alignment.centerRight,
+                              child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                        key: const Key('r34-volume'),
+                                        style: buttonStyle,
+                                        constraints: constraints,
+                                        tooltip: (_playback.volume == 0
+                                                ? '取消静音'
+                                                : '静音')
+                                            .tl,
+                                        icon: Icon(_playback.volume == 0
+                                            ? Icons.volume_off
+                                            : Icons.volume_up),
+                                        onPressed:
+                                            enabled ? _toggleMute : null),
+                                    SizedBox(
+                                        width: _fullscreen
+                                            ? 100
+                                            : (tight ? 44 : 72),
+                                        child: Slider(
+                                            key: const Key('r34-volume-slider'),
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 4, vertical: 12),
+                                            value: _playback.volume,
+                                            onChangeEnd:
+                                                _preferences?.saveVolume,
+                                            onChanged: enabled
+                                                ? (volume) {
+                                                    _showControls();
+                                                    unawaited(_playback
+                                                        .setVolume(volume));
+                                                  }
+                                                : null)),
+                                    IconButton(
+                                        key: const Key('r34-fullscreen'),
+                                        style: buttonStyle,
+                                        constraints: constraints,
+                                        tooltip:
+                                            (_fullscreen ? '退出全屏' : '全屏').tl,
+                                        icon: Icon(_fullscreen
+                                            ? Icons.fullscreen_exit
+                                            : Icons.fullscreen),
+                                        onPressed: _toggleFullscreen),
+                                  ]))),
                     ]);
                   }),
                 ]))));
@@ -730,58 +936,6 @@ class R34PlayerPageState extends State<R34PlayerPage>
                                   : Icons.play_arrow,
                               color: Colors.white,
                               size: 38)))))));
-
-  Widget _moreMenu() => PopupMenuButton<String>(
-      key: const Key('r34-more'),
-      tooltip: '更多'.tl,
-      icon: const Icon(Icons.more_vert),
-      onSelected: (option) {
-        if (option == 'external') {
-          unawaited(_openExternal());
-        } else if (option == 'reload') {
-          unawaited(_playback.load());
-        } else if (option.startsWith('speed:')) {
-          final speed = double.tryParse(option.substring('speed:'.length));
-          if (speed != null) unawaited(_playback.setSpeed(speed));
-        } else if (option.startsWith('quality:')) {
-          final quality = option.substring('quality:'.length);
-          if (quality != _playback.quality) {
-            unawaited(_playback.load(quality: quality));
-          }
-        }
-      },
-      itemBuilder: (_) {
-        final sources = (_playback.video ?? widget.video).sources;
-        return [
-          PopupMenuItem<String>(enabled: false, child: Text('倍速'.tl)),
-          for (final speed in R34Playback.speeds)
-            CheckedPopupMenuItem<String>(
-                key: Key('r34-speed-$speed'),
-                value: 'speed:$speed',
-                checked: speed == _playback.speed,
-                child: Text('${speed}x')),
-          if (!_playback.isLocal && sources.isNotEmpty)
-            PopupMenuItem<String>(enabled: false, child: Text('视频清晰度'.tl)),
-          if (!_playback.isLocal)
-            for (final source in sources)
-              CheckedPopupMenuItem<String>(
-                  key: Key('r34-quality-${source.label}'),
-                  value: 'quality:${source.label}',
-                  checked: source.label == _playback.quality,
-                  child: Text(source.label)),
-          PopupMenuItem(
-              value: 'reload',
-              child: ListTile(
-                  leading: const Icon(Icons.refresh), title: Text('重载'.tl))),
-          PopupMenuItem(
-              key: const Key('r34-external-open'),
-              value: 'external',
-              enabled: !_openingExternal,
-              child: ListTile(
-                  leading: const Icon(Icons.open_in_new),
-                  title: Text('外部打开'.tl))),
-        ];
-      });
 
   @override
   Widget build(BuildContext context) => Theme(
@@ -812,14 +966,21 @@ class R34PlayerPageState extends State<R34PlayerPage>
                     foregroundColor: Colors.black,
                     surfaceTintColor: Colors.transparent,
                     title: Text(widget.video.title,
-                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                            color: Colors.black, fontSize: 8, height: 1.2),
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(
+                                color: Colors.black,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                height: 1.3),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis),
                     actions: [_moreMenu()]),
             body: _fullscreen
                 ? Stack(fit: StackFit.expand, children: [
                     _scene(),
+                    _episodesEdgeButton(),
                     if (_holdingSpeed)
                       const Positioned(
                           top: 64,
@@ -853,12 +1014,15 @@ class R34PlayerPageState extends State<R34PlayerPage>
                                         maxLines: 2,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
-                                            fontSize: 8, height: 1.2))),
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w500,
+                                            height: 1.3))),
                                 _moreMenu(),
                               ]))),
                   ])
                 : Stack(fit: StackFit.expand, children: [
                     _scene(),
+                    _episodesEdgeButton(),
                     if (_holdingSpeed)
                       const Positioned(
                           top: 64,
@@ -885,5 +1049,118 @@ class R34PlayerPageState extends State<R34PlayerPage>
     return seconds >= 3600
         ? '${seconds ~/ 3600}:$minutes:$remainder'
         : '$minutes:$remainder';
+  }
+}
+
+class _EpisodeCard extends StatelessWidget {
+  const _EpisodeCard({
+    required this.episode,
+    required this.index,
+    required this.isCurrent,
+    required this.onTap,
+    super.key,
+  });
+
+  final VideoEpisode episode;
+  final int index;
+  final bool isCurrent;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final hasCover = (episode.cover ?? '').isNotEmpty;
+    return Material(
+      color: isCurrent
+          ? colors.primaryContainer.withOpacity(0.35)
+          : colors.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            SizedBox(
+              width: 132,
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (hasCover)
+                      VideoCover(
+                          image: CachedImageProvider(episode.cover!),
+                          shrinkToFit: false)
+                    else
+                      ColoredBox(
+                        color: colors.surfaceContainerHighest,
+                        child: Icon(Icons.play_circle_outline,
+                            color: colors.outline, size: 32),
+                      ),
+                    if (isCurrent)
+                      Container(
+                        color: Colors.black38,
+                        alignment: Alignment.center,
+                        child: const Icon(Icons.play_circle_filled,
+                            color: Colors.white, size: 32),
+                      ),
+                    Positioned(
+                      left: 6,
+                      top: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text('${index + 1}',
+                            style: const TextStyle(
+                                color: Colors.white, fontSize: 11)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      episode.title,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 13,
+                          height: 1.3,
+                          fontWeight:
+                              isCurrent ? FontWeight.w600 : FontWeight.w500,
+                          color: isCurrent ? colors.primary : colors.onSurface),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      isCurrent
+                          ? '正在播放'
+                          : (episode.subtitle?.isNotEmpty == true
+                              ? episode.subtitle!
+                              : 'EP ${index + 1}'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 11.5, color: colors.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

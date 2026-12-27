@@ -751,6 +751,10 @@ class MissAvNetwork {
           {required String itemId, required String referer}) =>
       _serializeFavorite(() => _writeFavorite(itemId, referer, true));
 
+  Future<Res<bool>> removeFavoriteFromDetail(
+          {required String itemId, required String referer}) =>
+      _serializeFavorite(() => _writeFavorite(itemId, referer, false));
+
   Future<Res<bool>> _serializeFavorite(Future<Res<bool>> Function() write) {
     final previous = _favoriteWrites;
     final pending = previous == null ? write() : previous.then((_) => write());

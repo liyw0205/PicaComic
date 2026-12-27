@@ -26,10 +26,11 @@ import '../../network/network_logging.dart';
 import 'jm_comments_page.dart';
 
 class JmComicPage extends BaseComicPage<JmComicInfo> {
-  const JmComicPage(this.id, {super.key});
+  const JmComicPage(this.id, {super.key, this.comicCover});
 
   @override
   final String id;
+  final String? comicCover;
 
   @override
   ActionFunc? get onLike => () {
@@ -100,7 +101,8 @@ class JmComicPage extends BaseComicPage<JmComicInfo> {
       };
 
   @override
-  String get cover => getJmCoverUrl(id);
+  String get cover =>
+      comicCover?.isNotEmpty == true ? comicCover! : getJmCoverUrl(id);
 
   @override
   void download() {

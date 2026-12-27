@@ -8,20 +8,38 @@ class PaneItemEntry {
   IconData activeIcon;
 
   final List<PaneItemShortcut> shortcuts;
+  final List<PaneItemShortcut> Function()? shortcutsProvider;
 
   PaneItemEntry(
       {required this.label,
       required this.icon,
       required this.activeIcon,
-      this.shortcuts = const []});
+      this.shortcuts = const [],
+      this.shortcutsProvider});
 }
 
 class PaneItemShortcut {
-  const PaneItemShortcut({required this.label, required this.onTap});
+  const PaneItemShortcut(
+      {required this.label, required this.onTap, this.group = ''})
+      : isDivider = false;
+
+  const PaneItemShortcut.divider()
+      : label = '',
+        onTap = _noop,
+        group = '',
+        isDivider = true;
 
   final String label;
   final VoidCallback onTap;
+  final bool isDivider;
+
+  /// Optional grouping key ('comic' / 'video' / 'network' / 'local'). Items with
+  /// different groups are separated by a divider or rendered in 3-col grids
+  /// per group.
+  final String group;
 }
+
+void _noop() {}
 
 class PaneActionEntry {
   String label;
@@ -30,8 +48,14 @@ class PaneActionEntry {
 
   VoidCallback onTap;
 
+  /// Page index on which this action is hidden from the top/side bar.
+  int? hiddenOnPage;
+
   PaneActionEntry(
-      {required this.label, required this.icon, required this.onTap});
+      {required this.label,
+      required this.icon,
+      required this.onTap,
+      this.hiddenOnPage});
 }
 
 class NaviPane extends StatefulWidget {
@@ -98,7 +122,9 @@ class NaviPaneState extends State<NaviPane>
 
   Future<void> _showShortcuts(int index, BuildContext anchorContext) async {
     final entry = widget.paneItems[index];
-    if (entry.shortcuts.isEmpty) return;
+    final resolvedShortcuts =
+        entry.shortcutsProvider?.call() ?? entry.shortcuts;
+    if (resolvedShortcuts.isEmpty) return;
     if (!anchorContext.mounted) return;
     final trigger = anchorContext.findRenderObject();
     final overlayState = Overlay.of(anchorContext);
@@ -108,9 +134,18 @@ class NaviPaneState extends State<NaviPane>
     final origin =
         trigger.localToGlobal(Offset.zero, ancestor: overlay) & trigger.size;
     final menuWidth = math.min(360.0, overlay.size.width - 16);
-    final rows = (entry.shortcuts.length / 3).ceil();
-    final menuHeight =
-        math.min(overlay.size.height - 16, rows * 40.0 + (rows - 1) * 4.0 + 16);
+    final groups = <String>[];
+    final groupCounts = <String, int>{};
+    for (final shortcut in resolvedShortcuts) {
+      if (shortcut.isDivider) continue;
+      if (!groupCounts.containsKey(shortcut.group)) groups.add(shortcut.group);
+      groupCounts[shortcut.group] = (groupCounts[shortcut.group] ?? 0) + 1;
+    }
+    final totalRows =
+        groups.fold<int>(0, (sum, g) => sum + ((groupCounts[g]! + 2) ~/ 3));
+    final dividerCount = groups.isEmpty ? 0 : groups.length - 1;
+    final naturalHeight = 58.0 + totalRows * 48.0 + dividerCount * 17.0 + 8.0;
+    final menuHeight = math.min(overlay.size.height - 32, naturalHeight);
     final left = (origin.left + (origin.width - menuWidth) / 2)
         .clamp(8.0, math.max(8.0, overlay.size.width - menuWidth - 8.0))
         .toDouble();
@@ -127,11 +162,12 @@ class NaviPaneState extends State<NaviPane>
     overlayEntry = _shortcutOverlay = OverlayEntry(
       builder: (overlayContext) => _PaneShortcutOverlay(
         label: entry.label,
-        shortcuts: entry.shortcuts,
+        shortcuts: resolvedShortcuts,
         left: left,
         top: top,
         width: menuWidth,
         height: menuHeight,
+        icon: entry.icon,
         onClose: close,
         onSelect: (shortcut) {
           close();
@@ -288,13 +324,14 @@ class NaviPaneState extends State<NaviPane>
             ),
             const Spacer(),
             for (var action in widget.paneActions)
-              Tooltip(
-                message: action.label,
-                child: IconButton(
-                  icon: Icon(action.icon),
-                  onPressed: action.onTap,
-                ),
-              )
+              if (action.hiddenOnPage != currentPage)
+                Tooltip(
+                  message: action.label,
+                  child: IconButton(
+                    icon: Icon(action.icon),
+                    onPressed: action.onTap,
+                  ),
+                )
           ],
         ),
       ),
@@ -381,14 +418,14 @@ class NaviPaneState extends State<NaviPane>
                     ),
                   ),
                   const Spacer(),
-                  ...List<Widget>.generate(
-                    widget.paneActions.length,
-                    (index) => _PaneActionWidget(
-                      entry: widget.paneActions[index],
-                      showTitle: value == 3,
-                      key: ValueKey(index + widget.paneItems.length),
-                    ),
-                  ),
+                  for (var action in widget.paneActions) ...[
+                    if (action.hiddenOnPage != currentPage)
+                      _PaneActionWidget(
+                        entry: action,
+                        showTitle: value == 3,
+                        key: ValueKey(action.label),
+                      ),
+                  ],
                   const SizedBox(
                     height: 16,
                   )
@@ -413,6 +450,7 @@ class _PaneShortcutOverlay extends StatelessWidget {
     required this.height,
     required this.onClose,
     required this.onSelect,
+    this.icon,
   });
 
   final String label;
@@ -421,18 +459,20 @@ class _PaneShortcutOverlay extends StatelessWidget {
   final double top;
   final double width;
   final double height;
+  final IconData? icon;
   final VoidCallback onClose;
   final ValueChanged<PaneItemShortcut> onSelect;
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Stack(
       children: [
         Positioned.fill(
           child: ModalBarrier(
             dismissible: true,
             onDismiss: onClose,
-            color: Colors.black26,
+            color: colors.shadow.withOpacity(0.18),
             semanticsLabel:
                 MaterialLocalizations.of(context).modalBarrierDismissLabel,
           ),
@@ -443,38 +483,133 @@ class _PaneShortcutOverlay extends StatelessWidget {
           width: width,
           height: height,
           child: Material(
-            elevation: 8,
-            borderRadius: BorderRadius.circular(12),
+            color: colors.surface,
+            elevation: 12,
+            shadowColor: colors.shadow.withOpacity(0.25),
+            surfaceTintColor: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(
+                  color: colors.outlineVariant.withOpacity(0.5), width: 0.8),
+            ),
             clipBehavior: Clip.antiAlias,
-            child: GridView.builder(
-              padding: const EdgeInsets.all(8),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 3,
-                mainAxisExtent: 40,
-                crossAxisSpacing: 4,
-                mainAxisSpacing: 4,
-              ),
-              itemCount: shortcuts.length,
-              itemBuilder: (context, index) {
-                final shortcut = shortcuts[index];
-                return OutlinedButton(
-                  key: Key('pane-shortcut-$label-${shortcut.label}'),
-                  style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 4)),
-                  onPressed: () => onSelect(shortcut),
-                  child: Text(
-                    shortcut.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+                  child: Row(children: [
+                    Icon(icon ?? Icons.widgets_outlined,
+                        size: 18, color: colors.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: colors.onSurface)),
+                    ),
+                    Text('${shortcuts.length} 个来源',
+                        style: TextStyle(
+                            fontSize: 11, color: colors.onSurfaceVariant)),
+                    const SizedBox(width: 4),
+                    SizedBox(
+                      width: 32,
+                      height: 32,
+                      child: IconButton(
+                        tooltip: '关闭',
+                        padding: EdgeInsets.zero,
+                        icon: Icon(Icons.close,
+                            size: 18, color: colors.onSurfaceVariant),
+                        onPressed: onClose,
+                      ),
+                    ),
+                  ]),
+                ),
+                Divider(
+                    height: 1,
+                    thickness: 0.6,
+                    color: colors.outlineVariant.withOpacity(0.5)),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                    children: _buildShortcutSections(colors, onSelect),
                   ),
-                );
-              },
+                ),
+              ],
             ),
           ),
         ),
       ],
     );
+  }
+
+  List<Widget> _buildShortcutSections(
+      ColorScheme colors, ValueChanged<PaneItemShortcut> onSelect) {
+    final groups = <String>[];
+    final byGroup = <String, List<PaneItemShortcut>>{};
+    for (final s in shortcuts) {
+      if (s.isDivider) continue;
+      final g = s.group;
+      if (!byGroup.containsKey(g)) groups.add(g);
+      byGroup.putIfAbsent(g, () => []).add(s);
+    }
+    final children = <Widget>[];
+    for (var gi = 0; gi < groups.length; gi++) {
+      final items = byGroup[groups[gi]]!;
+      if (gi > 0) {
+        children.add(Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Divider(
+              height: 1,
+              thickness: 1,
+              color: colors.outlineVariant.withOpacity(0.7)),
+        ));
+      }
+      for (var rowStart = 0; rowStart < items.length; rowStart += 3) {
+        children.add(Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Row(
+            children: [
+              for (var col = 0; col < 3; col++) ...[
+                if (col > 0) const SizedBox(width: 6),
+                Expanded(
+                  child: rowStart + col < items.length
+                      ? OutlinedButton(
+                          key: Key(
+                              'pane-shortcut-$label-${items[rowStart + col].label}'),
+                          style: OutlinedButton.styleFrom(
+                            elevation: 0,
+                            backgroundColor: colors.surfaceContainerHighest
+                                .withOpacity(0.45),
+                            foregroundColor: colors.onSurface,
+                            side: BorderSide.none,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            minimumSize: const Size(0, 42),
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                          ),
+                          onPressed: () => onSelect(items[rowStart + col]),
+                          child: Text(
+                            items[rowStart + col].label,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 12.5, height: 1.2),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ],
+          ),
+        ));
+      }
+    }
+    return children;
   }
 }
 
@@ -663,10 +798,16 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
           child: GestureDetector(
             behavior: HitTestBehavior.translucent,
             onTap: widget.onTap,
-            onLongPress: widget.entry.shortcuts.isEmpty
-                ? null
-                : () => widget.onLongPress?.call(context),
-            child: buildContent(),
+            onLongPress: (widget.entry.shortcuts.isNotEmpty ||
+                    widget.entry.shortcutsProvider != null)
+                ? () => widget.onLongPress?.call(context)
+                : null,
+            child: Semantics(
+              label: widget.entry.label,
+              button: true,
+              selected: widget.enabled,
+              child: buildContent(),
+            ),
           ),
         );
       },

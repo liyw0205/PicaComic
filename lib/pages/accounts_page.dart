@@ -7,18 +7,27 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 class AccountsPageLogic extends StateController {
+  int group = 0;
   final _reLogin = <String, bool>{};
   final _loginAction = <String, bool>{};
+  final _loginActionId = <String, String>{};
   final _logout = <String, bool>{};
   final _accountListeners = <(Listenable, VoidCallback)>[];
 
   void watchAccounts() {
     final sources = ComicSource.sources.toList();
+    final accountSources = sources.where((source) => source.account != null);
+    if (accountSources.isNotEmpty &&
+        accountSources
+            .every((source) => videoSourceKeys.contains(source.key))) {
+      group = 1;
+    }
     for (final source in sources) {
       final changes = source.account?.loginStateChanges;
       if (changes == null) continue;
@@ -41,6 +50,12 @@ class AccountsPageLogic extends StateController {
     });
   }
 
+  void selectGroup(int value) {
+    if (group == value) return;
+    group = value;
+    update();
+  }
+
   @override
   void dispose() {
     for (final (changes, listener) in _accountListeners) {
@@ -54,23 +69,434 @@ class AccountsPageLogic extends StateController {
 class AccountsPage extends StatelessWidget {
   const AccountsPage({super.key});
 
+  String _accountSummary(ComicSource source) {
+    if (!source.isLogin) return '未登录，点击登录'.tl;
+    final details = <String>[];
+    for (final item in source.account!.infoItems) {
+      final data = item.data;
+      if (data == null) continue;
+      final value = data().trim();
+      if (value.isNotEmpty && value != '已登录'.tl) details.add(value);
+    }
+    if (source.key == 'iwara') {
+      final name = source.data['iwaraUsername']?.toString().trim() ?? '';
+      if (name.isNotEmpty && !name.contains('{}')) details.insert(0, name);
+    }
+    if (details.isNotEmpty) return details.toSet().join(' · ');
+    return '已登录'.tl;
+  }
+
+  void _refreshAccountUi(AccountsPageLogic controller) {
+    if (!controller.isDisposed) controller.update();
+    StateController.findOrNull(tag: 'me_page')?.update();
+  }
+
+  Future<void> _runLoginEntry(
+    BuildContext context,
+    ComicSource source,
+    AccountsPageLogic controller,
+    Future<void> Function() action, {
+    required String id,
+  }) async {
+    if (controller.isDisposed ||
+        controller._loginAction[source.key] == true ||
+        controller._logout[source.key] == true) {
+      return;
+    }
+    controller._loginAction[source.key] = true;
+    controller._loginActionId[source.key] = id;
+    controller.update();
+    try {
+      await action();
+      await source.saveData();
+    } catch (_) {
+      if (context.mounted && !controller.isDisposed) {
+        showToast(message: '登录失败'.tl);
+      }
+    } finally {
+      controller._loginAction.remove(source.key);
+      controller._loginActionId.remove(source.key);
+      _refreshAccountUi(controller);
+    }
+  }
+
+  Future<void> _openLogin(
+    BuildContext context,
+    ComicSource source,
+    AccountsPageLogic controller,
+  ) async {
+    if (controller.isDisposed || !context.mounted) return;
+    final account = source.account!;
+    final hasLogin = account.onLogin != null || account.login != null;
+    if (!hasLogin && account.loginActions.isEmpty) {
+      showToast(message: '暂无可用的登录方式'.tl);
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('选择登录方式'.tl,
+                  style: Theme.of(sheetContext).textTheme.titleMedium),
+              const SizedBox(height: 8),
+              ..._loginTiles(
+                context,
+                source,
+                controller,
+                closeContext: sheetContext,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _loginTiles(
+    BuildContext context,
+    ComicSource source,
+    AccountsPageLogic controller, {
+    BuildContext? closeContext,
+  }) {
+    final account = source.account!;
+    final logged = source.isLogin;
+    final loadingId = controller._loginActionId[source.key];
+    final tiles = <Widget>[];
+    void closeSheet() {
+      if (closeContext != null && Navigator.of(closeContext).canPop()) {
+        Navigator.of(closeContext).pop();
+      }
+    }
+
+    if (!logged && (account.onLogin != null || account.login != null)) {
+      tiles.add(ListTile(
+        key: Key('account-login-${source.key}'),
+        leading: const Icon(Icons.login),
+        title: Text('登录'.tl),
+        trailing: loadingId == 'password'
+            ? const SizedBox.square(
+                dimension: 24,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.chevron_right),
+        onTap: () {
+          closeSheet();
+          unawaited(_runLoginEntry(
+            context,
+            source,
+            controller,
+            () async {
+              if (account.onLogin != null) {
+                await account.onLogin!(context);
+              }
+              if (account.login != null && context.mounted) {
+                await context.to(
+                  () => _LoginPage(
+                    login: account.login!,
+                    registerWebsite: account.registerWebsite,
+                  ),
+                );
+              }
+            },
+            id: 'password',
+          ));
+        },
+      ));
+    }
+    for (final action in account.loginActions) {
+      final id = 'action:${action.title}';
+      tiles.add(ListTile(
+        key: Key('account-login-${source.key}-${action.title}'),
+        leading: Icon(action.icon ?? Icons.public),
+        title: Text(
+            (logged ? action.loggedInTitle ?? action.title : action.title).tl),
+        trailing: loadingId == id
+            ? const SizedBox.square(
+                dimension: 24,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.chevron_right),
+        onTap: () {
+          closeSheet();
+          unawaited(_runLoginEntry(
+            context,
+            source,
+            controller,
+            () => action.onLogin(context),
+            id: id,
+          ));
+        },
+      ));
+    }
+    return tiles;
+  }
+
+  Future<void> _relogin(
+    BuildContext context,
+    ComicSource source,
+    AccountsPageLogic controller,
+  ) async {
+    if (controller.isDisposed ||
+        controller._reLogin[source.key] == true ||
+        controller._loginAction[source.key] == true ||
+        controller._logout[source.key] == true) {
+      return;
+    }
+    final login = source.account!.login;
+    if (login == null) return;
+    final account = source.data['account'];
+    if (account is! List ||
+        account.length < 2 ||
+        account[0] is! String ||
+        account[1] is! String) {
+      showToast(message: '无数据'.tl);
+      return;
+    }
+    controller._reLogin[source.key] = true;
+    controller.update();
+    try {
+      final res = await login(account[0], account[1]);
+      if (!context.mounted || controller.isDisposed) return;
+      showToast(
+          message: res.error ? res.errorMessage ?? '网络错误'.tl : '重新登录成功'.tl);
+    } catch (_) {
+      if (context.mounted && !controller.isDisposed) {
+        showToast(message: '网络错误'.tl);
+      }
+    } finally {
+      controller._reLogin.remove(source.key);
+      _refreshAccountUi(controller);
+    }
+  }
+
+  Future<void> _logoutSource(
+    BuildContext context,
+    ComicSource source,
+    AccountsPageLogic controller,
+  ) async {
+    if (controller.isDisposed || controller._logout[source.key] == true) return;
+    controller._logout[source.key] = true;
+    controller.update();
+    try {
+      await source.account?.logout();
+      source.data['account'] = null;
+      await source.saveData();
+    } catch (error, stack) {
+      final reason = safeNetworkError(error);
+      Log.warning(
+          'Accounts', 'Logout failed for ${source.key}: $reason\n$stack');
+      if (context.mounted && !controller.isDisposed) {
+        showToast(message: '退出登录失败：$reason');
+      }
+    } finally {
+      controller._logout.remove(source.key);
+      _refreshAccountUi(controller);
+    }
+  }
+
+  void setClipboard(String text) {
+    Clipboard.setData(ClipboardData(text: text));
+    showToast(message: '已复制'.tl, icon: const Icon(Icons.check));
+  }
+
+  Future<void> _showOnlineActions(
+    BuildContext context,
+    ComicSource source,
+    AccountsPageLogic controller,
+  ) async {
+    final actions = <Widget>[
+      ListTile(
+        leading: const Icon(Icons.copy_outlined),
+        title: Text('复制账号信息'.tl),
+        subtitle: Text('只复制昵称、账号 ID 等非凭据资料'.tl),
+        onTap: () {
+          Navigator.pop(context);
+          try {
+            final details = <String>[
+              '${source.name.tl}：${_accountSummary(source)}'
+            ];
+            for (final item in source.account!.infoItems) {
+              final data = item.data;
+              if (data == null) continue;
+              final value = data().trim();
+              if (value.isNotEmpty && value != '已登录'.tl) {
+                details.add('${item.title.tl}：$value');
+              }
+            }
+            setClipboard(details.toSet().join('\n'));
+          } catch (_) {
+            showToast(message: '无法读取账号信息'.tl);
+          }
+        },
+      ),
+    ];
+    final refreshToken = source.data['iwaraRefreshToken'];
+    if (source.key == 'iwara' &&
+        refreshToken is String &&
+        refreshToken.isNotEmpty) {
+      actions.add(ListTile(
+        leading: const Icon(Icons.key_outlined),
+        title: Text('复制 Iwara Token'.tl),
+        subtitle: Text('复制敏感登录凭据'.tl),
+        onTap: () async {
+          Navigator.pop(context);
+          final confirmed = await showDialog<bool>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+              title: Text('复制敏感凭据？'.tl),
+              content: Text('Token 可用于访问账号，请勿分享，并在使用后清除剪贴板。'.tl),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                    child: Text('取消'.tl)),
+                FilledButton(
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                    child: Text('确认复制'.tl)),
+              ],
+            ),
+          );
+          if (confirmed == true) setClipboard(refreshToken);
+        },
+      ));
+    }
+    actions.add(ListTile(
+      leading: Icon(Icons.logout, color: Theme.of(context).colorScheme.error),
+      title: Text('退出登录'.tl),
+      onTap: () {
+        Navigator.pop(context);
+        unawaited(_logoutSource(context, source, controller));
+      },
+    ));
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (_) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: actions),
+      ),
+    );
+  }
+
+  Iterable<Widget> _accountInfoWidgets(
+    BuildContext context,
+    ComicSource source,
+  ) sync* {
+    for (final item in source.account!.infoItems) {
+      if (item.builder != null) {
+        yield item.builder!(context);
+        continue;
+      }
+      final data = item.data;
+      if (data == null) continue;
+      final value = data().trim();
+      if (value.isEmpty) continue;
+      final row = Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+        child: Row(children: [
+          Text(
+            item.title.tl,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ]),
+      );
+      if (item.onTap != null) {
+        yield InkWell(onTap: item.onTap, child: row);
+      } else {
+        yield row;
+      }
+    }
+  }
+
+  Iterable<Widget> _onlineTiles(
+    BuildContext context,
+    ComicSource source,
+    AccountsPageLogic controller,
+  ) sync* {
+    final account = source.account!;
+    final login = account.login;
+    final loadingReLogin = controller._reLogin[source.key] == true;
+    if (account.allowReLogin &&
+        login != null &&
+        source.data['account'] is! String &&
+        source.key != 'picacg') {
+      yield ListTile(
+        key: Key('account-relogin-${source.key}'),
+        leading: const Icon(Icons.refresh),
+        title: Text('重新登录'.tl),
+        subtitle: Text('如果登录失效点击此处'.tl),
+        trailing: loadingReLogin
+            ? const SizedBox.square(
+                dimension: 24,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : null,
+        onTap: () => unawaited(_relogin(context, source, controller)),
+      );
+    }
+    final loadingLogout = controller._logout[source.key] == true;
+    yield ListTile(
+      key: Key('account-logout-${source.key}'),
+      leading: Icon(Icons.logout, color: Theme.of(context).colorScheme.error),
+      title: Text('退出登录'.tl),
+      trailing: loadingLogout
+          ? const SizedBox.square(
+              dimension: 24,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : null,
+      onTap: () => unawaited(_logoutSource(context, source, controller)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     var body = StateBuilder<AccountsPageLogic>(
       init: AccountsPageLogic(),
       initState: (logic) => logic.watchAccounts(),
       builder: (logic) {
-        return CustomScrollView(
-          slivers: [
-            SliverList(
-              delegate: SliverChildListDelegate(
-                buildContent(context, logic).toList(),
+        return CloudflareScopeMarker.all(
+          child: CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  child: SegmentedButton<int>(
+                    showSelectedIcon: false,
+                    segments: [
+                      ButtonSegment(value: 0, label: Text('漫画账号'.tl)),
+                      ButtonSegment(value: 1, label: Text('视频账号'.tl)),
+                    ],
+                    selected: {logic.group},
+                    onSelectionChanged: (value) =>
+                        logic.selectGroup(value.single),
+                  ),
+                ),
               ),
-            ),
-            SliverPadding(
-              padding: EdgeInsets.only(bottom: context.padding.bottom),
-            )
-          ],
+              SliverList(
+                delegate: SliverChildListDelegate(
+                  buildContent(context, logic).toList(),
+                ),
+              ),
+              SliverPadding(
+                padding: EdgeInsets.only(bottom: context.padding.bottom),
+              )
+            ],
+          ),
         );
       },
     );
@@ -89,188 +515,75 @@ class AccountsPage extends StatelessWidget {
 
   Iterable<Widget> buildContent(
       BuildContext context, AccountsPageLogic controller) sync* {
-    var sources =
-        ComicSource.sources.where((element) => element.account != null);
+    var sources = ComicSource.sources.where((element) =>
+        element.account != null &&
+        (controller.group == 1
+            ? videoSourceKeys.contains(element.key)
+            : !videoSourceKeys.contains(element.key)));
     if (sources.isEmpty) return;
 
     for (var element in sources) {
       final bool logged = element.isLogin;
+      final bool loading = controller._loginAction[element.key] == true ||
+          controller._reLogin[element.key] == true ||
+          controller._logout[element.key] == true;
+      final colors = Theme.of(context).colorScheme;
       yield Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-        child: Text(
-          element.name.tl,
-          style: const TextStyle(fontSize: 20),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+        child: Card(
+          margin: EdgeInsets.zero,
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              InkWell(
+                key: Key('account-card-${element.key}'),
+                onTap: loading
+                    ? null
+                    : () => logged
+                        ? _showOnlineActions(context, element, controller)
+                        : _openLogin(context, element, controller),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+                  child: Row(children: [
+                    _AccountAvatar(sourceKey: element.key, logged: logged),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            element.name.tl,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            logged ? _accountSummary(element) : '未登录，点击登录'.tl,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(color: colors.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      logged ? Icons.more_horiz : Icons.login,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ]),
+                ),
+              ),
+              if (logged) ..._accountInfoWidgets(context, element),
+              ..._loginTiles(context, element, controller),
+              if (logged) ..._onlineTiles(context, element, controller),
+              const SizedBox(height: 4),
+            ],
+          ),
         ),
       );
-      if (!logged &&
-          (element.account!.onLogin != null ||
-              element.account!.login != null)) {
-        yield ListTile(
-          title: Text("登录".tl),
-          onTap: () async {
-            if (controller.isDisposed ||
-                controller._loginAction[element.key] == true ||
-                controller._logout[element.key] == true) return;
-            if (element.account!.onLogin != null) {
-              await element.account!.onLogin!(context);
-            }
-            if (element.account!.login != null && context.mounted) {
-              await context.to(
-                () => _LoginPage(
-                  login: element.account!.login!,
-                  registerWebsite: element.account!.registerWebsite,
-                ),
-              );
-              try {
-                await element.saveData();
-              } catch (_) {
-                if (context.mounted) showToast(message: "保存失败".tl);
-              }
-            }
-            if (!controller.isDisposed) controller.update();
-            StateController.findOrNull(tag: "me_page")?.update();
-          },
-        );
-      }
-      for (final action in element.account!.loginActions) {
-        final loading = controller._loginAction[element.key] == true;
-        yield ListTile(
-          title: Text(
-              (logged ? action.loggedInTitle ?? action.title : action.title)
-                  .tl),
-          trailing: loading
-              ? const SizedBox.square(
-                  dimension: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : Icon(action.icon ?? Icons.public),
-          onTap: () async {
-            if (controller.isDisposed ||
-                controller._loginAction[element.key] == true ||
-                controller._reLogin[element.key] == true ||
-                controller._logout[element.key] == true) {
-              return;
-            }
-            controller._loginAction[element.key] = true;
-            controller.update();
-            try {
-              await action.onLogin(context);
-            } catch (_) {
-              if (context.mounted && !controller.isDisposed) {
-                showToast(message: '登录失败'.tl);
-              }
-            } finally {
-              controller._loginAction.remove(element.key);
-              if (!controller.isDisposed) controller.update();
-              StateController.findOrNull(tag: 'me_page')?.update();
-            }
-          },
-        );
-      }
-      if (logged) {
-        for (var item in element.account!.infoItems) {
-          if (item.builder != null) {
-            yield item.builder!(context);
-          } else {
-            yield ListTile(
-              title: Text(item.title.tl),
-              subtitle: item.data == null ? null : Text(item.data!()),
-              onTap: item.onTap,
-            );
-          }
-        }
-        final login = element.account!.login;
-        if (element.account!.allowReLogin &&
-            login != null &&
-            element.data['account'] is! String) {
-          bool loading = controller._reLogin[element.key] == true;
-          yield ListTile(
-            title: Text("重新登录".tl),
-            subtitle: Text("如果登录失效点击此处".tl),
-            onTap: () async {
-              if (controller.isDisposed ||
-                  controller._reLogin[element.key] == true ||
-                  controller._loginAction[element.key] == true ||
-                  controller._logout[element.key] == true) {
-                return;
-              }
-              final account = element.data["account"];
-              if (account is! List ||
-                  account.length < 2 ||
-                  account[0] is! String ||
-                  account[1] is! String) {
-                showToast(message: "无数据".tl);
-                return;
-              }
-              controller._reLogin[element.key] = true;
-              controller.update();
-              try {
-                final res = await login(account[0], account[1]);
-                if (!context.mounted || controller.isDisposed) return;
-                showToast(
-                    message: res.error
-                        ? res.errorMessage ?? "网络错误".tl
-                        : "重新登录成功".tl);
-              } catch (_) {
-                if (context.mounted && !controller.isDisposed) {
-                  showToast(message: "网络错误".tl);
-                }
-              } finally {
-                controller._reLogin.remove(element.key);
-                controller.update();
-                StateController.findOrNull(tag: "me_page")?.update();
-              }
-            },
-            trailing: loading
-                ? const SizedBox.square(
-                    dimension: 24,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                    ),
-                  )
-                : const Icon(Icons.refresh),
-          );
-        }
-        yield ListTile(
-          title: Text("退出登录".tl),
-          onTap: () async {
-            if (controller.isDisposed ||
-                controller._logout[element.key] == true ||
-                controller._loginAction[element.key] == true ||
-                controller._reLogin[element.key] == true) return;
-            controller._logout[element.key] = true;
-            controller.update();
-            try {
-              await element.account?.logout();
-              element.data["account"] = null;
-              await element.saveData();
-            } catch (error, stack) {
-              final reason = safeNetworkError(error);
-              Log.warning('Accounts',
-                  'Logout failed for ${element.key}: $reason\n$stack');
-              if (context.mounted && !controller.isDisposed) {
-                showToast(message: '退出登录失败：$reason');
-              }
-            } finally {
-              controller._logout.remove(element.key);
-              if (!controller.isDisposed) controller.update();
-              StateController.findOrNull(tag: "me_page")?.update();
-            }
-          },
-          trailing: controller._logout[element.key] == true
-              ? const SizedBox.square(
-                  dimension: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.logout),
-        );
-      }
-      yield const Divider();
     }
-  }
-
-  void setClipboard(String text) {
-    Clipboard.setData(ClipboardData(text: text));
-    showToast(message: "已复制".tl, icon: const Icon(Icons.check));
   }
 }
 
@@ -383,5 +696,41 @@ class _LoginPageState extends State<_LoginPage> {
         loading = false;
       });
     }
+  }
+}
+
+/// Bundled site icon for each built-in source, falling back to a monogram when
+/// an added source has no icon yet. Add new icons under images/source_icons/<key>.png
+/// and they are picked up automatically without changing this widget.
+class _AccountAvatar extends StatelessWidget {
+  const _AccountAvatar({required this.sourceKey, required this.logged});
+
+  final String sourceKey;
+  final bool logged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final asset = 'images/source_icons/$sourceKey.png';
+    return Semantics(
+      label: sourceKey,
+      child: CircleAvatar(
+        radius: 20,
+        backgroundColor:
+            logged ? colors.primaryContainer : colors.surfaceContainerHighest,
+        child: ClipOval(
+          child: Image.asset(
+            asset,
+            width: 40,
+            height: 40,
+            fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) => Icon(
+              logged ? Icons.person : Icons.person_outline,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

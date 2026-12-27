@@ -1136,148 +1136,394 @@ Future<void> importDataSetting(BuildContext context) async {
 Future<void> syncDataSettings(BuildContext context) async {
   final configs = await Webdav.configForSettings() ?? ["", "", "", ""];
   if (!context.mounted) return;
-  String url = configs[0];
-  String username = configs[1];
-  String pwd = configs[2];
-  String path = configs[3];
-  int value = 0;
-  showDialog(
+  await showDialog<void>(
     context: context,
-    useSafeArea: false,
-    builder: (context) => ContentDialog(
-      title: "Webdav",
-      content: Column(
-        children: [
-          TextField(
-              onChanged: (s) => url = s,
-              controller: TextEditingController(text: url),
-              decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  label: Text("URL"),
-                  hintText: "https://example.com:4433/webdav")),
-          const SizedBox(
-            height: 8,
-          ),
-          TextField(
-              onChanged: (s) => username = s,
-              controller: TextEditingController(text: username),
-              decoration: InputDecoration(
-                border: const OutlineInputBorder(),
-                label: Text("用户名".tl),
-              )),
-          const SizedBox(
-            height: 8,
-          ),
-          TextField(
-              onChanged: (s) => pwd = s,
-              controller: TextEditingController(text: pwd),
-              obscureText: true,
-              decoration: InputDecoration(
-                border: const OutlineInputBorder(),
-                label: Text("密码".tl),
-              )),
-          const SizedBox(
-            height: 8,
-          ),
-          TextField(
-              onChanged: (s) => path = s,
-              controller: TextEditingController(text: path),
-              decoration: InputDecoration(
-                  border: const OutlineInputBorder(),
-                  label: Text("储存路径".tl),
-                  hintText: "请确保路径存在".tl)),
-          const SizedBox(
-            height: 8,
-          ),
-          StatefulBuilder(builder: (context, stateSetter) {
-            return Row(
-              children: [
-                Text("立即执行:".tl),
-                Radio<int>(
-                    value: 0,
-                    groupValue: value,
-                    onChanged: (i) => stateSetter(() => value = 0)),
-                Text("上传数据".tl),
-                Radio<int>(
-                    value: 1,
-                    groupValue: value,
-                    onChanged: (i) => stateSetter(() => value = 1)),
-                Text("下载数据".tl),
-              ],
-            );
-          }),
-          const SizedBox(
-            height: 8,
-          ),
-          Center(
-            child: FilledButton(
-              child: Text("提交".tl),
-              onPressed: () async {
-                if (url.isEmpty) {
-                  final saved = await Webdav.saveConfig(
-                    url: url,
-                    username: username,
-                    password: pwd,
-                    path: path,
-                    sync: false,
-                  );
-                  if (saved) {
-                    App.globalBack();
-                  } else {
-                    showToast(message: "Failed to save Webdav settings");
-                  }
-                  return;
-                }
-                var dialog = showLoadingDialog(context,
-                    allowCancel: false, barrierDismissible: false);
-                var res = value == 0
-                    ? await Webdav.uploadData("$url;$username;$pwd;$path")
-                    : await Webdav.downloadData("$url;$username;$pwd;$path");
-                if (!res) {
-                  dialog.close();
-                  showToast(message: "Failed to sync data");
-                } else {
-                  final saved = await Webdav.saveConfig(
-                    url: url,
-                    username: username,
-                    password: pwd,
-                    path: path,
-                    sync: false,
-                  );
-                  dialog.close();
-                  if (saved) {
-                    App.globalBack();
-                  } else {
-                    showToast(message: "Failed to save Webdav settings");
-                  }
-                }
-              },
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(0, 10, 0, 10),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(
-                  Icons.info_outline,
-                  size: 20,
-                ),
-                const SizedBox(
-                  width: 4,
-                ),
-                if (configs.length == 4)
-                  Text("将URL留空以禁用同步".tl)
-                else
-                  Text("已禁用".tl)
-              ],
-            ),
-          )
-        ],
-      ).paddingHorizontal(12),
-    ),
+    builder: (dialogContext) => _WebdavSettingsDialog(initialConfig: configs),
   );
 }
+
+class _WebdavSettingsDialog extends StatefulWidget {
+  const _WebdavSettingsDialog({required this.initialConfig});
+
+  final List<String> initialConfig;
+
+  @override
+  State<_WebdavSettingsDialog> createState() => _WebdavSettingsDialogState();
+}
+
+class _WebdavSettingsDialogState extends State<_WebdavSettingsDialog> {
+  late final TextEditingController _url =
+      TextEditingController(text: widget.initialConfig[0]);
+  late final TextEditingController _username =
+      TextEditingController(text: widget.initialConfig[1]);
+  late final TextEditingController _password =
+      TextEditingController(text: widget.initialConfig[2]);
+  late final TextEditingController _path =
+      TextEditingController(text: widget.initialConfig[3]);
+  bool _obscurePassword = true;
+  bool _busy = false;
+  bool _testing = false;
+  String? _statusMessage;
+  bool _statusIsError = false;
+
+  @override
+  void dispose() {
+    _url.dispose();
+    _username.dispose();
+    _password.dispose();
+    _path.dispose();
+    super.dispose();
+  }
+
+  InputDecoration _decoration({
+    required String label,
+    required String hint,
+    required IconData icon,
+    Widget? suffix,
+  }) {
+    return InputDecoration(
+      labelText: label.tl,
+      hintText: hint,
+      prefixIcon: Icon(icon, size: 20),
+      suffixIcon: suffix,
+      filled: true,
+      fillColor: Theme.of(context)
+          .colorScheme
+          .surfaceContainerHighest
+          .withOpacity(0.35),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide.none,
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(
+            color:
+                Theme.of(context).colorScheme.outlineVariant.withOpacity(0.6)),
+      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+    );
+  }
+
+  /// Tests connectivity to the current WebDAV URL with a 10s timeout.
+  /// Icon rotates counter-clockwise while testing; result toast is delayed
+  /// 1.2s after completion so the user notices the animation result.
+  Future<void> _testConnection() async {
+    if (_testing || _busy) return;
+    final url = _url.text.trim();
+    if (url.isEmpty) {
+      showToast(message: '请先填写 WebDAV 地址');
+      return;
+    }
+    setState(() => _testing = true);
+    final stopwatch = Stopwatch()..start();
+    var ok = false;
+    try {
+      final transport = Webdav.transportFactory(
+          [url, _username.text.trim(), _password.text, _path.text.trim()]);
+      try {
+        await transport.list().timeout(const Duration(seconds: 10));
+        ok = true;
+      } finally {
+        transport.close();
+      }
+    } catch (_) {
+      ok = false;
+    }
+    final elapsedMs = stopwatch.elapsedMilliseconds;
+    // Keep the animation visible briefly, then wait 1.2s before the toast.
+    final minSpinRemaining = elapsedMs < 1200 ? (1200 - elapsedMs) : 0;
+    if (minSpinRemaining > 0) {
+      await Future<void>.delayed(Duration(milliseconds: minSpinRemaining));
+    }
+    if (mounted) setState(() => _testing = false);
+    if (ok) {
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      showToast(message: '连接成功（${elapsedMs}ms）');
+    } else {
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      showToast(
+          message:
+              elapsedMs >= 10000 ? '连接超时（10000ms）' : '连接失败（${elapsedMs}ms）');
+    }
+  }
+
+  Future<bool> _saveOnly() async {
+    final url = _url.text.trim();
+    final username = _username.text.trim();
+    final password = _password.text;
+    final path = _path.text.trim();
+    if (url.isNotEmpty &&
+        !url.startsWith('http://') &&
+        !url.startsWith('https://')) {
+      setState(() {
+        _statusMessage = 'URL 需以 http:// 或 https:// 开头';
+        _statusIsError = true;
+      });
+      return false;
+    }
+    final saved = await Webdav.saveConfig(
+      url: url,
+      username: username,
+      password: password,
+      path: path,
+      sync: false,
+    );
+    if (!mounted) return false;
+    setState(() {
+      _statusIsError = !saved;
+      _statusMessage = saved ? '配置已保存' : '配置保存失败，请重试';
+    });
+    return saved;
+  }
+
+  Future<void> _runAction(_WebdavAction action) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _statusMessage = null;
+      _statusIsError = false;
+    });
+    final saved = await _saveOnly();
+    if (!mounted || !saved) {
+      if (mounted) setState(() => _busy = false);
+      return;
+    }
+    if (action == _WebdavAction.save) {
+      setState(() => _busy = false);
+      Navigator.of(context).pop();
+      return;
+    }
+    final url = _url.text.trim();
+    if (url.isEmpty) {
+      setState(() {
+        _busy = false;
+        _statusIsError = true;
+        _statusMessage = '请填写 WebDAV 地址后再同步';
+      });
+      return;
+    }
+    final config =
+        '$url;${_username.text.trim()};${_password.text};${_path.text.trim()}';
+    final ok = action == _WebdavAction.upload
+        ? await Webdav.uploadData(config)
+        : await Webdav.downloadData(config);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _statusIsError = !ok;
+      if (ok) {
+        _statusMessage =
+            action == _WebdavAction.upload ? '已上传到 WebDAV' : '已从 WebDAV 恢复';
+      } else {
+        _statusMessage = action == _WebdavAction.upload
+            ? '上传失败：请检查网络、地址、账号密码或目录权限'
+            : '恢复失败：请确认云端已有备份且配置正确';
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final enabled = _url.text.trim().isNotEmpty;
+    return AlertDialog(
+      backgroundColor: colors.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      titlePadding: const EdgeInsets.fromLTRB(20, 20, 12, 0),
+      contentPadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+      actionsPadding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+      scrollable: true,
+      title: Row(children: [
+        Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: colors.primaryContainer,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(Icons.cloud_sync_outlined, color: colors.primary),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('WebDAV 数据同步',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+              Text(enabled ? '已启用云端同步' : '未配置云端同步',
+                  style:
+                      TextStyle(fontSize: 12, color: colors.onSurfaceVariant)),
+            ],
+          ),
+        ),
+        IconButton(
+          tooltip: '关闭',
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          icon: const Icon(Icons.close),
+        ),
+      ]),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Padding(
+          padding:
+              EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                key: const Key('webdav-url-field'),
+                controller: _url,
+                enabled: !_busy && !_testing,
+                onChanged: (_) => setState(() {}),
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                decoration: _decoration(
+                  label: 'WebDAV 地址',
+                  hint: 'https://example.com/webdav',
+                  icon: Icons.link_rounded,
+                  suffix: IconButton(
+                    key: const Key('webdav-test-button'),
+                    tooltip: '测试连接',
+                    onPressed: _testing || _busy
+                        ? null
+                        : () => unawaited(_testConnection()),
+                    icon: _testing
+                        ? _RotatingCounterClockwise(
+                            child: Icon(Icons.bolt_rounded,
+                                color: Theme.of(context).colorScheme.primary),
+                          )
+                        : Icon(Icons.bolt_outlined,
+                            color: Theme.of(context).colorScheme.primary),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('webdav-username-field'),
+                controller: _username,
+                enabled: !_busy && !_testing,
+                autocorrect: false,
+                decoration: _decoration(
+                  label: '用户名',
+                  hint: '用户名（可选）',
+                  icon: Icons.person_outline_rounded,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('webdav-password-field'),
+                controller: _password,
+                enabled: !_busy && !_testing,
+                obscureText: _obscurePassword,
+                decoration: _decoration(
+                  label: '密码',
+                  hint: '密码或应用专用密码',
+                  icon: Icons.lock_outline_rounded,
+                  suffix: IconButton(
+                    tooltip: _obscurePassword ? '显示密码' : '隐藏密码',
+                    icon: Icon(_obscurePassword
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined),
+                    onPressed: () =>
+                        setState(() => _obscurePassword = !_obscurePassword),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('webdav-path-field'),
+                controller: _path,
+                enabled: !_busy && !_testing,
+                autocorrect: false,
+                decoration: _decoration(
+                  label: '储存路径',
+                  hint: '例如 /pica（请确保目录已存在）',
+                  icon: Icons.folder_outlined,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(children: [
+                Icon(Icons.info_outline_rounded,
+                    size: 15, color: colors.onSurfaceVariant),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text('将地址留空并保存即可关闭 WebDAV 同步'.tl,
+                      style: TextStyle(
+                          fontSize: 12, color: colors.onSurfaceVariant)),
+                ),
+              ]),
+              if (_statusMessage != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: _statusIsError
+                        ? colors.errorContainer
+                        : colors.secondaryContainer,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(_statusMessage!,
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: _statusIsError
+                              ? colors.onErrorContainer
+                              : colors.onSecondaryContainer)),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('webdav-upload-button'),
+                  onPressed:
+                      _busy ? null : () => _runAction(_WebdavAction.upload),
+                  icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+                  label: const Text('上传备份'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('webdav-download-button'),
+                  onPressed:
+                      _busy ? null : () => _runAction(_WebdavAction.download),
+                  icon: const Icon(Icons.cloud_download_outlined, size: 18),
+                  label: const Text('下载恢复'),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            FilledButton(
+              key: const Key('webdav-save-button'),
+              onPressed: _busy ? null : () => _runAction(_WebdavAction.save),
+              child: _busy
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Text('仅保存配置'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+enum _WebdavAction { save, upload, download }
 
 void setCacheLimit() {
   unawaited(showDialog<void>(
@@ -1387,6 +1633,37 @@ class _CacheLimitDialogState extends State<_CacheLimitDialog> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _RotatingCounterClockwise extends StatefulWidget {
+  const _RotatingCounterClockwise({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_RotatingCounterClockwise> createState() =>
+      _RotatingCounterClockwiseState();
+}
+
+class _RotatingCounterClockwiseState extends State<_RotatingCounterClockwise>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 900))
+    ..repeat();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RotationTransition(
+      turns: Tween<double>(begin: 0, end: -1).animate(_controller),
+      child: widget.child,
     );
   }
 }

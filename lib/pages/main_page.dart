@@ -7,7 +7,10 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/webdav.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/tools/app_links.dart';
 import 'package:pica_comic/tools/background_service.dart';
@@ -102,18 +105,13 @@ class MainPageState extends State<MainPage> {
     _navigatorKey!.currentContext!.pop();
   }
 
-  List<Widget> get _pages => [
-        const MePage(),
-        FavoritesPage(),
-        ExplorePage(
-          key: _exploreKey,
-          initialPageKey: _explorePageKey,
-        ),
-        AllCategoryPage(
-          key: _categoryKey,
-          initialPageKey: _categoryPageKey,
-        ),
-      ];
+  final _selected = ValueNotifier(appdata.initialTab);
+
+  @override
+  void dispose() {
+    _selected.dispose();
+    super.dispose();
+  }
 
   List<PaneItemShortcut> _exploreShortcuts() {
     final enabled = appdata.appSettings.explorePages
@@ -124,10 +122,18 @@ class MainPageState extends State<MainPage> {
       for (final title in enabled)
         PaneItemShortcut(
             label: title.tl,
-            onTap: () {
-              _selectExplorePage(title);
-            }),
+            group: _exploreGroup(title) ? 'video' : 'comic',
+            onTap: () => _selectExplorePage(title)),
     ];
+  }
+
+  bool _exploreGroup(String title) {
+    for (final source in ComicSource.sources) {
+      if (source.explorePages.any((page) => page.title == title)) {
+        return videoSourceKeys.contains(source.key);
+      }
+    }
+    return false;
   }
 
   List<PaneItemShortcut> _categoryShortcuts() {
@@ -139,10 +145,74 @@ class MainPageState extends State<MainPage> {
       for (final key in enabled)
         PaneItemShortcut(
             label: _categoryTitle(key).tl,
-            onTap: () {
-              _selectCategoryPage(key);
-            }),
+            group: _categoryGroup(key) ? 'video' : 'comic',
+            onTap: () => _selectCategoryPage(key)),
     ];
+  }
+
+  bool _categoryGroup(String key) {
+    for (final source in ComicSource.sources) {
+      if (source.categoryData?.key == key) {
+        return videoSourceKeys.contains(source.key);
+      }
+    }
+    return false;
+  }
+
+  List<PaneItemShortcut> _favoritesShortcuts() {
+    List<String> localFolders = const [];
+    try {
+      localFolders = LocalFavoritesManager().folderNames;
+    } catch (_) {}
+    final networkFavorites = <FavoriteData>[
+      for (final key in appdata.appSettings.networkFavorites)
+        if (getFavoriteDataOrNull(key) case final data?) data,
+    ];
+    final items = <PaneItemShortcut>[
+      for (final data in networkFavorites)
+        PaneItemShortcut(
+          label: data.title.tl,
+          group: 'network',
+          onTap: () => _openFavoritesFolder(networkData: data),
+        ),
+      for (final folder in localFolders)
+        PaneItemShortcut(
+          label: folder.tl,
+          group: 'local',
+          onTap: () => _openFavoritesFolder(localFolder: folder),
+        ),
+    ];
+    if (items.isEmpty) {
+      items.add(PaneItemShortcut(
+        label: '选择收藏夹'.tl,
+        group: 'empty',
+        onTap: () => _openFavoritesFolder(),
+      ));
+    }
+    return items;
+  }
+
+  void _openFavoritesFolder({String? localFolder, FavoriteData? networkData}) {
+    final controller = StateController.putIfNotExists<FavoritesPageController>(
+        FavoritesPageController());
+    controller.selectedComics.clear();
+    if (networkData != null) {
+      controller.current = networkData.title;
+      controller.isNetwork = true;
+      controller.networkData = networkData;
+      controller.selectingFolder = false;
+    } else if (localFolder != null) {
+      controller.current = localFolder;
+      controller.isNetwork = false;
+      controller.selectingFolder = false;
+      controller.filterState = null;
+      controller.filterLabel = null;
+    } else {
+      controller.selectingFolder = true;
+    }
+    controller.update();
+    final navi = _naviKey.currentState;
+    navi?.selectPage(MainTab.favorites.index);
   }
 
   String _categoryTitle(String key) {
@@ -152,39 +222,24 @@ class MainPageState extends State<MainPage> {
     return key;
   }
 
-  void _openPage(int index) {
-    _naviKey.currentState?.selectPage(index);
-  }
-
   void _selectExplorePage(String key) {
-    _explorePageKey = key;
-    final pane = _naviKey.currentState;
-    if (pane?.currentPage == 2) {
+    // initialPageKey is only used when Explore is mounted for the first time.
+    if (_exploreKey.currentState == null) _explorePageKey = key;
+    final navi = _naviKey.currentState;
+    navi?.selectPage(MainTab.explore.index);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       _exploreKey.currentState?.selectPageKey(key);
-    } else {
-      _openPage(2);
-      _exploreKey.currentState?.selectPageKey(key);
-    }
+    });
   }
 
   void _selectCategoryPage(String key) {
-    _categoryPageKey = key;
-    final pane = _naviKey.currentState;
-    if (pane?.currentPage == 3) {
+    // initialPageKey is only used when Category is mounted for the first time.
+    if (_categoryKey.currentState == null) _categoryPageKey = key;
+    final navi = _naviKey.currentState;
+    navi?.selectPage(MainTab.category.index);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       _categoryKey.currentState?.selectPageKey(key);
-    } else {
-      _openPage(3);
-      _categoryKey.currentState?.selectPageKey(key);
-    }
-  }
-
-  void _rebuildRootPage(int index) {
-    _navigatorKey!.currentState?.pushAndRemoveUntil(
-        AppPageRoute(
-            preventRebuild: false,
-            isRootRoute: true,
-            builder: (context) => NaviPaddingWidget(child: _pages[index])),
-        (route) => false);
+    });
   }
 
   void _login() {
@@ -305,27 +360,32 @@ class MainPageState extends State<MainPage> {
   Widget build(BuildContext context) {
     return NaviPane(
       key: _naviKey,
-      initialPage: int.parse(appdata.settings[23]),
+      initialPage: _selected.value.index,
       observer: _observer,
       paneItems: [
         PaneItemEntry(
-            label: '我'.tl,
+            label: MainTab.me.label.tl,
             icon: Icons.person_outline,
             activeIcon: Icons.person),
         PaneItemEntry(
-            label: '收藏'.tl,
+            label: MainTab.favorites.label.tl,
             icon: Icons.local_activity_outlined,
-            activeIcon: Icons.local_activity),
+            activeIcon: Icons.local_activity,
+            shortcutsProvider: _favoritesShortcuts),
         PaneItemEntry(
-            label: '探索'.tl,
+            label: MainTab.explore.label.tl,
             icon: Icons.explore_outlined,
             activeIcon: Icons.explore,
             shortcuts: _exploreShortcuts()),
         PaneItemEntry(
-            label: '分类'.tl,
+            label: MainTab.category.label.tl,
             icon: Icons.account_tree_outlined,
             activeIcon: Icons.account_tree,
             shortcuts: _categoryShortcuts()),
+        PaneItemEntry(
+            label: MainTab.settings.label.tl,
+            icon: Icons.settings_outlined,
+            activeIcon: Icons.settings),
       ],
       paneActions: [
         PaneActionEntry(
@@ -337,9 +397,10 @@ class MainPageState extends State<MainPage> {
             label: "下载".tl,
             onTap: () => openDownloadManager()),
         PaneActionEntry(
-            icon: Icons.settings,
+            icon: Icons.settings_outlined,
             label: "设置".tl,
-            onTap: () => SettingsPage.open()),
+            onTap: () => SettingsPage.open(),
+            hiddenOnPage: MainTab.settings.index),
       ],
       pageBuilder: (index) {
         return Navigator(
@@ -348,16 +409,125 @@ class MainPageState extends State<MainPage> {
           onGenerateRoute: (settings) => AppPageRoute(
             preventRebuild: false,
             isRootRoute: true,
-            builder: (context) {
-              return NaviPaddingWidget(child: _pages[index]);
-            },
+            builder: (context) => NaviPaddingWidget(
+              child: ValueListenableBuilder(
+                valueListenable: _selected,
+                builder: (context, tab, _) => MainTabBody(
+                  tab: tab,
+                  exploreKey: _exploreKey,
+                  categoryKey: _categoryKey,
+                  explorePageKey: _explorePageKey,
+                  categoryPageKey: _categoryPageKey,
+                ),
+              ),
+            ),
           ),
         );
       },
       onPageChange: (index) {
         HapticFeedback.selectionClick();
-        _rebuildRootPage(index);
+        _navigatorKey!.currentState?.popUntil((route) => route.isFirst);
+        _selected.value = MainTab.values[index];
       },
+    );
+  }
+}
+
+/// Keep Explore's scroll positions and pending loads, but don't start any
+/// source requests until Explore is first opened.
+class MainTabBody extends StatefulWidget {
+  const MainTabBody({
+    required this.tab,
+    this.exploreKey,
+    this.categoryKey,
+    this.explorePageKey,
+    this.categoryPageKey,
+    super.key,
+  });
+
+  final MainTab tab;
+  final GlobalKey<ExplorePageState>? exploreKey;
+  final GlobalKey<AllCategoryPageState>? categoryKey;
+  final String? explorePageKey;
+  final String? categoryPageKey;
+
+  @override
+  State<MainTabBody> createState() => _MainTabBodyState();
+}
+
+class _MainTabBodyState extends State<MainTabBody> {
+  bool _visitedExplore = false;
+
+  void _updateTabScope() {
+    final center = CloudflareChallengeCenter.instance;
+    switch (widget.tab) {
+      case MainTab.explore:
+        final title = widget.exploreKey?.currentState?.currentPageKey;
+        String? sourceKey;
+        if (title != null) {
+          for (final source in ComicSource.sources) {
+            if (source.explorePages.any((page) => page.title == title)) {
+              sourceKey = source.key;
+              break;
+            }
+          }
+        }
+        center.setScope(sourceKey == null
+            ? CloudflareScope.none
+            : CloudflareScope.sources({sourceKey}));
+      case MainTab.category:
+        final key = widget.categoryKey?.currentState?.currentPageKey;
+        center.setScope(key == null
+            ? CloudflareScope.none
+            : CloudflareScope.sources({key}));
+      case MainTab.favorites:
+        final controller =
+            StateController.findOrNull<FavoritesPageController>();
+        final key = controller != null &&
+                controller.isNetwork == true &&
+                !controller.selectingFolder
+            ? controller.networkData?.key
+            : null;
+        center.setScope(key == null
+            ? CloudflareScope.none
+            : CloudflareScope.sources({key}));
+      case MainTab.me:
+      case MainTab.settings:
+        center.setScope(CloudflareScope.none);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _updateTabScope();
+    });
+    final exploring = widget.tab == MainTab.explore;
+    if (exploring) _visitedExplore = true;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (_visitedExplore)
+          Visibility(
+            visible: exploring,
+            maintainState: true,
+            child: HeroMode(
+              enabled: exploring,
+              child: ExplorePage(
+                key: widget.exploreKey,
+                initialPageKey: widget.explorePageKey,
+              ),
+            ),
+          ),
+        switch (widget.tab) {
+          MainTab.explore => const SizedBox.shrink(),
+          MainTab.category => AllCategoryPage(
+              key: widget.categoryKey, initialPageKey: widget.categoryPageKey),
+          MainTab.favorites => FavoritesPage(),
+          MainTab.me => const MePage(),
+          MainTab.settings => const SettingsPage(embedded: true),
+        },
+      ],
     );
   }
 }
