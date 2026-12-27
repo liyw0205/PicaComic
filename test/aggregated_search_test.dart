@@ -19,6 +19,9 @@ AggregatedSearchQuery query(String key, SearchFunction loader,
     AggregatedSearchQuery(
         sourceKey: key, sourceName: key, keyword: keyword, loadPage: loader);
 
+List<BaseComic> flatComics(AggregatedSearchController c) =>
+    [for (final s in c.sources) ...s.comics];
+
 Future<void> tick() => Future<void>.delayed(Duration.zero);
 
 Future<void> settle(AggregatedSearchController controller) async {
@@ -31,7 +34,8 @@ Future<void> settle(AggregatedSearchController controller) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('fast results arrive independently and merge retains source identity',
+  test(
+      'fast results arrive independently of slower sources with per-source identity',
       () async {
     final slow = Completer<Res<List<BaseComic>>>();
     final controller = AggregatedSearchController();
@@ -42,15 +46,12 @@ void main() {
           (_, __, ___) async => Res([comic('same'), comic('b')], subData: 1)),
     ]);
     await tick();
-    expect(controller.merged.map((item) => item.sourceKey), ['fast', 'fast']);
+    expect(controller.sources[0].comics, isEmpty);
+    expect(controller.sources[1].comics.map((c) => c.id), ['same', 'b']);
     slow.complete(Res([comic('same'), comic('same'), comic('a')], subData: 1));
     await settle(controller);
-    expect(controller.merged.map((item) => (item.sourceKey, item.comic.id)), [
-      ('slow', 'same'),
-      ('fast', 'same'),
-      ('slow', 'a'),
-      ('fast', 'b'),
-    ]);
+    expect(controller.sources[0].comics.map((c) => c.id), ['same', 'a']);
+    expect(controller.sources[1].comics.map((c) => c.id), ['same', 'b']);
     expect(
         () => controller.sources.first.comics.clear(), throwsUnsupportedError);
   });
@@ -79,7 +80,7 @@ void main() {
     gates[1].complete(Res([comic('1')], subData: 1));
     await tick();
     expect(calls, [0, 1]);
-    expect(controller.merged.length, 2);
+    expect(flatComics(controller).length, 2);
     await controller.loadMore('2');
     expect(calls, [0, 1]);
     controller.resume();
@@ -91,7 +92,7 @@ void main() {
     gates[4].complete(Res([comic('4')], subData: 1));
     await settle(controller);
     expect(peak, 2);
-    expect(controller.merged.length, 5);
+    expect(flatComics(controller).length, 5);
   });
 
   test(
@@ -121,7 +122,7 @@ void main() {
     old.complete(Res([comic('stale')], subData: 9));
     await settle(controller);
     expect(calls, ['old', 'new']);
-    expect(controller.merged.single.comic.id, 'new');
+    expect(flatComics(controller).single.id, 'new');
   });
 
   test(
@@ -147,7 +148,7 @@ void main() {
     await controller.loadMore('a');
     expect(a.page, 1);
     expect(a.error, 'fixture failure');
-    expect(controller.merged.length, 2);
+    expect(flatComics(controller).length, 2);
     await controller.loadMore('a');
     await controller.loadMore('b');
     expect(calls, [1, 2]);
@@ -178,9 +179,9 @@ void main() {
     ]);
     await settle(controller);
     expect(controller.sources.first.error, '请求超时');
-    expect(controller.merged.single.comic.id, 'ok');
+    expect(flatComics(controller).single.id, 'ok');
     await controller.retry('throw');
-    expect(controller.merged.map((item) => item.comic.id), ['recovered', 'ok']);
+    expect(flatComics(controller).map((item) => item.id), ['recovered', 'ok']);
   });
 
   test('empty known pages preserve the source pagination contract', () async {
@@ -198,7 +199,7 @@ void main() {
     await controller.loadMore('a');
     expect(controller.sources.single.page, 3);
     expect(controller.sources.single.hasMore, isFalse);
-    expect(controller.merged.single.comic.id, 'third');
+    expect(flatComics(controller).single.id, 'third');
   });
 
   test(
@@ -216,7 +217,7 @@ void main() {
     expect(controller.sources.single.canAutoLoad, isFalse);
     expect(controller.sources.single.hasMore, isTrue);
     await controller.loadMore('a');
-    expect(controller.merged.single.comic.id, 'fifth');
+    expect(flatComics(controller).single.id, 'fifth');
     expect(controller.sources.single.canAutoLoad, isTrue);
   });
 
@@ -257,7 +258,7 @@ void main() {
     controller.search([q]);
     await settle(controller);
     expect(() => controller.search([q, q]), throwsArgumentError);
-    expect(controller.merged.single.comic.id, 'kept');
+    expect(flatComics(controller).single.id, 'kept');
   });
 
   test(
@@ -384,8 +385,8 @@ void main() {
       await ehentai.searchPageData!.loadPage!('same', 1, ['9']);
       await a.loadMore('ehentai');
       await b.loadMore('ehentai');
-      expect(a.merged.map((item) => item.comic.title), ['1-1', '1-2']);
-      expect(b.merged.map((item) => item.comic.title), ['2-1', '2-2']);
+      expect(a.sources.single.comics.map((item) => item.title), ['1-1', '1-2']);
+      expect(b.sources.single.comics.map((item) => item.title), ['2-1', '2-2']);
       expect(network.firstPages, [(1, 0), (2, 2), (9, null)]);
       expect(network.nextPages, ['fixture/1', 'fixture/2']);
       expect(a.sources.single.hasMore, isFalse);

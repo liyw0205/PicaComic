@@ -52,7 +52,99 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
               isCurrent: () => _current,
               load: (uri, token) => _queue.load(uri, token, _navigate),
               setSaved: (id, saved, token) =>
-                  _queue.run(token, () => _setSaved(id, saved, token))));
+                  _queue.run(token, () => _setSaved(id, saved, token)),
+              setSubscribed: (videoId, artistId, subscribed, token) =>
+                  _queue.run(
+                      token,
+                      () => _setSubscribed(
+                          videoId, artistId, subscribed, token))));
+    }
+  }
+
+  Future<Res<bool>> _setSubscribed(String videoId, String artistId,
+      bool subscribed, CancelToken token) async {
+    final revision = HanimeNetwork.accountSessionRevision;
+    bool current() =>
+        _current &&
+        !token.isCancelled &&
+        revision == HanimeNetwork.accountSessionRevision;
+    final uri = Uri.parse(hanimeVideoUrl(videoId));
+    final page = await _navigate(uri, token);
+    if (!current()) return const Res.error('Cancelled');
+    if (page.error) return Res.fromErrorRes(page);
+    if (HanimeParser.isLoggedOut(page.data)) {
+      return const Res.error('Login expired');
+    }
+    final form = HanimeParser.subscribeForm(page.data);
+    if (form == null || form.artistId != artistId) {
+      return const Res.error('当前页面未提供关注入口，请刷新后重试');
+    }
+    if ((form.currentStatus == '1') == subscribed) return Res(subscribed);
+    final csrf = form.token;
+    if (csrf == null) return const Res.error('无法获取 Hanime 操作令牌');
+    final controller = _controller;
+    if (controller == null) return const Res.error('Cancelled');
+    token.whenCancel.then((_) {
+      if (identical(controller, _controller)) {
+        unawaited(controller
+            .evaluateJavascript(
+                source: 'window.__picaHanimeSubscribeAbort?.abort();')
+            .catchError((_) => null));
+      }
+    });
+    try {
+      final response = await controller.callAsyncJavaScript(
+          functionBody: hanimeBrowserSubscribe,
+          arguments: {
+            'url': '$hanimeBaseUrl/subscribe',
+            'referer': uri.toString(),
+            'form': {
+              '_token': csrf,
+              'subscribe-user-id': form.userId,
+              'subscribe-artist-id': form.artistId,
+              'subscribe-status': form.currentStatus,
+            },
+          }).timeout(const Duration(seconds: 20));
+      if (!current()) return const Res.error('Cancelled');
+      final value = response?.value;
+      if (value is! Map || response?.error != null) {
+        return const Res.error('Hanime 关注操作未确认，请刷新后重试');
+      }
+      final status = value['status'] as int? ?? 0;
+      final body = value['body'] as String? ?? '';
+      if (value['challenge'] == true ||
+          isCloudflareChallengePage(body, status)) {
+        return Res.error(CloudflareException(uri.toString()).toString());
+      }
+      final responseUri = Uri.tryParse(value['url'] as String? ?? '');
+      if (status == 401 ||
+          responseUri?.path == '/login' ||
+          (body.isNotEmpty && HanimeParser.isLoggedOut(body))) {
+        return const Res.error('Login expired');
+      }
+      if (status == 419) return const Res.error('登录凭据已过期，请刷新后重试');
+      if (responseUri?.origin != hanimeBaseUrl ||
+          status < 200 ||
+          status >= 300) {
+        return const Res.error('Hanime 关注操作失败，请检查登录状态');
+      }
+      try {
+        final decoded = jsonDecode(body);
+        final buttonHtml =
+            decoded is Map ? decoded['subscribeBtn'] as String? : null;
+        final actual = buttonHtml == null
+            ? null
+            : HanimeParser.subscribeStatusFromButtonHtml(buttonHtml);
+        if (actual != subscribed) {
+          return const Res.error('关注操作已发送，状态核查失败，请刷新后重试');
+        }
+      } catch (_) {
+        return const Res.error('关注操作已发送，状态核查失败，请刷新后重试');
+      }
+      return Res(subscribed);
+    } catch (error) {
+      Log.warning('Hanime', 'Subscribe write failed: ${error.runtimeType}');
+      return const Res.error('Hanime 关注操作未确认，请刷新后重试');
     }
   }
 
@@ -393,6 +485,28 @@ const hanimeBrowserSave = r'''
   } finally {
     clearTimeout(timeout);
     delete window.__picaHanimeSaveAbort;
+  }
+''';
+
+const hanimeBrowserSubscribe = r'''
+  if (location.href !== referer || window.__picaHanimeLeaving)
+    throw new Error('Hanime page changed');
+  const controller = new AbortController();
+  window.__picaHanimeSubscribeAbort = controller;
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(url, {
+      method: 'POST', credentials: 'same-origin', signal: controller.signal,
+      headers: {'Content-Type': 'application/x-www-form-urlencoded',
+        'X-CSRF-TOKEN': form._token, 'X-Requested-With': 'XMLHttpRequest',
+        'Accept': 'application/json,*/*;q=0.8'},
+      body: new URLSearchParams(form).toString()
+    });
+    return {url: response.url, status: response.status, body: await response.text(),
+      challenge: response.headers.get('cf-mitigated') === 'challenge'};
+  } finally {
+    clearTimeout(timeout);
+    delete window.__picaHanimeSubscribeAbort;
   }
 ''';
 

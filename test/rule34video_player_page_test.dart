@@ -316,8 +316,10 @@ void main() {
         tester.getCenter(find.byKey(const Key('r34-play-pause'))).dx,
         lessThan(
             tester.getCenter(find.byKey(const Key('r34-next-episode'))).dx));
-    expect(tester.getCenter(find.byTooltip('选集')).dx,
-        greaterThan(tester.getCenter(find.byKey(const Key('r34-fullscreen'))).dx));
+    expect(
+        tester.getCenter(find.byTooltip('选集')).dx,
+        greaterThan(
+            tester.getCenter(find.byKey(const Key('r34-fullscreen'))).dx));
 
     await tester.tap(find.byTooltip('选集'));
     await tester.pumpAndSettle();
@@ -355,6 +357,69 @@ void main() {
             .onPressed,
         isNull);
     expect(find.byTooltip('选集'), findsNothing);
+  });
+
+  playerTest('double tap zooms in and double tap again resets to fit',
+      (tester) async {
+    tester.view.physicalSize = const Size(844, 390);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await open(tester);
+    final surface = tester.getRect(find.byKey(const Key('r34-video-gestures')));
+    final point = Offset(surface.center.dx + 70, surface.center.dy);
+    double scale() => tester
+        .widget<InteractiveViewer>(find.byType(InteractiveViewer))
+        .transformationController!
+        .value
+        .getMaxScaleOnAxis();
+    Future<void> doubleTapAt(Offset position) async {
+      await tester.tapAt(position);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await tester.pump();
+      await tester.tapAt(position);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await tester.pumpAndSettle();
+    }
+
+    expect(scale(), closeTo(1, 0.01));
+    await doubleTapAt(point);
+    expect(scale(), closeTo(2, 0.05));
+
+    await doubleTapAt(point);
+    expect(scale(), closeTo(1, 0.01));
+    expect(tester.takeException(), isNull);
+  });
+
+  playerTest('fullscreen landscape episode picker uses bottom drawer panel',
+      (tester) async {
+    tester.view.physicalSize = const Size(844, 390);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final selected = <String>[];
+    await open(tester, episodes: const [
+      VideoEpisode(id: '42/fixture', title: 'Episode one'),
+      VideoEpisode(id: '43/next', title: 'Episode two'),
+      VideoEpisode(id: '44/next', title: 'Episode three'),
+    ], onEpisodeSelected: (episode) async {
+      selected.add(episode.id);
+    });
+    await tester.tap(find.byKey(const Key('r34-fullscreen')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('选集'));
+    await tester.pumpAndSettle();
+
+    final panel = find.byKey(const Key('r34-episodes-landscape-panel'));
+    expect(panel, findsOneWidget);
+    final sheet = tester.getRect(find.byType(BottomSheet));
+    expect(sheet.bottom, closeTo(390, 1));
+    expect(sheet.height, lessThanOrEqualTo(390));
+    await tester.tap(find.byKey(const Key('r34-episode-43/next')));
+    await tester.pumpAndSettle();
+    expect(selected, ['43/next']);
+    expect(panel, findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   for (final size in [const Size(320, 740), const Size(844, 390)]) {

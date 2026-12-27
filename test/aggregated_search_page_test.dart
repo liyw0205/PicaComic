@@ -11,6 +11,7 @@ import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/read_progress_filter.dart';
 import 'package:pica_comic/network/base_comic.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/pre_search_page.dart';
@@ -119,42 +120,44 @@ void main() {
   }
 
   testSearchWidgets(
-      'views share one search and same-ID results open their own source',
+      'comic and video selector searches matching sources and removes merged mode',
       (tester) async {
-    var calls = 0;
+    final called = <String>[];
     ComicSource.sources = [
-      for (final key in ['a', 'b'])
-        source(key, (_, __, ___) async {
-          calls++;
-          return Res([comic(key, 'same')], subData: 1);
-        }),
-      ComicSource.named(
-          key: 'custom',
-          name: 'custom',
-          filePath: 'fixture',
-          searchPageData: SearchPageData.named(
-              customResultsBuilder: (_, __, ___) => const Text('custom-only'))),
+      source('ehentai', (_, __, ___) async {
+        called.add('ehentai');
+        return Res([comic('ehentai', '1')], subData: 1);
+      }),
+      source('hanime', (_, __, ___) async {
+        called.add('hanime');
+        return Res([comic('hanime', '1')], subData: 1);
+      }),
     ];
     await open(tester);
-    expect(calls, 2);
-    await tester.tap(find.text('合并'));
+    expect(called.toSet(), {'ehentai', 'hanime'});
+    expect(find.text('合并'), findsNothing);
+    expect(find.text('分源'), findsNothing);
+    final selector = find.byKey(const Key('aggregate-type-selector'));
+    expect(selector, findsOneWidget);
+
+    await tester.tap(find.descendant(of: selector, matching: find.text('视频')));
     await pump(tester);
-    expect(find.text('a/same'), findsOneWidget);
-    expect(find.text('b/same'), findsOneWidget);
-    expect(find.textContaining('custom'), findsNothing);
-    await tester.tap(find.text('b/same'));
+    expect(called.where((k) => k == 'hanime').length, 2);
+    expect(called.where((k) => k == 'ehentai').length, 1);
+    expect(find.text('hanime (1)'), findsOneWidget);
+    expect(find.text('ehentai (1)'), findsNothing);
+
+    await tester.tap(find.descendant(of: selector, matching: find.text('漫画')));
     await pump(tester);
-    expect(find.text('detail:b/same'), findsOneWidget);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('分源'));
-    await pump(tester);
-    expect(calls, 2);
+    expect(called.where((k) => k == 'ehentai').length, 2);
+    expect(called.where((k) => k == 'hanime').length, 2);
+    expect(find.text('ehentai (1)'), findsOneWidget);
+    expect(find.text('hanime (1)'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
   testSearchWidgets(
-      'a slow source does not block another source paging in merged view',
+      'a slow source does not block another source paging in separate view',
       (tester) async {
     final slow = Completer<Res<List<BaseComic>>>();
     final pages = <int>[];
@@ -166,9 +169,7 @@ void main() {
       source('b', (_, __, ___) => slow.future),
     ];
     await open(tester);
-    await tester.tap(find.text('合并'));
-    await pump(tester);
-    await tester.tap(find.byTooltip('a: 加载更多'));
+    await tester.tap(find.widgetWithText(TextButton, '加载更多').first);
     await pump(tester);
     expect(pages, [1, 2]);
     expect(find.text('a/2'), findsOneWidget);
@@ -226,6 +227,8 @@ void main() {
     await pump(tester);
     expect(find.text('a/new'), findsOneWidget);
     expect(find.text('a/stale'), findsNothing);
+    await tester.ensureVisible(find.byTooltip('搜索来源'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('搜索来源'));
     await pump(tester);
     await tester.tap(find.widgetWithText(CheckboxListTile, 'b'));
@@ -392,7 +395,7 @@ void main() {
   });
 
   testSearchWidgets(
-      'switching views and returning from a book preserves each scroll position without requests',
+      'returning from a book preserves separate scroll position without requests',
       (tester) async {
     var calls = 0;
     ComicSource.sources = [
@@ -405,18 +408,12 @@ void main() {
     await tester.drag(
         find.byType(CustomScrollView).first, const Offset(0, -1100));
     await tester.pumpAndSettle();
-    ScrollController scroll() => tester
+    double offset() => tester
         .widget<CustomScrollView>(find.byType(CustomScrollView).first)
-        .controller!;
-    final separate = scroll().offset;
-    expect(separate, greaterThan(0));
-    await tester.tap(find.text('合并'));
-    await pump(tester);
-    expect(scroll().offset, 0);
-    await tester.drag(
-        find.byType(CustomScrollView).first, const Offset(0, -600));
-    await tester.pumpAndSettle();
-    final merged = scroll().offset;
+        .controller!
+        .offset;
+    final before = offset();
+    expect(before, greaterThan(0));
     final tile = find
         .byType(InkWell)
         .evaluate()
@@ -426,10 +423,7 @@ void main() {
     expect(find.textContaining('detail:a/'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(scroll().offset, merged);
-    await tester.tap(find.text('分源'));
-    await pump(tester);
-    expect(scroll().offset, separate);
+    expect(offset(), before);
     expect(calls, 1);
   });
 
@@ -448,8 +442,11 @@ void main() {
           options: true)
     ];
     await open(tester);
-    await tester.tap(find.text('合并'));
+    final selector = find.byKey(const Key('aggregate-type-selector'));
+    await tester.tap(find.descendant(of: selector, matching: find.text('视频')));
     await pump(tester);
+    await tester.ensureVisible(find.byTooltip('搜索来源'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('搜索来源'));
     await pump(tester);
     expect(tester.takeException(), isNull);
@@ -482,5 +479,27 @@ void main() {
     await tester.tap(find.text('a (1)'));
     await pump(tester);
     expect(find.text('a/result1'), findsOneWidget);
+  });
+
+  testSearchWidgets(
+      'CF verification scope only covers currently searched sources',
+      (tester) async {
+    final center = CloudflareChallengeCenter.instance;
+    addTearDown(() {
+      center.complete('https://hanime1.me');
+      center.complete('https://e-hentai.org');
+      center.setScope(CloudflareScope.none);
+    });
+    center.enqueue(CloudflareException('https://hanime1.me/watch?v=1'));
+    center.enqueue(CloudflareException('https://e-hentai.org/g/1/2'));
+    center.setScope(const CloudflareScope.all());
+    ComicSource.sources = [
+      source('hanime',
+          (_, __, ___) async => Res([comic('hanime', '1')], subData: 1)),
+    ];
+    await open(tester);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(center.visiblePending.map((c) => c.sourceKey).toList(), ['hanime']);
+    expect(center.visiblePending.every((c) => center.scope.allows(c)), isTrue);
   });
 }

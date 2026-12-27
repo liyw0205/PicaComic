@@ -636,6 +636,106 @@ void main() {
     sessions.detach(owner);
   });
 
+  String _authorDetail({String? status = ''}) =>
+      _detail().replaceFirst('</video>', '''</video>
+<div class="video-details-wrapper">
+  <a href="https://hanime1.me/user/351590"><img id="video-user-avatar" src="/avatar.jpg"></a>
+  <a id="video-artist-name" href="https://hanime1.me/search?query=shaggy%20SU">shaggy SU</a>
+  ${status == null ? '' : '''
+  <form id="video-subscribe-form" action="https://hanime1.me/subscribe">
+    <input type="hidden" name="_token" value="csrf-token">
+    <input name="subscribe-user-id" type="hidden" value="2267674">
+    <input name="subscribe-artist-id" type="hidden" value="351590">
+    <input name="subscribe-status" type="hidden" value="$status">
+    <button id="video-subscribe-btn">${status == '1' ? '已订阅' : '订阅'}</button>
+  </form>'''}
+</div>''');
+
+  test('video parser extracts author identity and subscription state', () {
+    final subscribed = HanimeParser.video(_authorDetail(status: '1'), '42');
+    expect(subscribed.authorName, 'shaggy SU');
+    expect(subscribed.artistId, '351590');
+    expect(subscribed.accountUserId, '2267674');
+    expect(subscribed.artistSubscribed, isTrue);
+
+    final unknown = HanimeParser.video(_authorDetail(status: null), '42');
+    expect(unknown.authorName, 'shaggy SU');
+    expect(unknown.artistId, '351590');
+    expect(unknown.artistSubscribed, isNull);
+  });
+
+  test('author subscription uses browser session without direct writes',
+      () async {
+    final source = _LoginSource()..data['account'] = '2267674';
+    ComicSource.sources = [source];
+    final sessions = HanimeBrowserSessions();
+    final owner = Object();
+    final calls = <(String, String, bool)>[];
+    sessions.attach(
+        owner,
+        HanimeBrowserConnection(
+            source: source,
+            isCurrent: () => true,
+            load: (_, __) async => const Res('unused'),
+            setSubscribed: (videoId, artistId, subscribed, token) async {
+              calls.add((videoId, artistId, subscribed));
+              return Res(subscribed);
+            }));
+    final network = HanimeNetwork(
+        source: source,
+        browserSessions: sessions,
+        loader: (_, __) async =>
+            const Res.error('Dio must not handle browser subscriptions'));
+
+    final result = await network.setArtistSubscribed(
+        videoId: '42', artistId: '351590', subscribed: true);
+    expect(result.error, isFalse);
+    expect(result.data, isTrue);
+    expect(calls, [('42', '351590', true)]);
+    sessions.detach(owner);
+  });
+
+  test('subscribe response button html reports resulting status', () {
+    expect(
+        HanimeParser.subscribeStatusFromButtonHtml(
+            '<form id="video-subscribe-form"><input name="subscribe-status" value="1"></form>'),
+        isTrue);
+    expect(
+        HanimeParser.subscribeStatusFromButtonHtml(
+            '<form id="video-subscribe-form"><input name="subscribe-status" value=""></form>'),
+        isFalse);
+  });
+
+  test(
+      'direct subscribe poster sends current toggle status and verifies result',
+      () async {
+    final source = _LoginSource()..data['account'] = '2267674';
+    ComicSource.sources = [source];
+    var state = '';
+    final sent = <String>[];
+    final network = HanimeNetwork(
+        source: source,
+        loader: (uri, _) async => Res(_authorDetail(status: state)),
+        poster: (uri, fields) async {
+          expect(uri.toString(), '$hanimeBaseUrl/watch?v=42');
+          expect(fields['subscribe-user-id'], '2267674');
+          expect(fields['subscribe-artist-id'], '351590');
+          expect(fields['_token'], 'csrf-token');
+          sent.add(fields['subscribe-status']!);
+          state = fields['subscribe-status'] == '1' ? '' : '1';
+          return Res(
+              '{"subscribeBtn":"<form><input name=\\"subscribe-status\\" value=\\"$state\\"></form>"}');
+        });
+
+    final first = await network.setArtistSubscribed(
+        videoId: '42', artistId: '351590', subscribed: true);
+    expect(first.error, isFalse, reason: first.errorMessage);
+    final second = await network.setArtistSubscribed(
+        videoId: '42', artistId: '351590', subscribed: false);
+    expect(second.error, isFalse, reason: second.errorMessage);
+    expect(sent, ['', '1']);
+  });
+
   testWidgets(
       'login retains the verified page and publishes its UA before account completion',
       (tester) async {
@@ -712,6 +812,80 @@ void main() {
         contains('hanime_session=after-login'));
     expect(platform.creations, 1);
     expect(platform.controller.navigations, isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('author name follows, shows badge, and confirms unfollow',
+      (tester) async {
+    final source = _LoginSource()..data['account'] = '2267674';
+    ComicSource.sources = [source];
+    var subscribed = false;
+    final calls = <bool>[];
+    final network = HanimeNetwork(
+        source: source,
+        loader: (uri, _) async => Res(
+            _authorDetail(status: subscribed ? '1' : '')
+                .replaceAll(RegExp(r'<img[^>]*>'), '')),
+        poster: (uri, fields) async {
+          calls.add(fields['subscribe-status'] != '1');
+          subscribed = fields['subscribe-status'] != '1';
+          final value = subscribed ? '1' : '';
+          return Res(
+              '{"subscribeBtn":"<form><input name=\\"subscribe-status\\" value=\\"$value\\"></form>"}');
+        });
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: HanimeVideoPage(id: '42', network: network)));
+    await tester.pumpAndSettle();
+
+    final author = find.byKey(const Key('hanime-author-subscribe'));
+    expect(author, findsOneWidget);
+    expect(
+        find.byKey(const Key('hanime-author-subscribed-icon')), findsNothing);
+
+    await tester.ensureVisible(author);
+    await tester.tap(author);
+    await tester.pumpAndSettle();
+    expect(calls, [true]);
+    expect(
+        find.byKey(const Key('hanime-author-subscribed-icon')), findsOneWidget);
+
+    await tester.tap(author);
+    await tester.pumpAndSettle();
+    expect(find.text('取消关注'), findsWidgets);
+    await tester.tap(find.widgetWithText(TextButton, '取消关注'));
+    await tester.pumpAndSettle();
+    expect(calls, [true, false]);
+    await tester.pump(const Duration(seconds: 3));
+    expect(
+        find.byKey(const Key('hanime-author-subscribed-icon')), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('unknown author status is filled silently after first render',
+      (tester) async {
+    final source = _LoginSource()..data['account'] = '2267674';
+    ComicSource.sources = [source];
+    var reads = 0;
+    final network = HanimeNetwork(
+      source: source,
+      loader: (uri, _) async {
+        reads++;
+        final html = reads == 1
+            ? _authorDetail(status: null)
+            : _authorDetail(status: '1');
+        return Res(html.replaceAll(RegExp(r'<img[^>]*>'), ''));
+      },
+    );
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: HanimeVideoPage(id: '42', network: network)));
+    await tester.pumpAndSettle();
+    expect(reads, greaterThanOrEqualTo(2));
+    expect(
+        find.byKey(const Key('hanime-author-subscribed-icon')), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });

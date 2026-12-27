@@ -68,7 +68,11 @@ class HanimeVideo with HistoryMixin implements PlayableVideo {
       this.tagCounts = const {},
       this.related = const [],
       this.series = const [],
-      this.playlist = const []});
+      this.playlist = const [],
+      this.authorName = '',
+      this.artistId,
+      this.accountUserId,
+      this.artistSubscribed});
 
   final HanimeVideoBrief brief;
   @override
@@ -83,6 +87,13 @@ class HanimeVideo with HistoryMixin implements PlayableVideo {
   /// Includes the current episode in the site's playlist order. [series]
   /// remains the other episodes shown on the detail page.
   final List<HanimeVideoBrief> playlist;
+
+  final String authorName;
+  final String? artistId;
+  final String? accountUserId;
+
+  /// Null when the detail page omitted the subscribe form (status unknown).
+  final bool? artistSubscribed;
 
   @override
   String get id => brief.id;

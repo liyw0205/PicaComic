@@ -51,6 +51,8 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
   HanimeVideo? _video;
   String? _error;
   bool _loading = true, _opening = false;
+  bool _artistBusy = false;
+  bool? _artistSubscribed;
   int _generation = 0;
 
   @override
@@ -88,8 +90,17 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
     setState(() {
       _loading = false;
       _error = result.errorMessage;
-      if (!result.error) _video = result.data;
+      if (!result.error) {
+        _video = result.data;
+        _artistSubscribed = result.data.artistSubscribed;
+      }
     });
+    if (!result.error &&
+        result.data.artistSubscribed == null &&
+        result.data.artistId != null &&
+        _network.source?.isLogin == true) {
+      unawaited(_probeArtistSubscription(run, result.data.id));
+    }
     if (!result.error && HistoryManager().isOpen) {
       try {
         await HistoryManager().addBrowsingHistory(
@@ -98,6 +109,69 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
         Log.warning(
             'Hanime', 'Browsing history write failed: ${error.runtimeType}');
       }
+    }
+  }
+
+  Future<void> _probeArtistSubscription(int run, String id) async {
+    final result = await _network.getVideo(id, cancelToken: _request);
+    if (!mounted ||
+        run != _generation ||
+        result.error ||
+        result.data.artistSubscribed == null) {
+      return;
+    }
+    setState(() => _artistSubscribed = result.data.artistSubscribed);
+  }
+
+  Future<void> _toggleArtistSubscription() async {
+    final video = _video;
+    if (video == null || _artistBusy) return;
+    if (_network.source?.isLogin != true) {
+      showToast(message: '请先登录 Hanime 账号');
+      return;
+    }
+    final artistId = video.artistId;
+    if (artistId == null || artistId.isEmpty) {
+      showToast(message: '未获取到作者信息，请刷新重试');
+      return;
+    }
+    final target = !(_artistSubscribed ?? false);
+    if (!target) {
+      final label =
+          video.authorName.isNotEmpty ? video.authorName : video.subTitle;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('取消关注作者'),
+          content: Text('确定取消关注「$label」吗？'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('取消关注'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted || _video?.id != video.id) return;
+    }
+    setState(() => _artistBusy = true);
+    try {
+      final result = await runHanimeFavoriteAction(() =>
+          _network.setArtistSubscribed(
+              videoId: video.id, artistId: artistId, subscribed: target));
+      if (!mounted || _video?.id != video.id) return;
+      if (result.error) {
+        showToast(message: result.errorMessageWithoutNull);
+      } else {
+        setState(() => _artistSubscribed = target);
+        showToast(message: target ? '已关注作者' : '已取消关注');
+      }
+    } finally {
+      if (mounted) setState(() => _artistBusy = false);
     }
   }
 
@@ -234,7 +308,10 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
         onPlay: _play,
         onRefresh: _load,
         opening: _opening,
-        network: _network);
+        network: _network,
+        artistSubscribed: _artistSubscribed,
+        artistBusy: _artistBusy,
+        onAuthorTap: () => unawaited(_toggleArtistSubscription()));
   }
 }
 
@@ -247,7 +324,10 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
       required this.onPlay,
       required this.onRefresh,
       required this.opening,
-      required this.network});
+      required this.network,
+      required this.artistSubscribed,
+      required this.artistBusy,
+      required this.onAuthorTap});
   @override
   final BuildContext context;
   final HanimeVideo video;
@@ -256,6 +336,9 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
   final Future<void> Function() onPlay, onRefresh;
   final bool opening;
   final HanimeNetwork network;
+  final bool? artistSubscribed;
+  final bool artistBusy;
+  final VoidCallback onAuthorTap;
 
   @override
   String get title => video.title;
@@ -281,6 +364,41 @@ class _HanimeDetail extends BaseComicPage<HanimeVideo> {
           : null;
   @override
   String? get subTitle => video.subTitle.isEmpty ? null : video.subTitle;
+  @override
+  Widget? subTitleWidget(BuildContext context) {
+    final label =
+        video.authorName.isNotEmpty ? video.authorName : video.subTitle;
+    if (label.isEmpty) return null;
+    final scheme = Theme.of(context).colorScheme;
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Flexible(
+        child: InkWell(
+          key: const Key('hanime-author-subscribe'),
+          onTap: onAuthorTap,
+          borderRadius: BorderRadius.circular(4),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Text(label,
+                style: TextStyle(fontSize: 14, color: scheme.primary)),
+          ),
+        ),
+      ),
+      if (artistSubscribed == true) ...[
+        const SizedBox(width: 4),
+        Icon(Icons.check_circle,
+            key: const Key('hanime-author-subscribed-icon'),
+            size: 16,
+            color: scheme.primary),
+      ] else if (artistBusy) ...[
+        const SizedBox(width: 6),
+        const SizedBox(
+            width: 12,
+            height: 12,
+            child: CircularProgressIndicator(strokeWidth: 2)),
+      ],
+    ]);
+  }
+
   @override
   int? get pages => null;
   @override

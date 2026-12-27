@@ -1180,6 +1180,9 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
   /// display uploader info
   Card? get uploaderInfo;
 
+  /// Optional custom subtitle widget (e.g. an interactive author row).
+  Widget? subTitleWidget(BuildContext context) => null;
+
   /// episodes information
   EpsData? get eps;
 
@@ -1447,6 +1450,7 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
             .clamp(0.0, double.infinity);
         final coverHeight = coverWidth / videoCoverAspectRatio;
         final scheme = Theme.of(context).colorScheme;
+        final customSubTitle = subTitleWidget(context);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -1473,10 +1477,11 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
                 children: [
                   SelectableText(title?.trim() ?? "",
                       style: const TextStyle(fontSize: 18)),
-                  if (subTitle != null) ...[
+                  if (customSubTitle != null || subTitle != null) ...[
                     const SizedBox(height: 6),
-                    SelectableText(subTitle!,
-                        style: const TextStyle(fontSize: 14)),
+                    customSubTitle ??
+                        SelectableText(subTitle!,
+                            style: const TextStyle(fontSize: 14)),
                   ],
                   const SizedBox(height: 6),
                   Text(source, style: const TextStyle(fontSize: 12)),

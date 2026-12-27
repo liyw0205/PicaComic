@@ -35,6 +35,8 @@ import 'package:pica_comic/tools/translations.dart';
 
 import '../base.dart';
 import '../foundation/ui_mode.dart';
+import 'cloudflare_site_icon.dart';
+export 'cloudflare_site_icon.dart';
 
 part 'animated_image.dart';
 part 'appbar.dart';

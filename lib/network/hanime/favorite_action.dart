@@ -15,9 +15,10 @@ Future<Res<bool>> runHanimeFavoriteAction(
   final challenge = CloudflareException.fromString(result.errorMessage ?? '');
   if (challenge == null) return result;
 
-  // /save only accepts POST; verification needs a navigable page on this site.
+  // /save and /subscribe only accept POST; verify on the site root instead.
   final uri = Uri.tryParse(challenge.url);
-  final verification = uri?.origin == hanimeBaseUrl && uri?.path == '/save'
+  final verification = uri?.origin == hanimeBaseUrl &&
+          (uri?.path == '/save' || uri?.path == '/subscribe')
       ? const CloudflareException('$hanimeBaseUrl/')
       : challenge;
 

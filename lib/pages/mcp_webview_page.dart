@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/debug/mcp_webview_session.dart';
+import 'package:pica_comic/debug/mcp_site_cookies.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/tools/translations.dart';
 
 import 'webview.dart';
 
@@ -12,8 +14,7 @@ import 'webview.dart';
 /// parsers. MCP tools keep a handle to the same controller while this page is
 /// mounted.
 class McpWebViewPage extends StatefulWidget {
-  const McpWebViewPage(
-      {this.initialUrl = 'https://go.mintab.cn', super.key});
+  const McpWebViewPage({this.initialUrl = 'https://go.mintab.cn', super.key});
 
   final String initialUrl;
 
@@ -141,8 +142,8 @@ class _McpWebViewPageState extends State<McpWebViewPage> {
                         result = '';
                       });
                       try {
-                        final value = await _controller!.evaluateJavascript(
-                            source: source.text);
+                        final value = await _controller!
+                            .evaluateJavascript(source: source.text);
                         result = _stringify(value);
                       } catch (error) {
                         result = '执行失败: $error';
@@ -164,6 +165,108 @@ class _McpWebViewPageState extends State<McpWebViewPage> {
     if (value == null) return 'null';
     if (value is String) return value;
     return value.toString();
+  }
+
+  Widget _siteIcon(String sourceKey, String name) => Image.asset(
+        'images/source_icons/$sourceKey.png',
+        width: 32,
+        height: 32,
+        fit: BoxFit.contain,
+        errorBuilder: (_, __, ___) => CircleAvatar(
+          radius: 16,
+          child: Text(name.isEmpty ? '?' : name.characters.first,
+              style: const TextStyle(fontSize: 13)),
+        ),
+      );
+
+  Future<void> _showLoggedInDialog() async {
+    final controller = McpSiteCookieController.instance;
+    final values = <String, bool>{
+      for (final source in controller.loggedInAccountSources())
+        source.key: controller.isEnabled(source.key),
+    };
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          final sources = controller.loggedInAccountSources();
+          final colors = Theme.of(context).colorScheme;
+          return AlertDialog(
+            title: const Text('使用已登录账号数据'),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '开关打开后，调试网页会带上该站点在账号管理页的登录 Cookie；关闭则不带。如果当前网页已经打开，需要点旁边的刷新按钮重新加载后才会生效。',
+                    style: TextStyle(fontSize: 12, height: 1.4),
+                  ),
+                  const SizedBox(height: 8),
+                  if (sources.isEmpty)
+                    Text('账号管理页暂时没有已登录的来源',
+                        style: TextStyle(
+                            fontSize: 13, color: colors.onSurfaceVariant))
+                  else
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final source in sources)
+                              ListTile(
+                                key: Key('mcp-login-item-${source.key}'),
+                                contentPadding: EdgeInsets.zero,
+                                leading: _siteIcon(source.key, source.name.tl),
+                                title: Text(source.name.tl),
+                                trailing: Switch(
+                                  key: Key('mcp-login-switch-${source.key}'),
+                                  value: values[source.key] ??
+                                      controller.isEnabled(source.key),
+                                  onChanged: (value) async {
+                                    final result = await controller
+                                        .setSourceEnabled(source, value);
+                                    if (!dialogContext.mounted) return;
+                                    setDialogState(() {
+                                      if (result.error) {
+                                        showToast(
+                                            message:
+                                                result.errorMessageWithoutNull);
+                                      } else {
+                                        values[source.key] = value;
+                                      }
+                                    });
+                                  },
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('关闭'),
+              ),
+              FilledButton(
+                key: const Key('mcp-login-refresh'),
+                onPressed: _ready
+                    ? () {
+                        Navigator.pop(dialogContext);
+                        _controller?.reload();
+                      }
+                    : null,
+                child: const Text('刷新当前页'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -233,39 +336,45 @@ class _McpWebViewPageState extends State<McpWebViewPage> {
               onPressed: _ready ? () => _controller!.reload() : null,
             ),
             const SizedBox(width: 8),
-            const Chip(
-              avatar: Icon(Icons.bug_report, size: 16),
-              label: Text('MCP 可调试此页面'),
+            ActionChip(
+              key: const Key('mcp-debug-logged-in-chip'),
+              avatar: const Icon(Icons.bug_report, size: 16),
+              label: const Text('MCP 可调试此页面'),
+              onPressed: () => unawaited(_showLoggedInDialog()),
             ),
           ]),
           const Divider(height: 1),
           Expanded(
-            child: AppWebview(
-              initialUrl: widget.initialUrl,
-              embedded: true,
-              showBrowserActions: false,
-              onStarted: (controller) {
-                _controller = controller;
-                McpWebViewSession.instance.attach(controller);
-                if (mounted) setState(() {});
-              },
-              onNavigation: (url) {
-                McpWebViewSession.instance
-                    .setPageState(url: url, loading: true);
-                return false;
-              },
-              onLoadStop: (controller) =>
-                  unawaited(_syncPageState(controller)),
-              onTitleChange: (title, controller) {
-                McpWebViewSession.instance.setPageState(title: title);
-              },
-              onClose: () {
-                final controller = _controller;
-                if (controller != null) {
-                  McpWebViewSession.instance.detach(controller);
-                }
-                _controller = null;
-              },
+            child: ValueListenableBuilder<int>(
+              valueListenable: McpSiteCookieController.instance.sessionEpoch,
+              builder: (context, epoch, _) => AppWebview(
+                key: ValueKey('mcp-debug-webview-$epoch'),
+                initialUrl: widget.initialUrl,
+                embedded: true,
+                showBrowserActions: false,
+                onStarted: (controller) {
+                  _controller = controller;
+                  McpWebViewSession.instance.attach(controller);
+                  if (mounted) setState(() {});
+                },
+                onNavigation: (url) {
+                  McpWebViewSession.instance
+                      .setPageState(url: url, loading: true);
+                  return false;
+                },
+                onLoadStop: (controller) =>
+                    unawaited(_syncPageState(controller)),
+                onTitleChange: (title, controller) {
+                  McpWebViewSession.instance.setPageState(title: title);
+                },
+                onClose: () {
+                  final controller = _controller;
+                  if (controller != null) {
+                    McpWebViewSession.instance.detach(controller);
+                  }
+                  _controller = null;
+                },
+              ),
             ),
           ),
         ]),

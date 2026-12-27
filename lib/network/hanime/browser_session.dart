@@ -7,17 +7,21 @@ import 'package:pica_comic/network/res.dart';
 typedef HanimeBrowserLoader = Future<Res<String>> Function(Uri, CancelToken);
 typedef HanimeBrowserSaver = Future<Res<bool>> Function(
     String id, bool saved, CancelToken token);
+typedef HanimeBrowserSubscriber = Future<Res<bool>> Function(
+    String videoId, String artistId, bool subscribed, CancelToken token);
 
 class HanimeBrowserConnection {
   HanimeBrowserConnection(
       {required this.source,
       required this.isCurrent,
       required this.load,
-      this.setSaved});
+      this.setSaved,
+      this.setSubscribed});
   final ComicSource source;
   final bool Function() isCurrent;
   final HanimeBrowserLoader load;
   final HanimeBrowserSaver? setSaved;
+  final HanimeBrowserSubscriber? setSubscribed;
 }
 
 /// Only mounted browser hosts own controllers; queued work cannot revive them.

@@ -21,7 +21,6 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
   final _search = AggregatedSearchController();
   final _text = TextEditingController();
   final _separateScroll = ScrollController();
-  final _mergedScroll = ScrollController();
   late final _available = ComicSource.sources
       .where((source) => source.searchPageData?.loadPage != null)
       .toList(growable: false);
@@ -29,11 +28,9 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
   final _options = <String, List<String>>{};
   late int _languageIndex;
   late String _keyword = '';
-  bool _merged = false;
   final _collapsed = <String>{};
   // -1: all, 0: comic sources, 1: video sources
   int _typeFilter = -1;
-  bool _showTypeFilters = false;
 
   @override
   void initState() {
@@ -65,7 +62,6 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
     _search.dispose();
     _text.dispose();
     _separateScroll.dispose();
-    _mergedScroll.dispose();
     super.dispose();
   }
 
@@ -95,13 +91,14 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
     _search.search([
       for (final source in _available)
         if (_selected.contains(source.key) &&
+            _matchesType(source.key) &&
             ComicSource.find(source.key) != null)
           AggregatedSearchQuery.forSource(source,
               keyword: _keyword,
               languageIndex: _languageIndex,
               options: _options[source.key]),
     ]);
-    for (final scroll in [_separateScroll, _mergedScroll]) {
+    for (final scroll in [_separateScroll]) {
       if (scroll.hasClients) scroll.jumpTo(0);
     }
     if (submit) unawaited(PreSearchController.addSearchHistory(_keyword));
@@ -322,18 +319,6 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
                       dimension: 16,
                       child: CircularProgressIndicator(strokeWidth: 2)),
                 ),
-              if (_merged &&
-                  source.hasMore &&
-                  source.error == null &&
-                  !collapsed)
-                IconButton(
-                  tooltip: '${query.sourceName.tl}: ${'加载更多'.tl}',
-                  icon: const Icon(Icons.expand_more),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _search.stopped || source.loading || source.queued
-                      ? null
-                      : () => unawaited(_search.loadMore(query.sourceKey)),
-                ),
               if (data != null &&
                   (data.searchOptions != null ||
                       data.customOptionsBuilder != null))
@@ -397,8 +382,7 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
     }
   }
 
-  Widget _videoTile(AggregatedSearchSource source, BaseComic comic,
-      {String? badge}) {
+  Widget _videoTile(AggregatedSearchSource source, BaseComic comic) {
     final subtitle = [
       if (comic.subTitle.trim().isNotEmpty) comic.subTitle.trim(),
       if (comic.description.trim().isNotEmpty &&
@@ -411,47 +395,26 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
       coverUrl: comic.cover,
       sourceKey: source.query.sourceKey,
       subtitle: subtitle.isEmpty ? '视频' : subtitle,
-      badge: badge ?? source.query.sourceName.tl,
+      badge: source.query.sourceName.tl,
       onTap: () => _openSourceComic(context, source.query.sourceKey, comic),
     );
   }
 
-  bool _isVideoKey(String sourceKey) => videoSourceKeys.contains(sourceKey);
+  bool _matchesType(String sourceKey) =>
+      _typeFilter == -1 ||
+      (_typeFilter == 1) == videoSourceKeys.contains(sourceKey);
 
-  Widget _tile(AggregatedSearchSource source, BaseComic comic,
-      {bool badge = false}) {
+  Widget _tile(AggregatedSearchSource source, BaseComic comic) {
     final query = source.query;
     if (ComicSource.find(query.sourceKey) == null) {
       return Center(child: Text('图源不可用'.tl));
     }
-    final tile = NhentaiTagScope(
+    return NhentaiTagScope(
       terms: query.sourceKey == 'nhentai' && NhentaiTagSettings.stackEnabled
           ? nhentaiTermsFromKeyword(query.keyword) ?? const []
           : const [],
       child: buildComicTile(context, comic, query.sourceKey),
     );
-    if (!badge) return tile;
-    return Stack(fit: StackFit.expand, children: [
-      tile,
-      Positioned(
-          top: 8,
-          right: 8,
-          child: IgnorePointer(
-              child: Material(
-            color: Theme.of(context).colorScheme.surface,
-            borderRadius: BorderRadius.circular(4),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 110),
-              child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  child: Text(query.sourceName.tl,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall)),
-            ),
-          ))),
-    ]);
   }
 
   List<Widget> _sourceSlivers(AggregatedSearchSource source) {
@@ -462,7 +425,7 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
     }
     return [
       SliverToBoxAdapter(child: _sourceHeader(source, comics.length)),
-      if (_isVideoKey(source.query.sourceKey))
+      if (videoSourceKeys.contains(source.query.sourceKey))
         SliverList.builder(
           itemCount: comics.length,
           itemBuilder: (context, index) => _videoTile(source, comics[index]),
@@ -503,35 +466,24 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
     ];
   }
 
-  List<Widget> _filteredSlivers({required bool merged}) {
-    final sources = _search.sources
-        .where((s) =>
-            _typeFilter == -1 ||
-            (_typeFilter == 1) == videoSourceKeys.contains(s.query.sourceKey))
+  List<Widget> _separateSlivers() {
+    final sources =
+        _search.sources.where((s) => _matchesType(s.query.sourceKey)).toList();
+    final comicsSources = sources
+        .where((s) => !videoSourceKeys.contains(s.query.sourceKey))
         .toList();
-    if (!merged) {
-      final comicsSources = sources
-          .where((s) => !videoSourceKeys.contains(s.query.sourceKey))
-          .toList();
-      final videoSources = sources
-          .where((s) => videoSourceKeys.contains(s.query.sourceKey))
-          .toList();
-      return [
-        if (_typeFilter == -1 &&
-            comicsSources.isNotEmpty &&
-            videoSources.isNotEmpty)
-          SliverToBoxAdapter(
-              child: _groupLabel('漫画'.tl, Icons.menu_book_outlined)),
-        for (final source in comicsSources) ..._sourceSlivers(source),
-        if (_typeFilter == -1 &&
-            comicsSources.isNotEmpty &&
-            videoSources.isNotEmpty)
-          SliverToBoxAdapter(
-              child: _groupLabel('视频源'.tl, Icons.movie_outlined)),
-        for (final source in videoSources) ..._sourceSlivers(source),
-      ];
-    }
-    return _buildMergedSliverList(sources);
+    final videoSources = sources
+        .where((s) => videoSourceKeys.contains(s.query.sourceKey))
+        .toList();
+    return [
+      if (comicsSources.isNotEmpty && videoSources.isNotEmpty)
+        SliverToBoxAdapter(
+            child: _groupLabel('漫画'.tl, Icons.menu_book_outlined)),
+      for (final source in comicsSources) ..._sourceSlivers(source),
+      if (comicsSources.isNotEmpty && videoSources.isNotEmpty)
+        SliverToBoxAdapter(child: _groupLabel('视频源'.tl, Icons.movie_outlined)),
+      for (final source in videoSources) ..._sourceSlivers(source),
+    ];
   }
 
   Widget _groupLabel(String label, IconData icon) {
@@ -552,85 +504,10 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
     );
   }
 
-  List<Widget> _buildMergedSliverList(List<AggregatedSearchSource> sources) {
-    final visibleByKey = {
-      for (final source in sources) source.query.sourceKey: _visible(source),
-    };
-    final byKey = {
-      for (final source in sources) source.query.sourceKey: source
-    };
-    final ordered = _search.merged
-        .where((item) => visibleByKey.containsKey(item.sourceKey))
-        .where((item) =>
-            visibleByKey[item.sourceKey]!.any((c) => c.id == item.comic.id))
-        .toList();
-    final comics = [
-      for (final item in ordered)
-        if (!_isVideoKey(item.sourceKey)) item
-    ];
-    final videos = [
-      for (final item in ordered)
-        if (_isVideoKey(item.sourceKey)) item
-    ];
-
-    return [
-      for (final source in sources)
-        SliverToBoxAdapter(
-            child: _sourceHeader(
-                source, visibleByKey[source.query.sourceKey]!.length)),
-      if (comics.isNotEmpty)
-        SliverGrid(
-          gridDelegate: SliverGridDelegateWithComics(),
-          delegate: SliverChildBuilderDelegate(
-            (context, index) {
-              final item = comics[index];
-              return KeyedSubtree(
-                  key: ValueKey((item.sourceKey, item.comic.id)),
-                  child:
-                      _tile(byKey[item.sourceKey]!, item.comic, badge: true));
-            },
-            childCount: comics.length,
-          ),
-        ),
-      if (videos.isNotEmpty)
-        SliverList.builder(
-          itemCount: videos.length,
-          itemBuilder: (context, index) {
-            final item = videos[index];
-            return _videoTile(byKey[item.sourceKey]!, item.comic,
-                badge: item.sourceKey);
-          },
-        ),
-      SliverToBoxAdapter(
-          child: Center(
-        child: sources.any((source) => source.hasMore && source.error == null)
-            ? Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-                child: TextButton.icon(
-                  onPressed: _search.stopped ||
-                          !sources.any((source) =>
-                              source.hasMore &&
-                              source.error == null &&
-                              !source.loading &&
-                              !source.queued)
-                      ? null
-                      : () => unawaited(_loadMore()),
-                  icon: const Icon(Icons.expand_more, size: 18),
-                  label: Text('加载更多'.tl),
-                ),
-              )
-            : comics.isEmpty && videos.isEmpty && !_search.busy
-                ? Padding(
-                    padding: const EdgeInsets.all(16), child: Text('没有匹配结果'.tl))
-                : const SizedBox(height: 12),
-      )),
-    ];
-  }
-
   Widget _separateView() => CustomScrollView(
         controller: _separateScroll,
         slivers: [
-          ..._filteredSlivers(merged: false),
+          ..._separateSlivers(),
           SliverToBoxAdapter(
             child: _search.sources.any((s) => s.hasMore && s.error == null)
                 ? Padding(
@@ -655,18 +532,15 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
         ],
       );
 
-  Widget _mergedView() => CustomScrollView(
-        controller: _mergedScroll,
-        slivers: _filteredSlivers(merged: true),
-      );
-
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final hasKeyword = _keyword.isNotEmpty;
     final sourceCountLabel =
         '${'来源'.tl} ${_selected.length}/${_available.length}';
-    return CloudflareScopeMarker.all(
+    final scopeKeys = {for (final s in _search.sources) s.query.sourceKey};
+    return CloudflareScopeMarker(
+      scope: CloudflareScope.sources(scopeKeys),
       child: Scaffold(
         appBar: AppBar(
           titleSpacing: 0,
@@ -724,7 +598,8 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(children: [
-                    SegmentedButton<bool>(
+                    SegmentedButton<int>(
+                      key: const Key('aggregate-type-selector'),
                       showSelectedIcon: false,
                       style: const ButtonStyle(
                         visualDensity: VisualDensity.compact,
@@ -733,20 +608,26 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
                       ),
                       segments: [
                         ButtonSegment(
-                            value: false,
-                            icon: const Icon(Icons.view_agenda_outlined,
-                                size: 14),
-                            label: Text('分源'.tl)),
+                            value: -1,
+                            icon: const Icon(Icons.apps, size: 14),
+                            label: Text('全部'.tl)),
                         ButtonSegment(
-                            value: true,
-                            icon: const Icon(Icons.grid_view, size: 14),
-                            label: Text('合并'.tl)),
+                            value: 0,
+                            icon:
+                                const Icon(Icons.menu_book_outlined, size: 14),
+                            label: Text('漫画'.tl)),
+                        ButtonSegment(
+                            value: 1,
+                            icon: const Icon(Icons.movie_outlined, size: 14),
+                            label: Text('视频'.tl)),
                       ],
-                      selected: {_merged},
-                      onSelectionChanged: (value) => setState(() {
-                        _merged = value.single;
-                        if (_merged) _showTypeFilters = false;
-                      }),
+                      selected: {_typeFilter},
+                      onSelectionChanged: (value) {
+                        final next = value.single;
+                        if (next == _typeFilter) return;
+                        setState(() => _typeFilter = next);
+                        if (_keyword.isNotEmpty) _run(false);
+                      },
                     ),
                     const SizedBox(width: 6),
                     ActionChip(
@@ -783,39 +664,10 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
                         padding: EdgeInsets.zero,
                       ),
                     ),
-                    if (hasKeyword) ...[
+                    if (hasKeyword && _search.sources.isNotEmpty) ...[
                       const SizedBox(width: 4),
                       IconButton(
-                        tooltip: '筛选与折叠'.tl,
-                        onPressed: () => setState(
-                            () => _showTypeFilters = !_showTypeFilters),
-                        icon: Icon(
-                          _showTypeFilters
-                              ? Icons.expand_less
-                              : Icons.filter_list,
-                          size: 20,
-                          color: _typeFilter != -1
-                              ? colors.primary
-                              : colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ]),
-                ),
-              ),
-              if (hasKeyword && _showTypeFilters)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(children: [
-                      _typeChip(-1, '全部'.tl),
-                      const SizedBox(width: 6),
-                      _typeChip(0, '漫画'.tl),
-                      const SizedBox(width: 6),
-                      _typeChip(1, '视频'.tl),
-                      const SizedBox(width: 12),
-                      TextButton(
+                        tooltip: '展开/收起全部'.tl,
                         onPressed: () => setState(() {
                           final allExpanded = _search.sources.every(
                               (s) => !_collapsed.contains(s.query.sourceKey));
@@ -827,38 +679,24 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
                             _collapsed.clear();
                           }
                         }),
-                        child: Text('展开/收起全部'.tl,
-                            style: const TextStyle(fontSize: 12)),
+                        icon: const Icon(Icons.unfold_more, size: 20),
                       ),
-                    ]),
-                  ),
+                    ],
+                  ]),
                 ),
+              ),
               Divider(height: 1, thickness: 0.6, color: colors.outlineVariant),
               Expanded(
                 child: _available.isEmpty
                     ? Center(child: Text('没有可用的搜索源'.tl))
                     : !hasKeyword
                         ? _buildEmptyPrompt(colors)
-                        : IndexedStack(
-                            index: _merged ? 1 : 0,
-                            children: [_separateView(), _mergedView()],
-                          ),
+                        : _separateView(),
               ),
             ],
           ),
         ),
       ),
-    );
-  }
-
-  Widget _typeChip(int value, String label) {
-    final selected = _typeFilter == value;
-    return ChoiceChip(
-      label: Text(label, style: const TextStyle(fontSize: 12)),
-      selected: selected,
-      showCheckmark: false,
-      visualDensity: VisualDensity.compact,
-      onSelected: (_) => setState(() => _typeFilter = value),
     );
   }
 

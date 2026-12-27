@@ -115,8 +115,18 @@ class _OverlayWidgetState extends State<OverlayWidget> {
 /// Small, interactive edge affordance for challenges discovered by background
 /// requests.  It occupies only a narrow strip at the right edge and leaves
 /// the page body, scrolling, and dialogs untouched until the user taps it.
-class _CloudflareChallengeOverlay extends StatelessWidget {
+class _CloudflareChallengeOverlay extends StatefulWidget {
   const _CloudflareChallengeOverlay();
+
+  @override
+  State<_CloudflareChallengeOverlay> createState() =>
+      _CloudflareChallengeOverlayState();
+}
+
+class _CloudflareChallengeOverlayState
+    extends State<_CloudflareChallengeOverlay> {
+  int _page = 0;
+  String _signature = '';
 
   @override
   Widget build(BuildContext context) {
@@ -126,51 +136,116 @@ class _CloudflareChallengeOverlay extends StatelessWidget {
         final center = CloudflareChallengeCenter.instance;
         final items = center.visiblePending;
         if (items.isEmpty || center.opening) return const SizedBox.shrink();
+        final signature = items.map((item) => item.key).join('|');
+        if (signature != _signature) {
+          _signature = signature;
+          _page = 0;
+        }
         final media = MediaQuery.of(context);
         final available = media.size.height -
             media.padding.top -
             math.max(media.padding.bottom, media.viewInsets.bottom);
-        final panelHeight = math.min(available * .6, items.length * 56.0);
+        final pageSize = ((available * .6) ~/ 56).clamp(1, 4).toInt();
+        final pageCount = math.max(1, (items.length / pageSize).ceil());
+        if (_page >= pageCount) _page = pageCount - 1;
+        if (_page < 0) _page = 0;
+        final start = _page * pageSize;
+        final end = math.min(items.length, start + pageSize);
+        final pageItems = items.sublist(start, end);
+        final panelHeight = math.min(
+            available, pageItems.length * 56.0 + (pageCount > 1 ? 70.0 : 0.0));
         return Positioned(
           right: media.padding.right,
           top: media.padding.top + (available - panelHeight) / 2,
           width: 48,
-          height: panelHeight,
-          child: SingleChildScrollView(
-            primary: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                for (final challenge in items)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Tooltip(
-                      message: 'Cloudflare 验证 · ${challenge.key}',
-                      child: Material(
-                        color: Theme.of(context).colorScheme.primaryContainer,
-                        elevation: 3,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              for (final challenge in pageItems)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Tooltip(
+                    message: 'Cloudflare 验证 · ${challenge.key}',
+                    child: Material(
+                      color: Theme.of(context).colorScheme.primaryContainer,
+                      elevation: 3,
+                      borderRadius: const BorderRadius.horizontal(
+                          left: Radius.circular(16)),
+                      child: InkWell(
+                        key: ValueKey('cloudflare-edge-${challenge.key}'),
+                        onTap: () => unawaited(center.open(challenge.key)),
                         borderRadius: const BorderRadius.horizontal(
                             left: Radius.circular(16)),
-                        child: InkWell(
-                          key: ValueKey('cloudflare-edge-${challenge.key}'),
-                          onTap: () => unawaited(center.open(challenge.key)),
-                          borderRadius: const BorderRadius.horizontal(
-                              left: Radius.circular(16)),
-                          child: SizedBox(
-                            width: 48,
-                            height: 48,
-                            child: Icon(Icons.shield_outlined,
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onPrimaryContainer),
+                        child: SizedBox(
+                          width: 48,
+                          height: 48,
+                          child: Center(
+                            child: CloudflareSiteIcon(
+                              sourceKey: challenge.sourceKey,
+                              origin: challenge.key,
+                              size: 24,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onPrimaryContainer,
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
-              ],
-            ),
+                ),
+              if (pageCount > 1)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2, bottom: 4),
+                  child: Material(
+                    color: Colors.black.withValues(alpha: 0.68),
+                    borderRadius: BorderRadius.circular(10),
+                    child: SizedBox(
+                      width: 40,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: 32,
+                            height: 22,
+                            child: IconButton(
+                              key: const Key('cloudflare-edge-prev'),
+                              padding: EdgeInsets.zero,
+                              tooltip: '上一页'.tl,
+                              onPressed: _page > 0
+                                  ? () => setState(() => _page--)
+                                  : null,
+                              icon: const Icon(Icons.keyboard_arrow_up,
+                                  size: 18, color: Colors.white),
+                            ),
+                          ),
+                          Text('${_page + 1}/$pageCount',
+                              key: const Key('cloudflare-edge-page-indicator'),
+                              style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  height: 1.1)),
+                          SizedBox(
+                            width: 32,
+                            height: 22,
+                            child: IconButton(
+                              key: const Key('cloudflare-edge-next'),
+                              padding: EdgeInsets.zero,
+                              tooltip: '下一页'.tl,
+                              onPressed: _page < pageCount - 1
+                                  ? () => setState(() => _page++)
+                                  : null,
+                              icon: const Icon(Icons.keyboard_arrow_down,
+                                  size: 18, color: Colors.white),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         );
       },

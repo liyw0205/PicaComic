@@ -15,6 +15,7 @@ import 'package:pica_comic/pages/iwara/login.dart' as iwara_login;
 import 'package:pica_comic/network/nhentai_network/login.dart' as nh_login;
 import 'package:pica_comic/debug/mcp_route_observer.dart';
 import 'package:pica_comic/debug/mcp_webview_session.dart';
+import 'package:pica_comic/debug/mcp_site_cookies.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/pages/category_page.dart';
@@ -141,6 +142,11 @@ class McpDebugManager {
       await McpDebugServer.instance.stop();
       if (App.isAndroid) await McpDebugPlatform.stop();
       return false;
+    }
+    try {
+      await McpSiteCookieController.instance.resetForMcpStart();
+    } catch (error) {
+      Log.warning('MCP', 'Reset WebView data on start failed: $error');
     }
     if (App.isAndroid) await McpDebugPlatform.start(address);
     return true;
@@ -916,6 +922,11 @@ class McpDebugServer extends ChangeNotifier {
           'description': '打开或复用 WebView 调试页，并可选导航到 URL。',
           'inputSchema': _objectSchema(properties: {
             'url': _stringProperty('HTTP/HTTPS URL'),
+            'useLoggedInData': {
+              'type': 'boolean',
+              'description':
+                  '可选：是否让目标站点使用已登录账号数据（开启注入登录 Cookie，关闭移除；不传沿用调试页开关）',
+            },
           }),
         },
         {
@@ -923,8 +934,25 @@ class McpDebugServer extends ChangeNotifier {
           'description': '在当前 WebView 调试页导航到 URL。',
           'inputSchema': _objectSchema(properties: {
             'url': _stringProperty('HTTP/HTTPS URL'),
+            'useLoggedInData': {
+              'type': 'boolean',
+              'description':
+                  '可选：是否让目标站点使用已登录账号数据（开启注入登录 Cookie，关闭移除；不传沿用调试页开关）',
+            },
           }, required: [
             'url'
+          ]),
+        },
+        {
+          'name': 'webview_set_logged_in',
+          'description':
+              '设置指定已登录来源是否在 WebView 调试页使用已登录数据（等价于调试页弹窗开关；已加载页面需刷新后生效）。',
+          'inputSchema': _objectSchema(properties: {
+            'source': _stringProperty('来源 key（需已在账号管理页登录）'),
+            'enabled': {'type': 'boolean', 'description': '是否使用该站点的已登录数据'},
+          }, required: [
+            'source',
+            'enabled'
           ]),
         },
         {
@@ -1030,14 +1058,52 @@ class McpDebugServer extends ChangeNotifier {
         case 'mcp_set_lan':
           return _textTool(await _setMcpLan(arguments));
         case 'webview_open':
-          await McpWebViewPage.open(initialUrl: arguments['url'] as String?);
+          final openUrl = arguments['url'] as String?;
+          final openUseLogged = arguments['useLoggedInData'];
+          final applied = <String>[];
+          if (openUseLogged is bool &&
+              openUrl != null &&
+              openUrl.trim().isNotEmpty) {
+            applied.addAll(await McpSiteCookieController.instance
+                .applyForUrl(openUrl, openUseLogged));
+          }
+          await McpWebViewPage.open(initialUrl: openUrl);
           await _settle();
-          return _textTool(await McpWebViewSession.instance.status());
+          return _textTool({
+            ...await McpWebViewSession.instance.status(),
+            if (openUseLogged is bool) 'appliedLoggedInSources': applied,
+          });
         case 'webview_navigate':
-          await McpWebViewSession.instance
-              .navigate(_requiredString(arguments, 'url'));
+          final navUrl = _requiredString(arguments, 'url');
+          final navUseLogged = arguments['useLoggedInData'];
+          final applied = <String>[];
+          if (navUseLogged is bool) {
+            applied.addAll(await McpSiteCookieController.instance
+                .applyForUrl(navUrl, navUseLogged));
+          }
+          await McpWebViewSession.instance.navigate(navUrl);
           await _settle();
-          return _textTool(await McpWebViewSession.instance.status());
+          return _textTool({
+            ...await McpWebViewSession.instance.status(),
+            if (navUseLogged is bool) 'appliedLoggedInSources': applied,
+          });
+        case 'webview_set_logged_in':
+          final sourceKey = _requiredString(arguments, 'source');
+          final enabled = arguments['enabled'];
+          if (enabled is! bool) throw ArgumentError('参数 enabled 必须是布尔值');
+          final source = ComicSource.find(sourceKey);
+          if (source == null || source.account == null || !source.isLogin) {
+            return _textTool({'ok': false, 'message': '该来源不存在或尚未在账号管理页登录'});
+          }
+          final result = await McpSiteCookieController.instance
+              .setSourceEnabled(source, enabled);
+          return _textTool({
+            'ok': !result.error,
+            'source': sourceKey,
+            'enabled': enabled,
+            if (result.error) 'message': result.errorMessageWithoutNull,
+            'hint': '若调试页面已加载，需刷新后才会使用新的登录状态',
+          });
         case 'webview_eval':
           final value = await McpWebViewSession.instance
               .evaluate(_requiredString(arguments, 'source'));

@@ -53,12 +53,6 @@ class AggregatedSearchQuery {
   final SearchFunction _loadPage;
 }
 
-class AggregatedSearchComic {
-  const AggregatedSearchComic(this.sourceKey, this.comic);
-  final String sourceKey;
-  final BaseComic comic;
-}
-
 class AggregatedSearchSource {
   AggregatedSearchSource._(this.query);
 
@@ -105,24 +99,6 @@ class AggregatedSearchController extends ChangeNotifier {
       List.unmodifiable(_sources.values);
   bool get stopped => _stopped;
   bool get busy => _sources.values.any((s) => s.loading || s.queued);
-
-  List<AggregatedSearchComic> get merged {
-    final result = <AggregatedSearchComic>[];
-    var index = 0;
-    var more = true;
-    while (more) {
-      more = false;
-      for (final source in _sources.values) {
-        if (index < source._comics.length) {
-          result.add(AggregatedSearchComic(
-              source.query.sourceKey, source._comics[index]));
-          more = true;
-        }
-      }
-      index++;
-    }
-    return List.unmodifiable(result);
-  }
 
   void search(Iterable<AggregatedSearchQuery> queries) {
     if (_disposed) return;

@@ -131,6 +131,9 @@ class R34PlayerPageState extends State<R34PlayerPage>
   @override
   void didUpdateWidget(covariant R34PlayerPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.video.id != widget.video.id) {
+      _transform.value = Matrix4.identity();
+    }
     if (!identical(oldWidget.playback, widget.playback)) {
       oldWidget.playback.removeListener(_changed);
       oldWidget.playback.dispose();
@@ -297,13 +300,18 @@ class R34PlayerPageState extends State<R34PlayerPage>
     if (wasPlaying && _playback.value.isPlaying) {
       unawaited(_playback.setPlaying(false));
     }
+    final isLandscape = _fullscreen ||
+        MediaQuery.orientationOf(context) == Orientation.landscape;
     final chosen = await showModalBottomSheet<VideoEpisode>(
       context: context,
       backgroundColor: Colors.transparent,
       barrierColor: Colors.black54,
-      isScrollControlled: false,
+      isScrollControlled: isLandscape,
       builder: (sheetContext) {
         final colors = Theme.of(context).colorScheme;
+        if (isLandscape) {
+          return _buildLandscapeEpisodeSheet(sheetContext);
+        }
         final height = MediaQuery.sizeOf(sheetContext).height * 0.72;
         return Material(
           color: colors.surface,
@@ -370,6 +378,84 @@ class R34PlayerPageState extends State<R34PlayerPage>
     if (wasPlaying) unawaited(_playback.setPlaying(true));
     _showControls();
     if (chosen != null) await _selectEpisode(chosen);
+  }
+
+  Widget _buildLandscapeEpisodeSheet(BuildContext sheetContext) {
+    final height =
+        (MediaQuery.sizeOf(sheetContext).height * 0.74).clamp(180.0, 380.0);
+    return Theme(
+      data: Theme.of(context).copyWith(
+          colorScheme: const ColorScheme.dark(),
+          scaffoldBackgroundColor: Colors.black),
+      child: Material(
+        key: const Key('r34-episodes-landscape-panel'),
+        color: const Color(0xFF171717),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox(
+          height: height,
+          child: SafeArea(
+            top: false,
+            child: Column(children: [
+              const SizedBox(height: 8),
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 2, 8, 4),
+                child: Row(children: [
+                  Expanded(
+                    child: Text('选集（共 ${widget.episodes.length} 集）',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600)),
+                  ),
+                  IconButton(
+                    key: const Key('r34-episodes-close'),
+                    tooltip: '关闭'.tl,
+                    color: Colors.white,
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                    icon: const Icon(Icons.close),
+                  ),
+                ]),
+              ),
+              Expanded(
+                child: GridView.builder(
+                  scrollDirection: Axis.horizontal,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    mainAxisExtent: 290,
+                    crossAxisSpacing: 10,
+                    mainAxisSpacing: 10,
+                  ),
+                  itemCount: widget.episodes.length,
+                  itemBuilder: (_, index) => _EpisodeCard(
+                    key: Key('r34-episode-${widget.episodes[index].id}'),
+                    episode: widget.episodes[index],
+                    index: index,
+                    isCurrent: index == _episodeIndex,
+                    onTap: index == _episodeIndex
+                        ? null
+                        : () => Navigator.of(sheetContext)
+                            .pop(widget.episodes[index]),
+                  ),
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
   }
 
   void _toggleMute() {
@@ -546,14 +632,15 @@ class R34PlayerPageState extends State<R34PlayerPage>
             } else if (zone > 1 - seekZoneWidth) {
               _seekBy(10);
             } else {
-              setState(() {
-                _transform.value = _transform.value.getMaxScaleOnAxis() > 1
-                    ? Matrix4.identity()
-                    : Matrix4.identity()
+              final zoomed = _transform.value.getMaxScaleOnAxis() > 1.01;
+              final next = Matrix4.identity();
+              if (!zoomed) {
+                next
                   ..translateByDouble(-constraints.maxWidth * 0.25,
                       -constraints.maxHeight * 0.25, 0, 1)
                   ..scaleByDouble(2.0, 2.0, 1, 1);
-              });
+              }
+              setState(() => _transform.value = next);
             }
           },
           onDoubleTap: () {},
@@ -573,6 +660,9 @@ class R34PlayerPageState extends State<R34PlayerPage>
                 if (_transform.value.getMaxScaleOnAxis() > 1 && mounted) {
                   setState(() {});
                 }
+              },
+              onInteractionEnd: (_) {
+                if (mounted) setState(() {});
               },
               child: child)));
 
@@ -1127,34 +1217,41 @@ class _EpisodeCard extends StatelessWidget {
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      episode.title,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 13,
-                          height: 1.3,
-                          fontWeight:
-                              isCurrent ? FontWeight.w600 : FontWeight.w500,
-                          color: isCurrent ? colors.primary : colors.onSurface),
+                child: ClipRect(
+                  child: SingleChildScrollView(
+                    physics: const NeverScrollableScrollPhysics(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          episode.title,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 13,
+                              height: 1.3,
+                              fontWeight:
+                                  isCurrent ? FontWeight.w600 : FontWeight.w500,
+                              color: isCurrent
+                                  ? colors.primary
+                                  : colors.onSurface),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          isCurrent
+                              ? '正在播放'
+                              : (episode.subtitle?.isNotEmpty == true
+                                  ? episode.subtitle!
+                                  : 'EP ${index + 1}'),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 11.5, color: colors.onSurfaceVariant),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      isCurrent
-                          ? '正在播放'
-                          : (episode.subtitle?.isNotEmpty == true
-                              ? episode.subtitle!
-                              : 'EP ${index + 1}'),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 11.5, color: colors.onSurfaceVariant),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/pages/webview.dart';
+import 'package:pica_comic/debug/mcp_site_cookies.dart';
 
 /// Holds the WebView currently mounted in the MCP debug page.
 ///
@@ -66,7 +67,8 @@ class McpWebViewSession extends ChangeNotifier {
   Future<void> navigate(String value) async {
     final text = value.trim();
     validateUrl(text);
-    await _requireController().loadUrl(urlRequest: URLRequest(url: WebUri(text)));
+    await _requireController()
+        .loadUrl(urlRequest: URLRequest(url: WebUri(text)));
     _url = text;
     notifyListeners();
   }
@@ -112,6 +114,8 @@ class McpWebViewSession extends ChangeNotifier {
       'loading': _loading,
       'canGoBack': canGoBack,
       'canGoForward': canGoForward,
+      'loggedInSources':
+          McpSiteCookieController.instance.enabledSources.toList(),
     };
   }
 }

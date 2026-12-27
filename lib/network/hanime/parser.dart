@@ -40,6 +40,53 @@ class HanimeParser {
     return input?.isNotEmpty == true ? input : null;
   }
 
+  /// Reads `#video-subscribe-form` on a watch page. The site toggles follow
+  /// state when POSTing the form's current `subscribe-status` value.
+  static ({
+    String? token,
+    String userId,
+    String artistId,
+    String currentStatus
+  })? subscribeForm(String source) {
+    final document = html.parse(source);
+    final form = document.querySelector('#video-subscribe-form');
+    if (form == null) return null;
+    String field(String name) =>
+        form
+            .querySelector('input[name="$name"]')
+            ?.attributes['value']
+            ?.trim() ??
+        '';
+    final artistId = field('subscribe-artist-id');
+    final userId = field('subscribe-user-id');
+    if (!RegExp(r'^[1-9][0-9]*$').hasMatch(artistId) ||
+        !RegExp(r'^[1-9][0-9]*$').hasMatch(userId)) {
+      return null;
+    }
+    final status = field('subscribe-status');
+    final token = field('_token');
+    return (
+      token: token.isEmpty ? csrfToken(source) : token,
+      userId: userId,
+      artistId: artistId,
+      currentStatus: status == '1' ? '1' : '',
+    );
+  }
+
+  static bool? subscribeStatusFromButtonHtml(String buttonHtml) {
+    final fragment = html.parseFragment(buttonHtml);
+    final status = fragment
+        .querySelector('input[name="subscribe-status"]')
+        ?.attributes['value']
+        ?.trim();
+    if (status == '1') return true;
+    if (status != null) return false;
+    final label = text(fragment.querySelector('#video-subscribe-btn'));
+    if (label.contains('已订阅') || label.contains('已訂閱')) return true;
+    if (label == '订阅' || label == '訂閱') return false;
+    return null;
+  }
+
   static String mediaUrl(String? value) {
     if (value == null || value.trim().isEmpty || value.startsWith('data:')) {
       return '';
@@ -409,13 +456,35 @@ class HanimeParser {
     final series = playlist.where((video) => video.id != id).toList();
     final seriesIds = series.map((v) => v.id).toSet();
     final relatedRoot = document.querySelector('#related-tabcontent');
+    final subscribe = subscribeForm(source);
+    final artistAnchor = document.querySelector('#video-artist-name');
+    String? artistIdFromLink;
+    final selfId = accountId(source);
+    for (final link in document.querySelectorAll('a[href*="/user/"]')) {
+      final candidate = RegExp(r'/user/([1-9][0-9]*)(?:[/?#]|$)')
+          .firstMatch(link.attributes['href'] ?? '')
+          ?.group(1);
+      if (candidate != null &&
+          candidate != selfId &&
+          (link.querySelector('#video-user-avatar') != null ||
+              artistIdFromLink == null)) {
+        artistIdFromLink = candidate;
+      }
+      if (link.querySelector('#video-user-avatar') != null &&
+          candidate != selfId) {
+        break;
+      }
+    }
+    final statusInput = document
+        .querySelector('#video-subscribe-form input[name="subscribe-status"]');
+    final statusValue = statusInput?.attributes['value']?.trim();
     return HanimeVideo(
         brief: HanimeVideoBrief(
             id: id,
             title: title,
             cover: poster,
-            info: text(
-                document.querySelector('#video-artist-name, .video-author'))),
+            info:
+                text(artistAnchor ?? document.querySelector('.video-author'))),
         sources: streams,
         isSaved: saveCheckbox?.attributes.containsKey('checked') ?? false,
         tags: tags.toList(),
@@ -429,6 +498,10 @@ class HanimeParser {
             ? const []
             : _videos(relatedRoot)
                 .where((v) => v.id != id && !seriesIds.contains(v.id))
-                .toList());
+                .toList(),
+        authorName: text(artistAnchor),
+        artistId: subscribe?.artistId ?? artistIdFromLink,
+        accountUserId: subscribe?.userId ?? accountId(source),
+        artistSubscribed: subscribe == null ? null : statusValue == '1');
   }
 }
