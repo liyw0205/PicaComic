@@ -1,90 +1,46 @@
 part of pica_settings;
 
 class ComicSourceSettings extends StatefulWidget {
-  const ComicSourceSettings({super.key});
+  const ComicSourceSettings({super.key, this.loadCatalog});
+  final Future<String> Function()? loadCatalog;
 
   @override
   State<ComicSourceSettings> createState() => _ComicSourceSettingsState();
-
-  // static void checkCustomComicSourceUpdate([bool showLoading = false]) async {
-  //   if (ComicSource.sources.isEmpty) {
-  //     return;
-  //   }
-  //   var controller = showLoading ? showLoadingDialog(App.globalContext!) : null;
-  //   var dio = logDio();
-  //   var res = await dio.get<String>(
-  //       "https://raw.githubusercontent.com/user/repo/master/index.json");
-  //   if (res.statusCode != 200) {
-  //     showToast(message: "网络错误".tl);
-  //     return;
-  //   }
-  //   var list = jsonDecode(res.data!) as List;
-  //   var versions = <String, String>{};
-  //   for (var source in list) {
-  //     versions[source['key']] = source['version'];
-  //   }
-  //   var shouldUpdate = <String>[];
-  //   for (var source in ComicSource.sources) {
-  //     if (versions.containsKey(source.key) &&
-  //         versions[source.key] != source.version) {
-  //       shouldUpdate.add(source.key);
-  //     }
-  //   }
-  //   controller?.close();
-  //   if (shouldUpdate.isEmpty) {
-  //     return;
-  //   }
-  //   var msg = "";
-  //   for (var key in shouldUpdate) {
-  //     msg += "${ComicSource.find(key)?.name}: v${versions[key]}\n";
-  //   }
-  //   msg = msg.trim();
-  //   showConfirmDialog(App.globalContext!, "有可用更新".tl, msg, () {
-  //     for (var key in shouldUpdate) {
-  //       var source = ComicSource.find(key);
-  //       _ComicSourceSettingsState.update(source!);
-  //     }
-  //   });
-  // }
-}
-
-extension _WidgetExt on Widget {
-  Widget withDivider() {
-    return Column(
-      children: [
-        this,
-        const Divider(),
-      ],
-    );
-  }
 }
 
 class _ComicSourceSettingsState extends State<ComicSourceSettings> {
   var url = "";
-  static final _updatingSources = <String>{};
 
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
         buildCard(context),
+        if (ComicSource.customSources.isNotEmpty)
+          _SettingsGroup('自定义聚合源', [
+            for (final source in ComicSource.customSources) _localRow(source)
+          ]),
         const _BuiltInSources(),
+        if (const ['nhentai', 'ehentai', 'picacg', 'jm', 'hitomi', 'htmanga']
+            .any(appdata.appSettings.isComicSourceEnabled))
+          Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
+                  child: Text('站点配置'.tl,
+                      style: Theme.of(context).textTheme.titleMedium))),
         if (appdata.appSettings.isComicSourceEnabled("nhentai"))
-          const NhSettings(false).withDivider(),
+          const NhSettings(false),
         if (appdata.appSettings.isComicSourceEnabled("ehentai"))
-          const EhSettings(false).withDivider(),
+          const EhSettings(false),
         if (appdata.appSettings.isComicSourceEnabled("picacg"))
-          const PicacgSettings(false).withDivider(),
+          const PicacgSettings(false),
         if (appdata.appSettings.isComicSourceEnabled("jm"))
-          const JmSettings(false).withDivider(),
+          const JmSettings(false),
         if (appdata.appSettings.isComicSourceEnabled("hitomi"))
-          const HitomiSettings(false).withDivider(),
+          const HitomiSettings(false),
         if (appdata.appSettings.isComicSourceEnabled("htmanga"))
-          // const HtSettings(false).withDivider(),
           const HtSettings(false),
-        // buildCustomSettings(),
-        for (var source in ComicSource.sources.where((e) => !e.isBuiltIn))
-          buildCustom(context, source),
         Padding(
             padding:
                 EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom))
@@ -92,73 +48,63 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
     );
   }
 
-  // Widget buildCustomSettings() {
-  //   return Column(
-  //     children: [
-  //       ListTile(
-  //         title: Text("自定义漫画源".tl),
-  //       ),
-  //       ListTile(
-  //         leading: const Icon(Icons.update_outlined),
-  //         title: Text("检查更新".tl),
-  //         onTap: () => ComicSourceSettings.checkCustomComicSourceUpdate(true),
-  //         trailing: const Icon(Icons.arrow_right),
-  //       ),
-  //       SwitchSetting(
-  //         title: "启动时检查更新".tl,
-  //         icon: const Icon(Icons.security_update),
-  //         settingsIndex: 80,
-  //       )
-  //     ],
-  //   );
-  // }
+  static const _base =
+      'https://raw.githubusercontent.com/liyw0205/pica_configs/master/';
+  static final _busy = ValueNotifier<bool>(false);
 
-  Widget buildCustom(BuildContext context, ComicSource source) {
-    return Column(
-      children: [
-        const Divider(),
-        ListTile(
-          key: ValueKey("settings-custom-source-${source.key}"),
-          title: Text(source.name),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (App.isDesktop)
-                Tooltip(
-                  message: "Edit",
-                  child: IconButton(
-                      onPressed: () {
-                        unawaited(edit(source));
-                      },
-                      icon: const Icon(Icons.edit_note)),
-                ),
-              Tooltip(
-                message: "Update",
-                child: IconButton(
-                    onPressed: () {
-                      unawaited(
-                          update(source, onChanged: _refreshSourceSettings));
-                    },
-                    icon: const Icon(Icons.update)),
-              ),
-              Tooltip(
-                message: "Delete",
-                child: IconButton(
-                    onPressed: () {
-                      unawaited(delete(source));
-                    },
-                    icon: const Icon(Icons.delete)),
-              ),
-            ],
-          ),
-        ),
-        ListTile(
-          title: const Text("Version"),
-          subtitle: Text(source.version),
-        )
-      ],
-    );
+  Future<void> _change(Future<void> Function() operation) async {
+    if (_busy.value) return;
+    _busy.value = true;
+    try {
+      await operation();
+    } catch (e) {
+      showToast(
+          message:
+              e is DioException ? '网络请求失败，请稍后重试'.tl : '操作失败，请检查来源和本地文件'.tl);
+    } finally {
+      _busy.value = false;
+      _refreshSourceSettings();
+    }
   }
+
+  Widget _localRow(ComicSource source) =>
+      Column(key: ValueKey('settings-custom-source-${source.key}'), children: [
+        SwitchListTile(
+            title: Text(source.name),
+            subtitle: Text('${'版本'.tl} ${source.version}'),
+            key: Key('custom-toggle-${source.key}'),
+            value: ComicSource.find(source.key) != null,
+            onChanged: (enabled) => toggle(source, enabled)),
+        Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Align(
+                alignment: Alignment.centerRight,
+                child: Wrap(children: [
+                  if (App.isDesktop)
+                    IconButton(
+                        tooltip: '编辑'.tl,
+                        onPressed: () => edit(source),
+                        icon: const Icon(Icons.edit_note)),
+                  IconButton(
+                      tooltip: '更新'.tl,
+                      onPressed: () => update(source),
+                      icon: const Icon(Icons.update)),
+                  IconButton(
+                      tooltip: '移除'.tl,
+                      onPressed: () => delete(source),
+                      icon: const Icon(Icons.delete_outline)),
+                ]))),
+      ]);
+
+  Future<void> toggle(ComicSource source, bool enabled) => _change(() async {
+        final current = await source.setCustomEnabled(enabled);
+        if (enabled) {
+          await _addAllPagesWithComicSource(current);
+        } else {
+          await _validatePages();
+        }
+        MyApp.updater?.call();
+      });
 
   void _refreshSourceSettings() {
     if (!mounted) return;
@@ -168,25 +114,27 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
         ?._refreshSettingsSearch();
   }
 
-  Future<void> delete(ComicSource source) {
-    showConfirmDialog(App.globalContext!, "删除".tl, "要删除此漫画源吗?".tl, () {
-      unawaited(() async {
-        try {
-          final file = File(source.filePath);
-          if (await file.exists()) {
-            await file.delete();
-          }
-          ComicSource.sources.remove(source);
-          await _validatePages();
-          MyApp.updater?.call();
-        } catch (e) {
-          showToast(message: e.toString());
-        } finally {
-          _refreshSourceSettings();
-        }
-      }());
-    });
-    return Future.value();
+  Future<void> delete(ComicSource source) async {
+    await showDialog<void>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+                title: Text('移除聚合源'.tl),
+                content: Text('${source.name}\n${'将删除本地脚本，保留账号与收藏数据。'.tl}'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(dialog),
+                      child: Text('取消'.tl)),
+                  FilledButton(
+                      onPressed: () {
+                        Navigator.pop(dialog);
+                        unawaited(_change(() async {
+                          await source.removeCustom();
+                          await _validatePages();
+                          MyApp.updater?.call();
+                        }));
+                      },
+                      child: Text('确认'.tl))
+                ]));
   }
 
   Future<void> edit(ComicSource source) async {
@@ -195,20 +143,20 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
       await showDialog(
           context: App.globalContext!,
           builder: (context) => AlertDialog(
-                title: const Text("Reload Configs"),
+                title: Text("重新加载配置？".tl),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(context),
-                      child: const Text("cancel")),
+                      child: Text("取消".tl)),
                   TextButton(
                       onPressed: () {
                         unawaited(_reloadAfterEdit(context));
                       },
-                      child: const Text("continue")),
+                      child: Text("继续".tl)),
                 ],
               ));
     } catch (e) {
-      showToast(message: "Failed to launch vscode");
+      showToast(message: "无法打开 VS Code".tl);
     }
   }
 
@@ -224,145 +172,104 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
     }
   }
 
-  static Future<void> update(ComicSource source,
-      {VoidCallback? onChanged}) async {
-    if (!source.url.isURL) {
-      showToast(message: "Invalid url config");
-      return;
+  Future<String> _fetch(String address, [CancelToken? token]) async {
+    final response = await logDio()
+        .get<String>(address,
+            cancelToken: token,
+            options: Options(
+                responseType: ResponseType.plain,
+                receiveTimeout: const Duration(seconds: 20)))
+        .timeout(const Duration(seconds: 30), onTimeout: () {
+      token?.cancel();
+      throw TimeoutException('请求超时');
+    });
+    if (response.statusCode != 200 || response.data == null) {
+      throw const FormatException();
     }
-    if (!identical(ComicSource.find(source.key), source) ||
-        !_updatingSources.add(source.key)) {
-      return;
-    }
-    bool cancel = false;
-    var sourceRemoved = false;
-    var sourceIndex = -1;
-    final cancelToken = CancelToken();
-    final controller = showLoadingDialog(App.globalContext!, onCancel: () {
-      cancel = true;
-      cancelToken.cancel('Comic source update cancelled');
-    }, barrierDismissible: false);
-    try {
-      final res = await logDio().get<String>(source.url,
-          cancelToken: cancelToken,
-          options: Options(responseType: ResponseType.plain));
-      if (cancel ||
-          controller.closed ||
-          !identical(ComicSource.find(source.key), source)) {
-        return;
-      }
-      final data = res.data;
-      if (data == null) {
-        throw StateError("Comic source response is empty");
-      }
-      final normalizedData = ComicSourceParser.normalizeSource(data);
-      // Parsing requires the key to be absent; keep the old source available
-      // throughout the network request and only remove it for validation.
-      sourceIndex = ComicSource.sources.indexOf(source);
-      ComicSource.sources.remove(source);
-      sourceRemoved = true;
-      final replacement =
-          await ComicSourceParser().parse(normalizedData, source.filePath);
-      if (replacement.key != source.key) {
-        throw StateError("Comic source update changed its key");
-      }
-      if (!cancel && !controller.closed) {
-        await writeTextFileAtomically(File(source.filePath), normalizedData);
-      }
-    } catch (e) {
-      if (!cancel && !controller.closed) showToast(message: e.toString());
-    } finally {
-      if (sourceRemoved) {
-        try {
-          // Restore runtime objects from the committed file, including when
-          // cancellation or validation discarded a temporary JS replacement.
-          await ComicSource.reload();
-          MyApp.updater?.call();
-        } catch (e) {
-          if (ComicSource.find(source.key) == null) {
-            final index = sourceIndex.clamp(0, ComicSource.sources.length);
-            ComicSource.sources.insert(index, source);
-          }
-          if (!cancel) showToast(message: e.toString());
-        } finally {
-          onChanged?.call();
-        }
-      }
-      controller.close();
-      _updatingSources.remove(source.key);
-    }
+    return response.data!;
   }
 
-  Widget buildCard(BuildContext context) {
-    return Card.outlined(
-      child: SizedBox(
-        width: double.infinity,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: Row(children: [
-                Text("添加漫画源".tl),
-                const SizedBox(
-                  width: 2,
-                ),
-                InkWell(
-                  borderRadius: const BorderRadius.all(Radius.circular(18)),
-                  onTap: () => showDialogMessage(
-                      context, "警告".tl, "${"此功能已不再受支持".tl}\n${"请勿反馈相关问题".tl}"),
-                  child: const Icon(
-                    Icons.warning_amber_rounded,
-                    color: Colors.red,
-                    size: 18,
-                  ),
-                )
-              ]),
-              leading: const Icon(Icons.dashboard_customize),
-            ),
-            TextField(
-                decoration: InputDecoration(
-                    hintText: "URL",
-                    border: const UnderlineInputBorder(),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-                    suffix: IconButton(
-                        onPressed: () {
-                          unawaited(handleAddSource(url));
-                        },
-                        icon: const Icon(Icons.check))),
-                onChanged: (value) {
-                  url = value;
-                },
-                onSubmitted: (value) {
-                  unawaited(handleAddSource(value));
-                }).paddingHorizontal(16).paddingBottom(32),
-            Row(
-              children: [
-                const Spacer(),
-                TextButton(
-                        onPressed: () {
-                          unawaited(chooseFile());
-                        },
-                        child: Text("选择文件".tl))
-                    .paddingLeft(8),
-                const Spacer(),
-                TextButton(
-                    onPressed: () {
-                      showPopUpWidget(
-                          context, _ComicSourceList(handleAddSource));
-                    },
-                    child: Text("浏览列表".tl)),
-                const Spacer(),
-                // TextButton(onPressed: help, child: Text("查看帮助".tl))
-                //     .paddingRight(8),
-              ],
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    ).paddingHorizontal(12);
-  }
+  Future<void> update(ComicSource source, {String? address}) =>
+      _change(() async {
+        final target = address ?? source.url;
+        if (!_validUrl(target)) {
+          showToast(message: '该来源未提供有效的更新地址'.tl);
+          return;
+        }
+        final token = CancelToken();
+        final controller = showLoadingDialog(context,
+            onCancel: () => token.cancel(),
+            message: '更新中'.tl,
+            cancelButtonText: '取消',
+            barrierDismissible: false);
+        var validating = false;
+        try {
+          final data =
+              ComicSourceParser.normalizeSource(await _fetch(target, token));
+          if (controller.closed ||
+              !identical(ComicSource.installed(source.key), source)) {
+            return;
+          }
+          // Only detach while validating. Reload the committed script even when
+          // parsing or writing fails, so JS and Dart keep the same version.
+          validating = true;
+          ComicSource.sources.remove(source);
+          final replacement = await ComicSourceParser()
+              .parse(data, source.filePath, expectedKey: source.key);
+          if (controller.closed) return;
+          if (compareSemVer(source.version, replacement.version)) {
+            showToast(message: '本地版本较新，已取消更新'.tl);
+            return;
+          }
+          await source.replaceCustomScript(replacement, data);
+        } catch (_) {
+          if (!controller.closed) showToast(message: '更新失败，请检查网络或脚本'.tl);
+        } finally {
+          try {
+            if (validating) {
+              await ComicSource.reload();
+              MyApp.updater?.call();
+            }
+          } finally {
+            controller.close();
+          }
+        }
+      });
+
+  Widget buildCard(BuildContext context) => _SettingsGroup('添加聚合源', [
+        Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    FilledButton.tonalIcon(
+                        icon: const Icon(Icons.cloud_download_outlined),
+                        label: Text('在线源'.tl),
+                        onPressed: () => showDialog<void>(
+                            context: context,
+                            builder: (_) => _OnlineSources(this))),
+                    OutlinedButton.icon(
+                        onPressed: chooseFile,
+                        icon: const Icon(Icons.folder_open),
+                        label: Text('选择文件'.tl)),
+                  ]),
+                  const SizedBox(height: 12),
+                  TextField(
+                      decoration: InputDecoration(
+                          labelText: '来源地址（URL）'.tl,
+                          border: const OutlineInputBorder(),
+                          suffixIcon: IconButton(
+                              tooltip: '添加'.tl,
+                              onPressed: () => handleAddSource(url),
+                              icon: const Icon(Icons.add))),
+                      onChanged: (value) => url = value,
+                      onSubmitted: (value) => handleAddSource(value)),
+                  const SizedBox(height: 8),
+                  Text('自定义源不受官方支持，请只添加可信的脚本。'.tl,
+                      style: Theme.of(context).textTheme.bodySmall),
+                ])),
+      ]);
 
   Future<void> chooseFile() async {
     const XTypeGroup typeGroup = XTypeGroup(
@@ -376,153 +283,219 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
       // file.readAsString 会导致中文乱码
       var bytes = await file.readAsBytes();
       var content = utf8.decode(bytes);
-      await addSource(content, fileName);
+      await _change(() => addSource(content, fileName));
     } catch (e) {
       showToast(message: e.toString());
     }
   }
 
-  // void help() {
-  //   launchUrlString(
-  //       "https://github.com/user/repo/blob/master/help.md");
-  // }
-
-  Future<void> handleAddSource(String url) async {
-    if (url.isEmpty) {
-      return;
-    }
-    var splits = url.split("/");
-    splits.removeWhere((element) => element == "");
-    var fileName = splits.last;
-    bool cancel = false;
-    var controller = showLoadingDialog(App.globalContext!,
-        onCancel: () => cancel = true, barrierDismissible: false);
-    try {
-      var res = await logDio()
-          .get<String>(url, options: Options(responseType: ResponseType.plain));
-      if (cancel) return;
-      final data = res.data;
-      if (data == null) {
-        throw StateError("Comic source response is empty");
-      }
-      await addSource(data, fileName);
-    } catch (e) {
-      if (cancel) return;
-      showToast(message: e.toString());
-    } finally {
-      controller.close();
-    }
+  bool _validUrl(String address) {
+    final uri = Uri.tryParse(address);
+    return uri != null &&
+        ['http', 'https'].contains(uri.scheme) &&
+        uri.host.isNotEmpty;
   }
 
-  Future<void> addSource(String js, String fileName) async {
-    var comicSource = await ComicSourceParser().createAndParse(js, fileName);
+  Future<void> handleAddSource(String input, {String? expectedKey}) =>
+      _change(() async {
+        final address = input.trim();
+        if (!_validUrl(address)) {
+          showToast(message: '请输入有效的来源地址'.tl);
+          return;
+        }
+        final token = CancelToken();
+        final controller = showLoadingDialog(context,
+            onCancel: () => token.cancel(),
+            message: '添加中'.tl,
+            cancelButtonText: '取消',
+            barrierDismissible: false);
+        try {
+          final data = await _fetch(address, token);
+          if (controller.closed) return;
+          final name = Uri.parse(address).pathSegments.lastOrNull;
+          await addSource(
+              data, name == null || name.isEmpty ? 'source.js' : name,
+              expectedKey: expectedKey);
+        } catch (_) {
+          if (!controller.closed) rethrow;
+        } finally {
+          controller.close();
+        }
+      });
+
+  Future<void> addSource(String js, String fileName,
+      {String? expectedKey}) async {
+    final comicSource = await ComicSourceParser()
+        .createAndParse(js, fileName, expectedKey: expectedKey);
     ComicSource.sources.add(comicSource);
-    try {
-      await _addAllPagesWithComicSource(comicSource);
-      await appdata.updateSettings();
-      MyApp.updater?.call();
-    } finally {
-      _refreshSourceSettings();
-    }
+    await _addAllPagesWithComicSource(comicSource);
+    MyApp.updater?.call();
   }
 }
 
-class _ComicSourceList extends StatefulWidget {
-  const _ComicSourceList(this.onAdd);
-
-  final Future<void> Function(String) onAdd;
-
+class _OnlineSources extends StatefulWidget {
+  const _OnlineSources(this.owner);
+  final _ComicSourceSettingsState owner;
   @override
-  State<_ComicSourceList> createState() => _ComicSourceListState();
+  State<_OnlineSources> createState() => _OnlineSourcesState();
 }
 
-class _ComicSourceListState extends State<_ComicSourceList> {
-  bool loading = true;
-  List? json;
-  String? error;
+typedef _CatalogEntry = ({
+  String key,
+  String name,
+  String version,
+  String address
+});
+
+class _OnlineSourcesState extends State<_OnlineSources> {
+  bool loading = false, failed = false;
+  final items = <String, _CatalogEntry>{};
+  static const base = _ComicSourceSettingsState._base;
 
   @override
   void initState() {
     super.initState();
-    unawaited(load());
+    load();
   }
 
   Future<void> load() async {
+    if (loading) return;
+    setState(() {
+      loading = true;
+      failed = false;
+    });
     try {
-      var dio = logDio();
-      var res = await dio.get<String>(
-          "https://raw.githubusercontent.com/liyw0205/pica_configs/master/index.json");
-      if (res.statusCode != 200 || res.data == null) {
-        throw StateError("Network error");
+      final body = await (widget.owner.widget.loadCatalog?.call() ??
+          widget.owner._fetch('${base}index.json'));
+      if (!mounted) return;
+      final list = jsonDecode(body) as List;
+      items.clear();
+      for (final row in list) {
+        if (row
+            case {
+              'key': String key,
+              'name': String name,
+              'fileName': String file,
+              'version': String version
+            }) {
+          if (key.isEmpty ||
+              name.isEmpty ||
+              file.contains('..') ||
+              !file.endsWith('.js') ||
+              !RegExp(r'^[a-zA-Z0-9_./-]+$').hasMatch(file) ||
+              ComicSource.builtIn.any((s) => s.key == key)) {
+            continue;
+          }
+          items[key] =
+              (key: key, name: name, version: version, address: '$base$file');
+        }
       }
-      if (!mounted) return;
-      setState(() {
-        json = jsonDecode(res.data!);
-        loading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        error = e.toString();
-        loading = false;
-      });
+      failed = list.isNotEmpty && items.isEmpty;
+    } catch (_) {
+      failed = true;
+    } finally {
+      if (mounted) setState(() => loading = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text("漫画源".tl),
-        actions: const [
-          IconButton(onPressed: App.globalBack, icon: Icon(Icons.close)),
-        ],
-      ),
-      body: buildBody(),
-    );
-  }
+  Widget build(BuildContext context) => Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      child: SizedBox(
+          width: 520,
+          height: 600,
+          child: Column(children: [
+            Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 8, 8),
+                child: Row(children: [
+                  Expanded(
+                      child: Text('在线源'.tl,
+                          style: Theme.of(context).textTheme.titleLarge)),
+                  IconButton(
+                      tooltip: '刷新'.tl,
+                      onPressed: loading ? null : load,
+                      icon: const Icon(Icons.refresh)),
+                  IconButton(
+                      key: const Key('online-sources-close'),
+                      tooltip: '关闭'.tl,
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close)),
+                ])),
+            const Divider(height: 1),
+            Expanded(
+                child: loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : failed
+                        ? Center(
+                            child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                Text('在线源列表加载失败'.tl),
+                                TextButton.icon(
+                                    onPressed: load,
+                                    icon: const Icon(Icons.refresh),
+                                    label: Text('重试'.tl))
+                              ]))
+                        : items.isEmpty
+                            ? Center(child: Text('暂无在线源'.tl))
+                            : ValueListenableBuilder(
+                                valueListenable:
+                                    _ComicSourceSettingsState._busy,
+                                builder: (_, busy, __) => ListView.separated(
+                                    itemCount: items.length,
+                                    separatorBuilder: (_, __) =>
+                                        const Divider(height: 1, indent: 16),
+                                    itemBuilder: (_, index) => row(
+                                        items.values.elementAt(index), busy)))),
+          ])));
 
-  Widget buildBody() {
-    if (loading) {
-      return const Center(child: CircularProgressIndicator());
-    } else if (error != null) {
-      return Center(child: Text(error!));
-    } else {
-      var currentKey = ComicSource.sources.map((e) => e.key).toList();
-      return ListView.builder(
-        itemCount: json!.length,
-        itemBuilder: (context, index) {
-          var key = json![index]["key"];
-          var action = currentKey.contains(key)
-              ? const Icon(Icons.check)
-              : Tooltip(
-                  message: "Add",
-                  child: IconButton(
-                    icon: const Icon(Icons.add),
-                    onPressed: () {
-                      unawaited(_addSource(index));
-                    },
-                  ),
-                );
-
-          return ListTile(
-            title: Text(json![index]["name"]),
-            subtitle: Text(json![index]["version"]),
-            trailing: action,
-          );
-        },
-      );
-    }
-  }
-
-  Future<void> _addSource(int index) async {
-    try {
-      await widget.onAdd(
-          "https://raw.githubusercontent.com/liyw0205/pica_configs/master/${json![index]["fileName"]}");
-      if (mounted) setState(() {});
-    } catch (e) {
-      if (mounted) showToast(message: e.toString());
-    }
+  Widget row(_CatalogEntry item, bool busy) {
+    final owner = widget.owner;
+    final local = ComicSource.installed(item.key);
+    final enabled = ComicSource.find(item.key) != null;
+    final same = local?.version == item.version;
+    final newer = local != null && compareSemVer(local.version, item.version);
+    return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(item.name, style: Theme.of(context).textTheme.titleMedium),
+          Text([
+            if (local != null) '${'本地'.tl} ${local.version}',
+            '${'在线'.tl} ${item.version}',
+            if (same) '已是最新'.tl,
+            if (newer) '本地较新'.tl
+          ].join(' · ')),
+          Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              children: [
+                if (local == null)
+                  FilledButton(
+                      onPressed: busy
+                          ? null
+                          : () => owner.handleAddSource(item.address,
+                              expectedKey: item.key),
+                      child: Text('添加'.tl))
+                else ...[
+                  Text(enabled ? '已启用'.tl : '已停用'.tl),
+                  Switch(
+                      value: enabled,
+                      onChanged:
+                          busy ? null : (value) => owner.toggle(local, value)),
+                  TextButton(
+                      onPressed: busy ? null : () => owner.delete(local),
+                      child: Text('移除'.tl)),
+                  if (!same && !newer)
+                    FilledButton(
+                        onPressed: busy
+                            ? null
+                            : () => owner.update(local, address: item.address),
+                        child: Text('更新'.tl)),
+                ],
+              ]),
+        ]));
   }
 }
 
@@ -536,38 +509,19 @@ class _BuiltInSources extends StatefulWidget {
 class _BuiltInSourcesState extends State<_BuiltInSources> {
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        const Divider(),
-        ListTile(
-          title: Text("内置漫画源".tl),
-        ),
-        for (int index = 0; index < builtInSources.length; index++)
-          buildTile(index),
-        const Divider(),
-      ],
-    );
+    return _SettingsGroup('内置聚合源', [
+      for (final key in builtInSources)
+        SwitchListTile(
+            key: ValueKey('settings-built-in-source-$key'),
+            title: Text(
+                ComicSource.builtIn.firstWhere((e) => e.key == key).name.tl),
+            secondary: _SourceIcon(key),
+            value: appdata.appSettings.isComicSourceEnabled(key),
+            onChanged: isLoading ? null : (v) => _setSourceEnabled(key, v)),
+    ]);
   }
 
   bool isLoading = false;
-  Future<void> _toggleQueue = Future<void>.value();
-
-  Widget buildTile(int index) {
-    var key = builtInSources[index];
-    return ListTile(
-      key: ValueKey("settings-built-in-source-$key"),
-      title: Text(ComicSource.builtIn.firstWhere((e) => e.key == key).name.tl),
-      trailing: Switch(
-        value: appdata.appSettings.isComicSourceEnabled(key),
-        onChanged: (v) {
-          _toggleQueue = _toggleQueue
-              .then((_) => _setSourceEnabled(key, v))
-              .catchError((Object _) {});
-        },
-      ),
-    );
-  }
-
   Future<void> _setSourceEnabled(String key, bool enabled) async {
     isLoading = true;
     if (mounted) setState(() {});

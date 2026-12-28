@@ -1,5 +1,55 @@
 part of 'components.dart';
 
+// Keep the source protocol intact: retries and session invalidation use the raw errors.
+String? loginErrorHint(String raw) {
+  final message = raw
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceFirst(RegExp(r'^(?:(?:exception|error|jsexception):\s*)+'), '');
+  return switch (message) {
+    'not login' || 'login required' => '未登录，请先在「账号管理」登录该来源'.tl,
+    'login expired' => '登录状态已失效，请前往「账号管理」重新登录'.tl,
+    'login expired and re-login failed' ||
+    '登录失效且重新登录失败' =>
+      '登录已过期且自动重新登录失败，请前往「账号管理」重新登录'.tl,
+    _ => null,
+  };
+}
+
+class _AccountsButton extends StatelessWidget {
+  const _AccountsButton();
+
+  @override
+  Widget build(BuildContext context) => TextButton(
+      onPressed: () {
+        hideAllMessages();
+        final target = Navigator.maybeOf(context) == null
+            ? App.navigatorKey.currentState?.overlay?.context
+            : context;
+        if (target != null) showPopUpWidget(target, const AccountsPage());
+      },
+      child: Text('去账号管理登录'.tl));
+}
+
+class InlineError extends StatelessWidget {
+  const InlineError(this.message, {super.key, this.style, this.textAlign});
+  final String message;
+  final TextStyle? style;
+  final TextAlign? textAlign;
+
+  @override
+  Widget build(BuildContext context) {
+    final hint = loginErrorHint(message);
+    final text = Text(hint ?? message, style: style, textAlign: textAlign);
+    return hint == null
+        ? text
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [text, const _AccountsButton()]);
+  }
+}
+
 class NetworkError extends StatefulWidget {
   const NetworkError({
     super.key,
@@ -75,7 +125,8 @@ class _NetworkErrorState extends State<NetworkError> {
   Widget build(BuildContext context) {
     var cfe = CloudflareException.fromString(widget.message);
     Widget body = Center(
-      child: Column(
+      child: SingleChildScrollView(
+          child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           const Icon(
@@ -87,10 +138,9 @@ class _NetworkErrorState extends State<NetworkError> {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Text(
+            child: InlineError(
               cfe == null ? widget.message : "需要完成 Cloudflare 验证后重试".tl,
               textAlign: TextAlign.center,
-              maxLines: 3,
             ),
           ),
           if (widget.retry != null && cfe == null)
@@ -107,7 +157,7 @@ class _NetworkErrorState extends State<NetworkError> {
               child: Text("验证并重试".tl),
             ),
         ],
-      ),
+      )),
     );
     if (widget.withAppbar) {
       body = Column(

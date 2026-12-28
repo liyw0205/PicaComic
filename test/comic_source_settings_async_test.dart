@@ -122,7 +122,9 @@ void main() {
     await directory.delete(recursive: true);
   });
 
-  Future<void> open(WidgetTester tester, {bool settingsPage = false}) async {
+  Future<void> open(WidgetTester tester,
+      {bool settingsPage = false,
+      Future<String> Function()? loadCatalog}) async {
     activeTester = tester;
     tester.view.physicalSize = const Size(1000, 1600);
     tester.view.devicePixelRatio = 1;
@@ -135,8 +137,9 @@ void main() {
       theme: ThemeData(splashFactory: NoSplash.splashFactory),
       home: settingsPage
           ? const SettingsPage(initialPage: 1)
-          : const Scaffold(
-              body: SingleChildScrollView(child: ComicSourceSettings()),
+          : Scaffold(
+              body: SingleChildScrollView(
+                  child: ComicSourceSettings(loadCatalog: loadCatalog)),
             ),
     ));
     await tester.pumpAndSettle();
@@ -144,11 +147,65 @@ void main() {
 
   Future<void> startUpdate(WidgetTester tester) async {
     final count = responses.length;
-    await tester.runAsync(() => tester.tap(find.byTooltip('Update')));
+    await tester.runAsync(() => tester.tap(find.byTooltip('更新')));
     await tester.pump();
     await _pumpAsyncUntil(tester, () => responses.length > count);
     expect(responses, hasLength(count + 1));
   }
+
+  testWidgets('online dialog retries, compares versions and closes only itself',
+      (tester) async {
+    var calls = 0;
+    await open(tester, loadCatalog: () async {
+      if (++calls == 1) throw const FormatException();
+      return '[{"name":"Settings fixture","key":"settings_fixture","version":"2.0.0","fileName":"fixture.js"}]';
+    });
+    tester.view.physicalSize = const Size(320, 568);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('在线源'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('本地 1.0.0'), findsOneWidget);
+    expect(find.textContaining('在线 2.0.0'), findsOneWidget);
+    expect(find.text('更新'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('online-sources-close')));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(find.text('添加聚合源'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('disabled scripts stay off after reload and can be re-enabled',
+      (tester) async {
+    await open(tester);
+    final toggle = find.byKey(const Key('custom-toggle-settings_fixture'));
+    await tester.runAsync(() => tester.tap(toggle));
+    await _pumpAsyncUntil(tester, () => ComicSource.find(source.key) == null);
+    expect(ComicSource.find(source.key), isNull);
+    expect(await tester.runAsync(sourceFile.exists), isTrue);
+    await tester.runAsync(() async {
+      await ComicSource.reload();
+    });
+    expect(ComicSource.find(source.key), isNull);
+    expect(JsEngine().runCode('typeof ComicSource.sources.settings_fixture'),
+        'undefined');
+    await tester.pumpWidget(const SizedBox());
+    await open(tester);
+    await startUpdate(tester);
+    responses.single.ready.complete(_script(url, '2.0.0'));
+    await _pumpAsyncUntil(
+        tester, () => find.textContaining('2.0.0').evaluate().isNotEmpty);
+    expect(ComicSource.installed(source.key)?.version, '2.0.0');
+    expect(ComicSource.find(source.key), isNull);
+    expect(JsEngine().runCode('typeof ComicSource.sources.settings_fixture'),
+        'undefined');
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => tester.tap(toggle));
+    await _pumpAsyncUntil(tester, () => ComicSource.find(source.key) != null);
+    expect(ComicSource.find(source.key)?.version, '2.0.0');
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('source remains available while its update is downloading',
       (tester) async {
@@ -157,7 +214,7 @@ void main() {
 
     expect(ComicSource.find(source.key), same(source));
     expect(await tester.runAsync(sourceFile.readAsString), _script(url));
-    await tester.runAsync(() => tester.tap(find.text('Cancel')));
+    await tester.runAsync(() => tester.tap(find.text('取消')));
     await tester.pump();
     expect(tester.takeException(), isNull);
   });
@@ -166,11 +223,11 @@ void main() {
       (tester) async {
     await open(tester);
     await startUpdate(tester);
-    await tester.runAsync(() => tester.tap(find.text('Cancel')));
+    await tester.runAsync(() => tester.tap(find.text('取消')));
     await tester.pump();
 
     expect(ComicSource.find(source.key), same(source));
-    expect(find.text('Loading'), findsNothing);
+    expect(find.text('更新中'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -179,9 +236,9 @@ void main() {
       (tester) async {
     await open(tester);
     await startUpdate(tester);
-    await tester.runAsync(() => tester.tap(find.text('Cancel')));
+    await tester.runAsync(() => tester.tap(find.text('取消')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Delete'));
+    await tester.tap(find.byTooltip('移除'));
     await tester.pumpAndSettle();
     await tester.runAsync(() => tester.tap(find.text('确认')));
     await tester.runAsync(() async {
@@ -237,7 +294,8 @@ void main() {
     expect(find.text('没有匹配的设置'), findsNothing);
     expect(
         find.descendant(
-            of: find.byType(ComicSourceSettings), matching: find.text('2.0.0')),
+            of: find.byType(ComicSourceSettings),
+            matching: find.textContaining('2.0.0')),
         findsOneWidget);
     final result = find.byKey(const ValueKey(
         'settings-search-1-settings_fixture-Settings fixture-0'));
@@ -259,7 +317,7 @@ void main() {
     final labels = find.byWidgetPredicate(
         (widget) => widget is Text && widget.data == 'Settings fixture');
     expect(labels, findsNWidgets(2));
-    await tester.tap(find.byTooltip('Delete'));
+    await tester.tap(find.byTooltip('移除'));
     await tester.pumpAndSettle();
     await tester.runAsync(() => tester.tap(find.text('确认')));
     await _pumpAsyncUntil(tester, () => ComicSource.find(source.key) == null);
@@ -311,7 +369,7 @@ void main() {
       (tester) async {
     await open(tester);
     await startUpdate(tester);
-    await tester.runAsync(() => tester.tap(find.text('Cancel')));
+    await tester.runAsync(() => tester.tap(find.text('取消')));
     await tester.pumpAndSettle();
     await tester
         .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
@@ -346,7 +404,7 @@ void main() {
         () => Future<void>.delayed(const Duration(milliseconds: 100)));
     expect(responses, hasLength(1));
     expect(ComicSource.find(source.key), same(source));
-    await tester.runAsync(() => tester.tap(find.text('Cancel')));
+    await tester.runAsync(() => tester.tap(find.text('取消')));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
@@ -404,8 +462,7 @@ void main() {
           : _script(url, '2.0.0')
               .replaceFirst('settings_fixture', 'different_fixture');
       responses.single.ready.complete(invalid);
-      await _pumpAsyncUntil(
-          tester, () => find.text('Loading').evaluate().isEmpty);
+      await _pumpAsyncUntil(tester, () => find.text('更新中').evaluate().isEmpty);
       await tester.pump(const Duration(seconds: 3));
 
       expect(ComicSource.find(source.key)?.version, '1.0.0');

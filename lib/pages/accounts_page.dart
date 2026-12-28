@@ -469,7 +469,13 @@ class AccountsPage extends StatelessWidget {
       init: AccountsPageLogic(),
       initState: (logic) => logic.watchAccounts(),
       builder: (logic) {
-        return CloudflareScopeMarker.all(
+        final sources = ComicSource.sources
+            .where((source) =>
+                source.account != null &&
+                videoSourceKeys.contains(source.key) == (logic.group == 1))
+            .toList();
+        return CloudflareScopeMarker.sources(
+          sources.map((source) => source.key).toSet(),
           child: CustomScrollView(
             slivers: [
               SliverToBoxAdapter(
@@ -489,7 +495,7 @@ class AccountsPage extends StatelessWidget {
               ),
               SliverList(
                 delegate: SliverChildListDelegate(
-                  buildContent(context, logic).toList(),
+                  buildContent(context, logic, sources).toList(),
                 ),
               ),
               SliverPadding(
@@ -513,15 +519,8 @@ class AccountsPage extends StatelessWidget {
     }
   }
 
-  Iterable<Widget> buildContent(
-      BuildContext context, AccountsPageLogic controller) sync* {
-    var sources = ComicSource.sources.where((element) =>
-        element.account != null &&
-        (controller.group == 1
-            ? videoSourceKeys.contains(element.key)
-            : !videoSourceKeys.contains(element.key)));
-    if (sources.isEmpty) return;
-
+  Iterable<Widget> buildContent(BuildContext context,
+      AccountsPageLogic controller, List<ComicSource> sources) sync* {
     for (var element in sources) {
       final bool logged = element.isLogin;
       final bool loading = controller._loginAction[element.key] == true ||

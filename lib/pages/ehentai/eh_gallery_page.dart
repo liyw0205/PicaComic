@@ -467,7 +467,7 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
                               Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(loadError ?? "网络错误".tl),
+                                  InlineError(loadError ?? "网络错误".tl),
                                   TextButton(
                                     onPressed: () {
                                       setState(() {

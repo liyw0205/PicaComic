@@ -5,16 +5,19 @@ void hideAllMessages() {
 }
 
 void showToast({required String message, Widget? icon, Widget? trailing}) {
+  final hint = loginErrorHint(message);
   var newEntry = OverlayEntry(
       builder: (context) => _ToastOverlay(
-            message: message,
+            message: hint ?? message,
             icon: icon,
-            trailing: trailing,
+            trailing:
+                trailing ?? (hint == null ? null : const _AccountsButton()),
           ));
 
   _OverlayWidgetState.addOverlay(newEntry);
 
-  Timer(const Duration(seconds: 2), () => _OverlayWidgetState.remove(newEntry));
+  Timer(Duration(seconds: hint == null ? 2 : 6),
+      () => _OverlayWidgetState.remove(newEntry));
 }
 
 class _ToastOverlay extends StatelessWidget {
@@ -45,12 +48,12 @@ class _ToastOverlay extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (icon != null) icon!.paddingRight(8),
-                Text(
+                Flexible(
+                    child: Text(
                   message,
                   style: const TextStyle(
                       fontSize: 16, fontWeight: FontWeight.w500),
-                  maxLines: 3,
-                ),
+                )),
                 if (trailing != null) trailing!.paddingLeft(8)
               ],
             ),

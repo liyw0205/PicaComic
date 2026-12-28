@@ -143,7 +143,7 @@ class _NetworkFavoriteSearchState extends State<NetworkFavoriteSearchPage> {
                 'count': '${visible.length}',
               })),
               subtitle: task.hasError
-                  ? Text(task.errorMessage!)
+                  ? InlineError(task.errorMessage!)
                   : task.reachedPageLimit
                       ? Text('已达到搜索页数上限'.tl)
                       : null,

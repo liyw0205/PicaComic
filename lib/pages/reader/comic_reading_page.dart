@@ -442,84 +442,65 @@ class ComicReadingPage extends StatelessWidget {
             onPressed: () => App.globalBack(),
           ),
         ),
-        Positioned(
-          top: MediaQuery.of(App.globalContext!).size.height / 2 - 80,
-          left: 0,
-          right: 0,
-          child: const Align(
-            alignment: Alignment.topCenter,
-            child: Icon(
-              Icons.error_outline,
-              size: 60,
-            ),
-          ),
-        ),
-        Positioned(
-          left: 0,
-          right: 0,
-          top: MediaQuery.of(App.globalContext!).size.height / 2 - 10,
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: Text(
-              logic.errorMessage ?? "未知错误".tl,
-            ),
-          ),
-        ),
-        Positioned(
-          left: 0,
-          right: 0,
-          top: MediaQuery.of(App.globalContext!).size.height / 2 + 30,
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: SizedBox(
-              width: 250,
-              height: 40,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: () {
-                        logic.change();
-                      },
-                      child: Text("重试".tl),
-                    ),
-                  ),
-                  const SizedBox(
-                    width: 8,
-                  ),
-                  Expanded(
-                      child: FilledButton(
-                    onPressed: () {
-                      if (!readingData.hasEp) {
-                        showToast(message: "没有其它章节".tl);
-                        return;
-                      }
-                      if (MediaQuery.of(context).size.width > 600) {
-                        showSideBar(
-                          context,
-                          buildEpsView(),
-                          title: null,
-                          useSurfaceTintColor: true,
-                          addTopPadding: true,
-                          width: 400,
-                        );
-                      } else {
-                        showModalBottomSheet(
-                          context: context,
-                          useSafeArea: false,
-                          builder: (context) {
-                            return buildEpsView();
-                          },
-                        );
-                      }
-                    },
-                    child: Text("切换章节".tl),
-                  )),
-                ],
-              ),
-            ),
-          ),
-        ),
+        Positioned.fill(
+            top: 56,
+            child: Center(
+                child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      const Icon(Icons.error_outline, size: 60),
+                      const SizedBox(height: 8),
+                      InlineError(logic.errorMessage ?? '未知错误'.tl,
+                          textAlign: TextAlign.center),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: 250,
+                        height: 40,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton(
+                                onPressed: () {
+                                  logic.change();
+                                },
+                                child: Text("重试".tl),
+                              ),
+                            ),
+                            const SizedBox(
+                              width: 8,
+                            ),
+                            Expanded(
+                                child: FilledButton(
+                              onPressed: () {
+                                if (!readingData.hasEp) {
+                                  showToast(message: "没有其它章节".tl);
+                                  return;
+                                }
+                                if (MediaQuery.of(context).size.width > 600) {
+                                  showSideBar(
+                                    context,
+                                    buildEpsView(),
+                                    title: null,
+                                    useSurfaceTintColor: true,
+                                    addTopPadding: true,
+                                    width: 400,
+                                  );
+                                } else {
+                                  showModalBottomSheet(
+                                    context: context,
+                                    useSafeArea: false,
+                                    builder: (context) {
+                                      return buildEpsView();
+                                    },
+                                  );
+                                }
+                              },
+                              child: Text("切换章节".tl),
+                            )),
+                          ],
+                        ),
+                      ),
+                    ])))),
       ],
     ));
   }

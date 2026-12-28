@@ -349,9 +349,7 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
                 padding: const EdgeInsets.fromLTRB(24, 4, 8, 4),
                 child: Row(children: [
                   Expanded(
-                    child: Text(source.error!,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
+                    child: InlineError(source.error!,
                         style: TextStyle(fontSize: 12, color: colors.error)),
                   ),
                   IconButton(

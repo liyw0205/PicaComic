@@ -222,7 +222,7 @@ class PicacgMyCommentsPage extends StatelessWidget {
               if (logic.loading) const LinearProgressIndicator(),
               if (logic.errorMessage != null)
                 MaterialBanner(
-                  content: Text(logic.errorMessage!),
+                  content: InlineError(logic.errorMessage!),
                   actions: [
                     TextButton(
                       onPressed:

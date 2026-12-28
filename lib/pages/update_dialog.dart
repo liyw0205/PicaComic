@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/http_client.dart';
@@ -13,6 +14,32 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 const _installer = MethodChannel('pica_comic/update');
 bool _showing = false;
+
+class _ReleaseNotes extends StatelessWidget {
+  const _ReleaseNotes(this.release, {super.key});
+  final AppRelease release;
+
+  @override
+  Widget build(BuildContext context) => SelectionArea(
+        child: MarkdownBody(
+          data: release.notes.trim().isEmpty ? '暂无更新说明'.tl : release.notes,
+          fitContent: false,
+          softLineBreak: true,
+          // Do not fetch external images or read local files from release bodies.
+          imageBuilder: (_, title, alt) => Text(alt ?? title ?? '图片'.tl),
+          onTapLink: (_, href, __) {
+            if (href == null || href.isEmpty) return;
+            final uri = Uri.tryParse(href);
+            if (uri == null) return;
+            final link = Uri.parse(release.page).resolveUri(uri);
+            if (link.host.isNotEmpty &&
+                (link.scheme == 'https' || link.scheme == 'http')) {
+              unawaited(_openPage(context, link.toString()));
+            }
+          },
+        ),
+      );
+}
 
 Future<void> cleanupOldUpdates() async {
   if (App.isAndroid) await _installer.invokeMethod<void>('cleanup');
@@ -196,7 +223,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SelectableText(release.notes),
+                SizedBox(width: 480, child: _ReleaseNotes(release)),
                 if (App.isAndroid && release.packages.isNotEmpty)
                   DropdownButton<String>(
                       isExpanded: true,
@@ -337,16 +364,17 @@ class _ReleaseHistoryPageState extends State<ReleaseHistoryPage> {
             final item = items[i];
             return ExpansionTile(
                 key: PageStorageKey(item.tag),
-                title: Text(item.tag),
+                title: Row(children: [
+                  Expanded(child: Text(item.tag)),
+                  IconButton(
+                      tooltip: '发行页'.tl,
+                      icon: const Icon(Icons.open_in_new),
+                      onPressed: () => _openPage(context, item.page))
+                ]),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                 children: [
-                  ListTile(
-                      // Keep the text's scroll offset separate from the tile's bool.
-                      title: SelectableText(item.notes,
-                          key: PageStorageKey('release-notes-${item.tag}')),
-                      trailing: IconButton(
-                          tooltip: '发行页',
-                          icon: const Icon(Icons.open_in_new),
-                          onPressed: () => _openPage(context, item.page)))
+                  _ReleaseNotes(item,
+                      key: PageStorageKey('release-notes-${item.tag}')),
                 ]);
           }));
 }

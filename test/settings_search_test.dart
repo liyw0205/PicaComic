@@ -334,8 +334,8 @@ void main() {
       final result =
           searchSettings(query, entries: settingsSearchIndexForTesting)
               .singleWhere((entry) => entry.title == '应用文件');
-      expect(result.category, 6);
-      expect(result.section, '数据');
+      expect(result.category, 5);
+      expect(result.section, '文件与缓存');
     }
   });
 
@@ -345,7 +345,7 @@ void main() {
     await tester.runAsync(() =>
         File('${root.path}/settings').writeAsString('synthetic settings'));
     await tester
-        .pumpWidget(const MaterialApp(home: SettingsPage(initialPage: 6)));
+        .pumpWidget(const MaterialApp(home: SettingsPage(initialPage: 5)));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('应用文件'));
     await tester.pumpAndSettle();
@@ -382,8 +382,19 @@ void main() {
 
   test('data management category sits above APP and owns the four data actions',
       () {
-    expect(settingsSearchCategories[5], '数据管理');
-    expect(settingsSearchCategories[6], 'APP');
+    expect(settingsSearchCategories,
+        ['浏览', '聚合源', '阅读', '外观', '本地收藏', '数据与下载', '应用与安全', '网络与调试', '关于']);
+    for (final (title, category, section) in [
+      ('下载并行', 5, '下载与队列'),
+      ('语言', 3, '语言与界面'),
+      ('应用日志', 7, '诊断与调试'),
+      ('MCP 调试', 7, '诊断与调试'),
+      ('版本历史', 6, '应用更新')
+    ]) {
+      final entry =
+          settingsSearchIndexForTesting.singleWhere((e) => e.title == title);
+      expect((entry.category, entry.section), (category, section));
+    }
     for (final title in ['删除所有数据', '导出用户数据', '导入用户数据', 'WebDAV 数据同步']) {
       final result =
           searchSettings(title, entries: settingsSearchIndexForTesting);
@@ -407,7 +418,8 @@ void main() {
       expect(find.text(title), findsNothing,
           reason: 'APP should not show $title');
     }
-    expect(find.text('应用文件'), findsOneWidget);
+    expect(find.text('应用文件'), findsNothing);
+    expect(find.text('版本历史'), findsOneWidget);
 
     await tester.pumpWidget(MaterialApp(
         home: SettingsPage(key: const ValueKey('data-tab'), initialPage: 5)));
@@ -417,6 +429,14 @@ void main() {
           reason: 'Data management should show $title');
     }
     expect(tester.takeException(), isNull);
+  });
+
+  test('source groups match search paths and removed actions stay absent', () {
+    appdata.settings[82] = '111111';
+    expect(settingsSearchCategories[1], '聚合源');
+    expect(searchSettings('在线源').single.section, '添加聚合源');
+    expect(searchSettings('删除 cookie'), isEmpty);
+    expect(searchSettings('默认排除标签').single.section, 'nhentai');
   });
 
   test('duplicate target occurrence follows currently available settings', () {
@@ -537,7 +557,7 @@ void main() {
     });
     ReaderSettings.instance.restored();
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('settings-search-0-null-隐藏阈值-0')),
+    expect(find.byKey(const ValueKey('settings-search-0-内容筛选-隐藏阈值-0')),
         findsOneWidget);
     appdata.settings[100] = '';
     ReaderSettings.instance.restored();
@@ -677,7 +697,7 @@ void main() {
         find.byKey(const ValueKey('settings-search-field')), '已加载评论');
     await tester.pumpAndSettle();
     final result =
-        find.byKey(const ValueKey('settings-search-6-null-自动保存评论-0'));
+        find.byKey(const ValueKey('settings-search-5-文件与缓存-自动保存评论-0'));
     expect(result, findsOneWidget);
     final label = find.descendant(
         of: result, matching: find.text('Automatically save comments'));
@@ -702,7 +722,7 @@ void main() {
         find.byKey(const ValueKey('settings-search-field')), '使用深色背景');
     await tester.pumpAndSettle();
     final result =
-        find.byKey(const ValueKey('settings-search-2-null-使用深色背景-0'));
+        find.byKey(const ValueKey('settings-search-2-屏幕与图片-使用深色背景-0'));
     expect(result, findsOneWidget);
 
     await tester.tap(result);

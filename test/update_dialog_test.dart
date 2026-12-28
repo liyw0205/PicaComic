@@ -16,7 +16,8 @@ void main() {
     var disabled = false;
     final release = AppRelease.fromJson({
       'tag_name': 'v4.3.97',
-      'body': List.generate(40, (i) => '更新记录 $i').join('\n')
+      'body':
+          '## **改进**\n\n- [x] [说明](https://example.org)\n\n${List.generate(40, (i) => '更新记录 $i').join('\n')}'
     });
     await tester.pumpWidget(MaterialApp(
         theme: ThemeData(splashFactory: NoSplash.splashFactory),
@@ -29,6 +30,8 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.text('改进', findRichText: true), findsOneWidget);
+    expect(find.textContaining('说明', findRichText: true), findsWidgets);
     expect(tester.takeException(), isNull);
     await tester.tap(find.text('关闭更新检查'));
     await tester.pumpAndSettle();
@@ -46,7 +49,7 @@ void main() {
       for (var i = 135; i >= 116; i--)
         AppRelease.fromJson({
           'tag_name': 'v4.3.$i',
-          'body': 'Changes since v4.3.${i - 1}:\n- 更新记录 $i',
+          'body': '## Changes since v4.3.${i - 1}:\n- **更新记录 $i**',
         }),
     ];
     var loads = 0;
@@ -65,8 +68,11 @@ void main() {
         await tester.tap(find.text(tag));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        final notes = releases.firstWhere((item) => item.tag == tag).notes;
-        expect(find.text(notes).hitTestable(), findsOneWidget);
+        expect(
+            find
+                .text('更新记录 ${tag.split('.').last}', findRichText: true)
+                .hitTestable(),
+            findsOneWidget);
         await tester.tap(find.text(tag));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
@@ -87,8 +93,10 @@ void main() {
     listPosition.jumpTo(0);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expect(find.text(releases[0].notes).hitTestable(), findsOneWidget);
-    expect(find.text(releases[1].notes).hitTestable(), findsOneWidget);
+    expect(find.text('更新记录 135', findRichText: true).hitTestable(),
+        findsOneWidget);
+    expect(find.text('更新记录 134', findRichText: true).hitTestable(),
+        findsOneWidget);
     expect(loads, 1);
   });
 }

@@ -186,7 +186,7 @@ class PicacgLeaveMessagesPage extends StatelessWidget {
               _LeaveMessagePagination(logic: logic),
               if (logic.errorMessage != null)
                 MaterialBanner(
-                  content: Text(logic.errorMessage!),
+                  content: InlineError(logic.errorMessage!),
                   actions: [
                     TextButton(
                       onPressed: logic.loading || logic.sending

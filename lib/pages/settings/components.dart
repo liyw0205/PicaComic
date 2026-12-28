@@ -1,5 +1,58 @@
 part of pica_settings;
 
+class _SourceIcon extends StatelessWidget {
+  const _SourceIcon(this.sourceKey);
+  final String sourceKey;
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: Image.asset('images/source_icons/$sourceKey.png',
+            width: 28,
+            height: 28,
+            errorBuilder: (_, __, ___) => const Icon(Icons.public)),
+      );
+}
+
+class _SettingsGroup extends StatelessWidget {
+  const _SettingsGroup(this.title, this.children,
+      {this.sourceKey, this.danger = false});
+  final String title;
+  final List<Widget> children;
+  final String? sourceKey;
+  final bool danger;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = danger ? theme.colorScheme.error : theme.colorScheme.primary;
+    if (children.isEmpty) return const SizedBox.shrink();
+    return Card.outlined(
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      clipBehavior: Clip.antiAlias,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Semantics(
+            header: true,
+            child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                child: Row(children: [
+                  if (sourceKey != null) ...[
+                    _SourceIcon(sourceKey!),
+                    const SizedBox(width: 12)
+                  ],
+                  Expanded(
+                      child: Text(title.tl,
+                          style: theme.textTheme.titleSmall
+                              ?.copyWith(color: color))),
+                ]))),
+        for (final child in children) ...[
+          const Divider(height: 1, indent: 16, endIndent: 16),
+          child
+        ],
+      ]),
+    );
+  }
+}
+
 class SwitchSetting extends StatefulWidget {
   const SwitchSetting(
       {required this.title,
@@ -36,19 +89,6 @@ class _SwitchSettingState extends State<SwitchSetting> {
           });
         },
       ),
-    );
-  }
-}
-
-class SettingsTitle extends StatelessWidget {
-  const SettingsTitle(this.text, {super.key});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      title: Text(text),
     );
   }
 }

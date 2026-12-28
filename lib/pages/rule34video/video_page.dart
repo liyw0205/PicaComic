@@ -597,7 +597,9 @@ class _R34VideoPageState extends State<R34VideoPage> {
         status: [
           if (_loading) const LinearProgressIndicator(),
           if (_error != null)
-            Padding(padding: const EdgeInsets.all(16), child: Text(_error!.tl)),
+            Padding(
+                padding: const EdgeInsets.all(16),
+                child: InlineError(_error!.tl)),
         ],
         onRefresh: _load,
         onLink: _category,

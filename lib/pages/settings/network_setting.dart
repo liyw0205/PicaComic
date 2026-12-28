@@ -31,94 +31,93 @@ class _NetworkSettingsState extends State<NetworkSettings> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        ListTile(
-          title: Text("网络代理".tl),
-        ),
-        ListTile(
-          leading: const Icon(Icons.network_ping),
-          title: Text("设置代理".tl),
-          subtitle: Text(_proxySubtitle()),
-          trailing: const Icon(
-            Icons.arrow_right,
-          ),
-          onTap: () {
-            setProxy(context).then((_) {
-              if (mounted) setState(() {});
-            });
-          },
-        ),
-        ListTile(
-          key: const Key('source-health-entry'),
-          leading: const Icon(Icons.monitor_heart_outlined),
-          title: Text("源健康自检".tl),
-          subtitle: Text("一键检测各源可达性、Cloudflare 验证与解析状态".tl),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => const SourceHealthPanel())),
-        ),
-        ListTile(
-          leading: const Icon(Icons.vpn_key),
-          title: Text("VPN自动切换".tl),
-          subtitle: Text("检测到 VPN 时自动关闭代理，断开后恢复".tl),
-          trailing: Switch(
-            value: appdata.settings[vpnAutoSwitchSettingIndex] == "1",
-            onChanged: (value) {
-              setState(() {
-                appdata.settings[vpnAutoSwitchSettingIndex] = value ? "1" : "0";
-              });
-              unawaited(_persistVpnSetting());
-            },
-          ),
-        ),
-        ListTile(
-            title: Row(children: [
-          const Text("Hosts"),
-          const SizedBox(
-            width: 2,
-          ),
-          InkWell(
-            borderRadius: const BorderRadius.all(Radius.circular(18)),
-            onTap: () => showDialogMessage(
-                context, "警告".tl, "${"此功能已不再受支持".tl}\n${"请勿反馈相关问题".tl}"),
-            child: const Icon(
-              Icons.warning_amber_rounded,
-              color: Colors.red,
-              size: 18,
+        _SettingsGroup(
+          '网络代理',
+          [
+            ListTile(
+              leading: const Icon(Icons.network_ping),
+              title: Text("设置代理".tl),
+              subtitle: Text(_proxySubtitle()),
+              trailing: const Icon(
+                Icons.arrow_right,
+              ),
+              onTap: () {
+                setProxy(context).then((_) {
+                  if (mounted) setState(() {});
+                });
+              },
             ),
-          )
-        ])),
-        ListTile(
-          leading: const Icon(Icons.dns),
-          title: Text("启用".tl),
-          trailing: Switch(
-            value: appdata.settings[58] == "1",
-            onChanged: (value) {
-              setState(() {
-                appdata.settings[58] = value ? "1" : "0";
-              });
-              unawaited(_persistHostsSetting(value));
-            },
-          ),
+            ListTile(
+              leading: const Icon(Icons.vpn_key),
+              title: Text("VPN自动切换".tl),
+              subtitle: Text("检测到 VPN 时自动关闭代理，断开后恢复".tl),
+              trailing: Switch(
+                value: appdata.settings[vpnAutoSwitchSettingIndex] == "1",
+                onChanged: (value) {
+                  setState(() {
+                    appdata.settings[vpnAutoSwitchSettingIndex] =
+                        value ? "1" : "0";
+                  });
+                  unawaited(_persistVpnSetting());
+                },
+              ),
+            ),
+          ],
         ),
-        ListTile(
-          leading: const Icon(Icons.rule),
-          title: Text("规则".tl),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: () {
-            App.globalTo(() => const EditRuleView());
-          },
+        _SettingsGroup(
+          '域名映射',
+          [
+            ListTile(
+              leading: const Icon(Icons.dns),
+              title: Text("启用".tl),
+              subtitle: Text("Hosts 功能已不再受支持".tl),
+              trailing: Switch(
+                value: appdata.settings[58] == "1",
+                onChanged: (value) {
+                  setState(() {
+                    appdata.settings[58] = value ? "1" : "0";
+                  });
+                  unawaited(_persistHostsSetting(value));
+                },
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.rule),
+              title: Text("规则".tl),
+              trailing: const Icon(Icons.arrow_right),
+              onTap: () {
+                App.globalTo(() => const EditRuleView());
+              },
+            ),
+          ],
         ),
-        // ListTile(
-        //   leading: const Icon(Icons.help),
-        //   title: Text("帮助".tl),
-        //   trailing: const Icon(Icons.arrow_right),
-        //   onTap: (){
-        //     launchUrlString("https://github.com/user/repo/blob/master/help.md");
-        //   },
-        // ),
-        Padding(
-            padding:
-                EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom))
+        _SettingsGroup(
+          '诊断与调试',
+          [
+            ListTile(
+              key: const Key('source-health-entry'),
+              leading: const Icon(Icons.monitor_heart_outlined),
+              title: Text("源健康自检".tl),
+              subtitle: Text("一键检测各源可达性、Cloudflare 验证与解析状态".tl),
+              trailing: const Icon(Icons.arrow_right),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => const SourceHealthPanel())),
+            ),
+            ListTile(
+              leading: const Icon(Icons.bug_report),
+              title: Text('应用日志'.tl),
+              trailing: const Icon(Icons.arrow_right),
+              onTap: () => context.to(() => const LogsPage()),
+            ),
+            const McpDebugSetting(),
+            if (kDebugMode)
+              ListTile(
+                leading: const Icon(Icons.build_outlined),
+                title: Text('开发者工具'.tl),
+                onTap: debug,
+              ),
+          ],
+        ),
       ],
     );
   }

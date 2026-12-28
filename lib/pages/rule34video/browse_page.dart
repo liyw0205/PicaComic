@@ -473,7 +473,7 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
                   withAppbar: false,
                   retry: () => unawaited(_load(_failedPage)))
             else
-              Text(_error!, textAlign: TextAlign.center),
+              InlineError(_error!, textAlign: TextAlign.center),
             if (!_error!.contains('CloudflareException:'))
               TextButton.icon(
                 key: const Key('r34-retry'),

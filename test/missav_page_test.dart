@@ -713,14 +713,15 @@ void main() {
         home: MissAvVideoPage(id: 'ssis-001', network: network)));
     await tester.pumpAndSettle();
     expect(detailRequests, 1);
-    expect(find.text('Login expired'), findsOneWidget);
+    expect(find.text('登录状态已失效，请前往「账号管理」重新登录'), findsOneWidget);
+    expect(find.text('去账号管理登录'), findsOneWidget);
 
     await tester.tap(find.text('登录'));
     await tester.pumpAndSettle();
 
     expect(detailRequests, 2);
     expect(find.text('Authenticated detail'), findsOneWidget);
-    expect(find.text('Login expired'), findsNothing);
+    expect(find.text('去账号管理登录'), findsNothing);
     expect(find.text('收藏'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:pica_comic/components/components.dart' show loginErrorHint;
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/rule34video/rule34video_network.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -115,7 +116,10 @@ class _Rule34VideoLoginSheetState extends State<_Rule34VideoLoginSheet> {
             ),
             if (_error != null) ...[
               const SizedBox(height: 12),
-              Text(challenge == null ? _error! : '需要进行Cloudflare验证'.tl,
+              Text(
+                  challenge == null
+                      ? loginErrorHint(_error!) ?? _error!
+                      : '需要进行Cloudflare验证'.tl,
                   style: TextStyle(color: Theme.of(context).colorScheme.error)),
               if (challenge != null)
                 TextButton.icon(

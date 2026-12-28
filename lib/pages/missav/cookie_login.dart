@@ -37,7 +37,8 @@ class _MissAvCookieLoginState extends State<_MissAvCookieLogin> {
     if (result.error) {
       setState(() {
         validating = false;
-        error = result.errorMessage?.tl ?? '登录失败'.tl;
+        final raw = result.errorMessage ?? '登录失败';
+        error = loginErrorHint(raw) ?? raw.tl;
       });
     } else {
       Navigator.of(context).pop();

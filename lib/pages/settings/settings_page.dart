@@ -41,7 +41,6 @@ import '../../foundation/interface_font_manager.dart';
 import '../../foundation/local_favorites.dart';
 import '../../foundation/read_progress_filter.dart';
 import '../../foundation/reader_settings.dart';
-import '../../network/cookie_jar.dart';
 import '../../network/download.dart';
 import '../../tools/download_residue_cleaner.dart';
 import '../../tools/network_connectivity_probe.dart';
@@ -427,126 +426,152 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
 
   Widget buildAppearanceSettings() => Column(
         children: [
-          const HistoryDisplayStyleSetting(),
-          AnimatedBuilder(
-            animation: InterfaceFontManager.instance,
-            builder: (context, _) {
-              final manager = InterfaceFontManager.instance;
-              final name = manager.activeFontName;
-              final unavailable =
-                  manager.selectedFontId.isNotEmpty && name == null;
-              return ListTile(
-                key: const ValueKey('settings-interface-font'),
-                leading: const Icon(Icons.font_download_outlined),
-                title: Text("界面字体".tl),
-                subtitle: Text(
-                    unavailable ? "所选字体不可用，当前使用系统字体".tl : name ?? "系统字体".tl),
-                trailing: const Icon(Icons.arrow_right),
-                onTap: () => context.to(() => InterfaceFontPage()),
-              );
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.color_lens),
-            title: Text("主题选择".tl),
-            trailing: Select(
-              initialValue: int.parse(appdata.settings[27]),
-              values: const [
-                "dynamic",
-                "red",
-                "pink",
-                "purple",
-                "indigo",
-                "blue",
-                "cyan",
-                "teal",
-                "green",
-                "lime",
-                "yellow",
-                "amber",
-                "orange",
-              ],
-              onChange: (i) {
-                appdata.settings[27] = i.toString();
-                appdata.updateSettings();
-                MyApp.updater?.call();
-              },
-              width: 140,
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.dark_mode),
-            title: Text("深色模式".tl),
-            trailing: Select(
-              initialValue: int.parse(appdata.settings[32]),
-              values: ["跟随系统".tl, "禁用".tl, "启用".tl],
-              onChange: (i) {
-                appdata.settings[32] = i.toString();
-                appdata.updateSettings();
-                MyApp.updater?.call();
-              },
-              width: 140,
-            ),
-          ),
-          if (appdata.settings[32] == "0" || appdata.settings[32] == "2")
-            ListTile(
-              leading: const Icon(Icons.remove_red_eye),
-              title: Text("纯黑色模式".tl),
-              trailing: Switch(
-                value: appdata.settings[84] == "1",
-                onChanged: (i) {
-                  setState(() {
-                    appdata.settings[84] = i ? "1" : "0";
-                  });
-                  appdata.updateSettings();
-                  MyApp.updater?.call();
+          _SettingsGroup(
+            '语言与界面',
+            [
+              ListTile(
+                title: Text("语言".tl),
+                leading: const Icon(Icons.language),
+                trailing: Select(
+                  initialValue:
+                      ["", "cn", "tw", "en"].indexOf(appdata.settings[50]),
+                  values: ["跟随系统".tl, "中文(简体)", "中文(繁體)", "English"],
+                  onChange: (value) {
+                    appdata.settings[50] = ["", "cn", "tw", "en"][value];
+                    appdata.updateSettings();
+                    MyApp.updater?.call();
+                  },
+                ),
+              ),
+              const HistoryDisplayStyleSetting(),
+              AnimatedBuilder(
+                animation: InterfaceFontManager.instance,
+                builder: (context, _) {
+                  final manager = InterfaceFontManager.instance;
+                  final name = manager.activeFontName;
+                  final unavailable =
+                      manager.selectedFontId.isNotEmpty && name == null;
+                  return ListTile(
+                    key: const ValueKey('settings-interface-font'),
+                    leading: const Icon(Icons.font_download_outlined),
+                    title: Text("界面字体".tl),
+                    subtitle: Text(unavailable
+                        ? "所选字体不可用，当前使用系统字体".tl
+                        : name ?? "系统字体".tl),
+                    trailing: const Icon(Icons.arrow_right),
+                    onTap: () => context.to(() => InterfaceFontPage()),
+                  );
                 },
               ),
-            ),
-          if (App.isAndroid)
-            ListTile(
-              leading: const Icon(Icons.smart_screen_outlined),
-              title: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text("高刷新率模式".tl),
-                  const SizedBox(
-                    width: 2,
+            ],
+          ),
+          _SettingsGroup(
+            '主题与显示',
+            [
+              ListTile(
+                leading: const Icon(Icons.color_lens),
+                title: Text("主题选择".tl),
+                trailing: Select(
+                  initialValue: int.parse(appdata.settings[27]),
+                  values: const [
+                    "dynamic",
+                    "red",
+                    "pink",
+                    "purple",
+                    "indigo",
+                    "blue",
+                    "cyan",
+                    "teal",
+                    "green",
+                    "lime",
+                    "yellow",
+                    "amber",
+                    "orange",
+                  ],
+                  onChange: (i) {
+                    appdata.settings[27] = i.toString();
+                    appdata.updateSettings();
+                    MyApp.updater?.call();
+                  },
+                  width: 140,
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.dark_mode),
+                title: Text("深色模式".tl),
+                trailing: Select(
+                  initialValue: int.parse(appdata.settings[32]),
+                  values: ["跟随系统".tl, "禁用".tl, "启用".tl],
+                  onChange: (i) {
+                    appdata.settings[32] = i.toString();
+                    appdata.updateSettings();
+                    MyApp.updater?.call();
+                  },
+                  width: 140,
+                ),
+              ),
+              if (appdata.settings[32] == "0" || appdata.settings[32] == "2")
+                ListTile(
+                  leading: const Icon(Icons.remove_red_eye),
+                  title: Text("纯黑色模式".tl),
+                  trailing: Switch(
+                    value: appdata.settings[84] == "1",
+                    onChanged: (i) {
+                      setState(() {
+                        appdata.settings[84] = i ? "1" : "0";
+                      });
+                      appdata.updateSettings();
+                      MyApp.updater?.call();
+                    },
                   ),
-                  InkWell(
-                    borderRadius: const BorderRadius.all(Radius.circular(18)),
-                    onTap: () => showDialogMessage(context, "高刷新率模式".tl,
-                        "${"尝试强制设置高刷新率".tl}\n${"可能不起作用".tl}"),
-                    child: const Icon(
-                      Icons.info_outline,
-                      size: 18,
-                    ),
-                  )
-                ],
-              ),
-              trailing: Switch(
-                value: appdata.settings[38] == "1",
-                onChanged: (b) {
-                  setState(() {
-                    appdata.settings[38] = b ? "1" : "0";
-                  });
-                  appdata.updateSettings();
-                  if (b) {
-                    try {
-                      FlutterDisplayMode.setHighRefreshRate();
-                    } catch (e) {
-                      // ignore
-                    }
-                  } else {
-                    try {
-                      FlutterDisplayMode.setLowRefreshRate();
-                    } catch (e) {
-                      // ignore
-                    }
-                  }
-                },
-              ),
-            )
+                ),
+              if (App.isAndroid)
+                ListTile(
+                  leading: const Icon(Icons.smart_screen_outlined),
+                  title: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(child: Text("高刷新率模式".tl)),
+                      const SizedBox(
+                        width: 2,
+                      ),
+                      InkWell(
+                        borderRadius:
+                            const BorderRadius.all(Radius.circular(18)),
+                        onTap: () => showDialogMessage(context, "高刷新率模式".tl,
+                            "${"尝试强制设置高刷新率".tl}\n${"可能不起作用".tl}"),
+                        child: const Icon(
+                          Icons.info_outline,
+                          size: 18,
+                        ),
+                      )
+                    ],
+                  ),
+                  trailing: Switch(
+                    value: appdata.settings[38] == "1",
+                    onChanged: (b) {
+                      setState(() {
+                        appdata.settings[38] = b ? "1" : "0";
+                      });
+                      appdata.updateSettings();
+                      if (b) {
+                        try {
+                          FlutterDisplayMode.setHighRefreshRate();
+                        } catch (e) {
+                          // ignore
+                        }
+                      } else {
+                        try {
+                          FlutterDisplayMode.setLowRefreshRate();
+                        } catch (e) {
+                          // ignore
+                        }
+                      }
+                    },
+                  ),
+                ),
+            ],
+          ),
         ],
       );
 
@@ -566,9 +591,10 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           onManage: (owner) {
             switch (owner) {
               case AppFileOwner.settings:
+                openSettings(6);
               case AppFileOwner.cache:
               case AppFileOwner.comments:
-                openSettings(6);
+                openSettings(5);
               case AppFileOwner.network:
                 openSettings(7);
               case AppFileOwner.sources:
@@ -632,30 +658,129 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
   Widget buildDataManagementSettings() {
     return Column(
       children: [
-        ListTile(
-          leading: const Icon(Icons.cloud_sync_outlined),
-          title: Text("WebDAV 数据同步".tl),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: () => syncDataSettings(context),
+        _SettingsGroup(
+          '备份与同步',
+          [
+            ListTile(
+              leading: const Icon(Icons.cloud_sync_outlined),
+              title: Text("WebDAV 数据同步".tl),
+              trailing: const Icon(Icons.arrow_right),
+              onTap: () => syncDataSettings(context),
+            ),
+            ListTile(
+              leading: const Icon(Icons.sim_card_download),
+              title: Text("导出用户数据".tl),
+              trailing: const Icon(Icons.arrow_right),
+              onTap: () => exportDataSetting(context),
+            ),
+            ListTile(
+              leading: const Icon(Icons.data_object),
+              title: Text("导入用户数据".tl),
+              trailing: const Icon(Icons.arrow_right),
+              onTap: () => importDataSetting(context),
+            ),
+          ],
         ),
-        ListTile(
-          leading: const Icon(Icons.sim_card_download),
-          title: Text("导出用户数据".tl),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: () => exportDataSetting(context),
+        _SettingsGroup(
+          '文件与缓存',
+          [
+            const CommentSnapshotSetting(),
+            ListTile(
+              leading: const Icon(Icons.folder_open),
+              title: Text('应用文件'.tl),
+              trailing: const Icon(Icons.arrow_right),
+              onTap: _openAppFiles,
+            ),
+            ListTile(
+              leading: const Icon(Icons.sd_storage_outlined),
+              title: Text("缓存大小限制".tl),
+              subtitle: Text(
+                  '${bytesLengthToReadableSize(CacheManager().currentSize)}'
+                  ' / '
+                  '${bytesLengthToReadableSize(CacheManager().limitSize)}'),
+              onTap: setCacheLimit,
+              trailing: const Icon(Icons.arrow_right),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: Text("清除缓存".tl),
+              onTap: () {
+                CacheManager().clear().then((value) {
+                  if (mounted) {
+                    setState(() {});
+                  }
+                });
+              },
+            ),
+          ],
         ),
-        ListTile(
-          leading: const Icon(Icons.data_object),
-          title: Text("导入用户数据".tl),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: () => importDataSetting(context),
+        _SettingsGroup(
+          '下载与队列',
+          [
+            if (App.isDesktop || App.isAndroid)
+              ListTile(
+                leading: const Icon(Icons.folder),
+                title: Text("设置下载目录".tl),
+                trailing: const Icon(Icons.arrow_right),
+                onTap: () => unawaited(setDownloadFolder()),
+              ),
+            ListTile(
+              title: Text("下载并行".tl),
+              leading: const Icon(Icons.download),
+              trailing: Select(
+                initialValue: ["1", "2", "4", "6", "8", "16"]
+                    .indexOf(appdata.settings[79]),
+                values: const ["1", "2", "4", "6", "8", "16"],
+                onChange: (value) {
+                  appdata.settings[79] = ["1", "2", "4", "6", "8", "16"][value];
+                  appdata.updateSettings();
+                },
+              ),
+            ),
+            SwitchListTile(
+              key: const Key('download-wifi-only'),
+              title: Text('仅在 Wi-Fi 下下载'.tl),
+              subtitle: Text('离开 Wi-Fi 时自动暂停下载队列，回到 Wi-Fi 后手动继续'.tl),
+              value:
+                  appdata.settings.length > 112 && appdata.settings[112] == '1',
+              onChanged: (value) {
+                appdata.settings[112] = value ? '1' : '0';
+                unawaited(appdata.updateSettings());
+                setState(() {});
+              },
+            ),
+            SwitchListTile(
+              key: const Key('download-continue-on-item-error'),
+              title: Text('单个下载失败不暂停队列'.tl),
+              subtitle: Text('某个任务下载失败时跳过它并继续后面的任务'.tl),
+              value: appdata.settings.length <= 111 ||
+                  appdata.settings[111] != '0',
+              onChanged: (value) {
+                appdata.settings[111] = value ? '1' : '0';
+                unawaited(appdata.updateSettings());
+                setState(() {});
+              },
+            ),
+            ListTile(
+              key: const Key('clean-download-residue'),
+              leading: const Icon(Icons.cleaning_services_outlined),
+              title: Text('清理下载残留'.tl),
+              subtitle: Text('清理暂停或旧下载遗留的分片和临时文件'.tl),
+              onTap: () => unawaited(_cleanDownloadResidues(context)),
+            ),
+          ],
         ),
-        ListTile(
-          leading: const Icon(Icons.delete_forever),
-          title: Text("删除所有数据".tl),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: () => clearUserData(context),
-        ),
+        _SettingsGroup(
+            '危险操作',
+            [
+              ListTile(
+                leading: Icon(Icons.delete_forever, color: colors.error),
+                title: Text("删除所有数据".tl, style: TextStyle(color: colors.error)),
+                trailing: const Icon(Icons.arrow_right),
+                onTap: () => clearUserData(context),
+              ),
+            ],
+            danger: true),
       ],
     );
   }
@@ -663,180 +788,70 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
   Widget buildAppSettings() {
     return Column(
       children: [
-        ListTile(
-          title: Text("日志".tl),
-        ),
-        ListTile(
-          leading: const Icon(Icons.bug_report),
-          title: const Text("Logs"),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: () => context.to(() => const LogsPage()),
-        ),
-        const McpDebugSetting(),
-        ListTile(
-          title: Text("更新".tl),
-        ),
-        ListTile(
-          leading: const Icon(Icons.update),
-          title: Text("检查更新".tl),
-          subtitle: Text("${"当前:".tl} $appVersion"),
-          onTap: () {
-            findUpdate(context);
-          },
-        ),
-        ListTile(
-          leading: const Icon(Icons.history),
-          title: Text('版本历史'.tl),
-          onTap: () => context.to(() => const ReleaseHistoryPage()),
-        ),
-        SwitchSetting(
-          title: "启动时检查更新".tl,
-          settingsIndex: 2,
-          icon: const Icon(Icons.security_update),
-        ),
-        ListTile(
-          title: Text("数据".tl),
-        ),
-        const CommentSnapshotSetting(),
-        ListTile(
-          leading: const Icon(Icons.folder_open),
-          title: Text('应用文件'.tl),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: _openAppFiles,
-        ),
-        if (App.isDesktop || App.isAndroid)
-          ListTile(
-            leading: const Icon(Icons.folder),
-            title: Text("设置下载目录".tl),
-            trailing: const Icon(Icons.arrow_right),
-            onTap: () => unawaited(setDownloadFolder()),
-          ),
-        ListTile(
-          leading: const Icon(Icons.sd_storage_outlined),
-          title: Text("缓存大小限制".tl),
-          subtitle:
-              Text('${bytesLengthToReadableSize(CacheManager().currentSize)}'
-                  ' / '
-                  '${bytesLengthToReadableSize(CacheManager().limitSize)}'),
-          onTap: setCacheLimit,
-          trailing: const Icon(Icons.arrow_right),
-        ),
-        // ListTile(
-        //   leading: const Icon(Icons.sd_storage_outlined),
-        //   title: Text("设置缓存限制".tl),
-        //   onTap: setCacheLimit,
-        //   trailing: const Icon(Icons.arrow_right),
-        // ),
-        ListTile(
-          leading: const Icon(Icons.delete_outline),
-          title: Text("清除缓存".tl),
-          onTap: () {
-            CacheManager().clear().then((value) {
-              if (mounted) {
-                setState(() {});
-              }
-            });
-          },
-        ),
-        SwitchListTile(
-          key: const Key('download-continue-on-item-error'),
-          title: Text('单个下载失败不暂停队列'.tl),
-          subtitle: Text('某个任务下载失败时跳过它并继续后面的任务'.tl),
-          value: appdata.settings.length <= 111 || appdata.settings[111] != '0',
-          onChanged: (value) {
-            appdata.settings[111] = value ? '1' : '0';
-            unawaited(appdata.updateSettings());
-            setState(() {});
-          },
-        ),
-        SwitchListTile(
-          key: const Key('download-wifi-only'),
-          title: Text('仅在 Wi-Fi 下下载'.tl),
-          subtitle: Text('离开 Wi-Fi 时自动暂停下载队列，回到 Wi-Fi 后手动继续'.tl),
-          value: appdata.settings.length > 112 && appdata.settings[112] == '1',
-          onChanged: (value) {
-            appdata.settings[112] = value ? '1' : '0';
-            unawaited(appdata.updateSettings());
-            setState(() {});
-          },
-        ),
-        ListTile(
-          key: const Key('clean-download-residue'),
-          leading: const Icon(Icons.cleaning_services_outlined),
-          title: Text('清理下载残留'.tl),
-          subtitle: Text('清理暂停或旧下载遗留的分片和临时文件'.tl),
-          onTap: () => unawaited(_cleanDownloadResidues(context)),
-        ),
-        ListTile(
-          title: Text("隐私".tl),
-        ),
-        if (App.isAndroid)
-          ListTile(
-            leading: const Icon(Icons.screenshot),
-            title: Text("阻止屏幕截图".tl),
-            subtitle: Text("需要重启App以应用更改".tl),
-            trailing: Switch(
-              value: appdata.settings[12] == "1",
-              onChanged: (b) {
-                b ? appdata.settings[12] = "1" : appdata.settings[12] = "0";
-                setState(() {});
-                appdata.writeData();
+        _SettingsGroup(
+          '应用更新',
+          [
+            ListTile(
+              leading: const Icon(Icons.update),
+              title: Text("检查更新".tl),
+              subtitle: Text("${"当前:".tl} $appVersion"),
+              onTap: () {
+                findUpdate(context);
               },
             ),
-          ),
-        SwitchSetting(
-          title: "需要身份验证".tl,
-          subTitle: "如果系统中未设置任何认证方法请勿开启".tl,
-          settingsIndex: 13,
-          icon: const Icon(Icons.security),
+            ListTile(
+              leading: const Icon(Icons.history),
+              title: Text('版本历史'.tl),
+              onTap: () => context.to(() => const ReleaseHistoryPage()),
+            ),
+            SwitchSetting(
+              title: "启动时检查更新".tl,
+              settingsIndex: 2,
+              icon: const Icon(Icons.security_update),
+            ),
+          ],
         ),
-        ListTile(
-          title: Text("其它".tl),
+        _SettingsGroup(
+          '隐私与安全',
+          [
+            if (App.isAndroid)
+              ListTile(
+                leading: const Icon(Icons.screenshot),
+                title: Text("阻止屏幕截图".tl),
+                subtitle: Text("需要重启App以应用更改".tl),
+                trailing: Switch(
+                  value: appdata.settings[12] == "1",
+                  onChanged: (b) {
+                    b ? appdata.settings[12] = "1" : appdata.settings[12] = "0";
+                    setState(() {});
+                    appdata.writeData();
+                  },
+                ),
+              ),
+            SwitchSetting(
+              title: "需要身份验证".tl,
+              subTitle: "如果系统中未设置任何认证方法请勿开启".tl,
+              settingsIndex: 13,
+              icon: const Icon(Icons.security),
+            ),
+          ],
         ),
-        ListTile(
-          title: Text("语言".tl),
-          leading: const Icon(Icons.language),
-          trailing: Select(
-            initialValue: ["", "cn", "tw", "en"].indexOf(appdata.settings[50]),
-            values: const ["System", "中文(简体)", "中文(繁體)", "English"],
-            onChange: (value) {
-              appdata.settings[50] = ["", "cn", "tw", "en"][value];
-              appdata.updateSettings();
-              MyApp.updater?.call();
-            },
-          ),
+        _SettingsGroup(
+          '系统集成',
+          [
+            if (App.isAndroid)
+              ListTile(
+                title: Text("应用链接".tl),
+                subtitle: Text("在系统设置中管理APP支持的链接".tl),
+                leading: const Icon(Icons.link),
+                trailing: const Icon(Icons.arrow_right),
+                onTap: () {
+                  const MethodChannel("pica_comic/settings")
+                      .invokeMethod("link");
+                },
+              ),
+          ],
         ),
-        ListTile(
-          title: Text("下载并行".tl),
-          leading: const Icon(Icons.download),
-          trailing: Select(
-            initialValue:
-                ["1", "2", "4", "6", "8", "16"].indexOf(appdata.settings[79]),
-            values: const ["1", "2", "4", "6", "8", "16"],
-            onChange: (value) {
-              appdata.settings[79] = ["1", "2", "4", "6", "8", "16"][value];
-              appdata.updateSettings();
-            },
-          ),
-        ),
-        if (App.isAndroid)
-          ListTile(
-            title: Text("应用链接".tl),
-            subtitle: Text("在系统设置中管理APP支持的链接".tl),
-            leading: const Icon(Icons.link),
-            trailing: const Icon(Icons.arrow_right),
-            onTap: () {
-              const MethodChannel("pica_comic/settings").invokeMethod("link");
-            },
-          ),
-        if (kDebugMode)
-          const ListTile(
-            title: Text("Debug"),
-            onTap: debug,
-          ),
-        Padding(
-            padding:
-                EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom))
       ],
     );
   }
@@ -869,38 +884,27 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
         const SizedBox(
           height: 16,
         ),
-        ListTile(
-          leading: const Icon(Icons.code),
-          title: Text("项目地址".tl),
-          onTap: () => launchUrlString("https://github.com/liyw0205/PicaComic",
-              mode: LaunchMode.externalApplication),
-          trailing: const Icon(Icons.open_in_new),
+        _SettingsGroup(
+          '项目与反馈',
+          [
+            ListTile(
+              leading: const Icon(Icons.code),
+              title: Text("项目地址".tl),
+              onTap: () => launchUrlString(
+                  "https://github.com/liyw0205/PicaComic",
+                  mode: LaunchMode.externalApplication),
+              trailing: const Icon(Icons.open_in_new),
+            ),
+            ListTile(
+              leading: const Icon(Icons.comment_outlined),
+              title: Text("问题反馈 (Github)".tl),
+              onTap: () => launchUrlString(
+                  "https://github.com/liyw0205/PicaComic/issues",
+                  mode: LaunchMode.externalApplication),
+              trailing: const Icon(Icons.open_in_new),
+            ),
+          ],
         ),
-        ListTile(
-          leading: const Icon(Icons.comment_outlined),
-          title: Text("问题反馈 (Github)".tl),
-          onTap: () => launchUrlString(
-              "https://github.com/liyw0205/PicaComic/issues",
-              mode: LaunchMode.externalApplication),
-          trailing: const Icon(Icons.open_in_new),
-        ),
-        // ListTile(
-        //   leading: const Icon(Icons.email),
-        //   title: Text("EMAIL_ME_PLACEHOLDER".tl),
-        //   onTap: () => launchUrlString("mailto://example@foo.bar",
-        //       mode: LaunchMode.externalApplication),
-        //   trailing: const Icon(Icons.arrow_right),
-        // ),
-        // ListTile(
-        //   leading: const Icon(Icons.telegram),
-        //   title: Text("JOIN_GROUP_PLACEHOLDER".tl),
-        //   onTap: () => launchUrlString("https://t.me/example",
-        //       mode: LaunchMode.externalApplication),
-        //   trailing: const Icon(Icons.arrow_right),
-        // ),
-        Padding(
-            padding:
-                EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom))
       ],
     );
   }
@@ -999,7 +1003,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             SliverToBoxAdapter(
               child: KeyedSubtree(
                 key: ValueKey("settings-page-body-$currentPage"),
-                child: body,
+                child: SafeArea(top: false, child: body),
               ),
             )
           ],

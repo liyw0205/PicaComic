@@ -10,8 +10,6 @@ class NhSettings extends StatefulWidget {
 }
 
 class _NhSettingsState extends State<NhSettings> {
-  String baseUrl = "https://nhentai.net";
-
   Future<void> editDefaultExcludes() async {
     final initialValue = NhentaiTagSettings.defaultExcludes.toQuery();
     var value = initialValue;
@@ -73,63 +71,37 @@ class _NhSettingsState extends State<NhSettings> {
     );
   }
 
-  void deleteAllCookie() {
-    final cookieJar = SingleInstanceCookieJar.instance!;
-    var cookies = cookieJar.loadForRequest(Uri.parse(baseUrl));
-    if (cookies.isEmpty) {
-      showToast(message: "cookie 为空".tl);
-      return;
-    } else {
-      var title = "${"确认删除".tl}?";
-      var msg =
-          "${"删除全部".tl}(${cookies.length}) nhentai cookie\n${"删除后需重新登录".tl}\n";
-      showConfirmDialog(App.globalContext!, title, msg, () async {
-        NhentaiNetwork().logged = false;
-        cookieJar.deleteUri(Uri.parse(baseUrl));
-        var source = ComicSource.find('nhentai')!;
-        source.data["account"] = null;
-        await source.saveData();
-      });
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        ListTile(
-          title: Text("nhentai".tl),
+    final controls = <Widget>[
+      ValueListenableBuilder(
+        valueListenable: NhentaiTagSettings.changes,
+        builder: (context, _, __) => SwitchListTile(
+          key: const ValueKey("settings-nh-tag-stack"),
+          secondary: const Icon(Icons.layers_outlined),
+          title: Text('点标签时叠加到当前标签'.tl),
+          value: NhentaiTagSettings.stackEnabled,
+          onChanged: NhentaiTagSettings.setStackEnabled,
         ),
-        ValueListenableBuilder(
-          valueListenable: NhentaiTagSettings.changes,
-          builder: (context, _, __) => SwitchListTile(
-            key: const ValueKey("settings-nh-tag-stack"),
-            secondary: const Icon(Icons.layers_outlined),
-            title: Text('点标签时叠加到当前标签'.tl),
-            value: NhentaiTagSettings.stackEnabled,
-            onChanged: NhentaiTagSettings.setStackEnabled,
-          ),
+      ),
+      ValueListenableBuilder(
+        valueListenable: NhentaiTagSettings.changes,
+        builder: (context, _, __) => ListTile(
+          leading: const Icon(Icons.filter_alt_off_outlined),
+          title: Text('默认排除标签'.tl),
+          subtitle: NhentaiTagSettings.defaultExcludes.isEmpty
+              ? null
+              : Text(NhentaiTagSettings.defaultExcludes.toQuery(),
+                  maxLines: 2, overflow: TextOverflow.ellipsis),
+          trailing: const Icon(Icons.edit_outlined),
+          onTap: editDefaultExcludes,
         ),
-        ValueListenableBuilder(
-          valueListenable: NhentaiTagSettings.changes,
-          builder: (context, _, __) => ListTile(
-            leading: const Icon(Icons.filter_alt_off_outlined),
-            title: Text('默认排除标签'.tl),
-            subtitle: NhentaiTagSettings.defaultExcludes.isEmpty
-                ? null
-                : Text(NhentaiTagSettings.defaultExcludes.toQuery(),
-                    maxLines: 2, overflow: TextOverflow.ellipsis),
-            trailing: const Icon(Icons.edit_outlined),
-            onTap: editDefaultExcludes,
-          ),
-        ),
-        ListTile(
-          leading: const Icon(Icons.delete_forever),
-          title: Text("删除 cookie".tl),
-          onTap: () => deleteAllCookie(),
-          trailing: const Icon(Icons.arrow_right),
-        )
-      ],
-    );
+      ),
+    ];
+    if (widget.popUp) {
+      return Column(
+          children: [ListTile(title: Text('nhentai'.tl)), ...controls]);
+    }
+    return _SettingsGroup('nhentai', controls, sourceKey: 'nhentai');
   }
 }

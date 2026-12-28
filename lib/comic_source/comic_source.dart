@@ -82,6 +82,86 @@ class ComicSource {
   ];
 
   static List<ComicSource> sources = [];
+  // A disabled script must not be evaluated on startup. Its sidecar contains
+  // only display metadata; the script and account data stay in place.
+  static final _disabled = <String, ComicSource>{};
+  static Iterable<ComicSource> get customSources sync* {
+    yield* sources.where((source) => !source.isBuiltIn);
+    yield* _disabled.values;
+  }
+
+  static ComicSource? installed(String key) => find(key) ?? _disabled[key];
+
+  File get _disabledFile => File('$filePath.disabled');
+
+  String get _disabledMetadata => jsonEncode({
+        'key': key,
+        'name': name,
+        'version': version,
+        'url': url,
+      });
+
+  Future<void> replaceCustomScript(
+      ComicSource replacement, String script) async {
+    if (isBuiltIn ||
+        replacement.key != key ||
+        replacement.filePath != filePath) {
+      throw StateError('来源已变更');
+    }
+    await writeTextFileAtomically(File(filePath), script);
+    if (_disabled.containsKey(key)) {
+      await writeTextFileAtomically(
+          _disabledFile, replacement._disabledMetadata);
+    }
+  }
+
+  void _detach() {
+    invalidateRequests();
+    sources.remove(this);
+    _disabled.remove(key);
+    JsEngine().runCode('delete ComicSource.sources[${jsonEncode(key)}];');
+  }
+
+  Future<ComicSource> setCustomEnabled(bool enabled) async {
+    if (isBuiltIn || !identical(installed(key), this)) {
+      throw StateError('来源已变更');
+    }
+    if (enabled == identical(find(key), this)) return this;
+    if (!enabled) {
+      await writeTextFileAtomically(_disabledFile, _disabledMetadata);
+      _detach();
+      _disabled[key] = this;
+      return this;
+    }
+    final file = File(filePath);
+    if (await file.length() > ComicSourceParser.maxSourceBytes) {
+      throw ComicSourceParseException('来源文件超过 1 MiB');
+    }
+    final source = await ComicSourceParser()
+        .parse(await file.readAsString(), filePath, expectedKey: key);
+    try {
+      await _disabledFile.delete();
+    } catch (_) {
+      ComicSourceParser()._removeTemporarySource(key);
+      rethrow;
+    }
+    _disabled.remove(key);
+    sources.add(source);
+    SourceNetworkPolicy.instance.configure(key);
+    return source;
+  }
+
+  Future<void> removeCustom() async {
+    if (isBuiltIn || !identical(installed(key), this)) {
+      throw StateError('来源已变更');
+    }
+    final file = File(filePath);
+    if (await file.exists()) await file.delete();
+    if (_disabled.containsKey(key) && await _disabledFile.exists()) {
+      await _disabledFile.delete();
+    }
+    _detach();
+  }
 
   /// Keeps a source-specific failure visible without preventing other sources
   /// from starting. The value is intentionally a short, non-sensitive summary.
@@ -98,6 +178,7 @@ class ComicSource {
       source.invalidateRequests();
     }
     sources.clear();
+    _disabled.clear();
     initFailures.clear();
     for (var source in builtInSources) {
       if (appdata.appSettings.isComicSourceEnabled(source)) {
@@ -126,6 +207,18 @@ class ComicSource {
     await for (var entity in Directory(path).list()) {
       if (entity is File && entity.path.endsWith(".js")) {
         try {
+          final marker = File('${entity.path}.disabled');
+          if (await marker.exists()) {
+            final meta = jsonDecode(await marker.readAsString()) as Map;
+            final key = meta['key'] as String;
+            _disabled[key] = ComicSource.named(
+                name: meta['name'] as String,
+                key: key,
+                filePath: entity.absolute.path,
+                version: meta['version'] as String,
+                url: meta['url'] as String? ?? '');
+            continue;
+          }
           if ((await entity.stat()).size > ComicSourceParser.maxSourceBytes) {
             throw ComicSourceParseException("Source file exceeds 1 MiB limit");
           }

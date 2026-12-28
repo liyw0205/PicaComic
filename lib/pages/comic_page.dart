@@ -773,6 +773,12 @@ class _SourceCommentsPageState extends State<SourceCommentsPage> {
                   if (index == _comments!.length) {
                     if (_page < (maxPage ?? _page + 1)) {
                       if (_paginationError != null) {
+                        if (loginErrorHint(_paginationError!) != null) {
+                          return NetworkError(
+                              message: _paginationError!,
+                              withAppbar: false,
+                              retry: loadMore);
+                        }
                         return Center(
                           child: TextButton.icon(
                             onPressed: () {

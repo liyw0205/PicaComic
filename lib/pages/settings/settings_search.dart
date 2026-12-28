@@ -2,13 +2,13 @@ part of pica_settings;
 
 const settingsSearchCategories = [
   "浏览",
-  "漫画源",
+  "聚合源",
   "阅读",
   "外观",
   "本地收藏",
-  "数据管理",
-  "APP",
-  "网络",
+  "数据与下载",
+  "应用与安全",
+  "网络与调试",
   "关于",
 ];
 
@@ -59,45 +59,50 @@ class SettingsSearchEntry {
 
 final _settingsSearchIndex = <SettingsSearchEntry>[
   // Browse
-  const SettingsSearchEntry(title: "初始页面", category: 0),
-  const SettingsSearchEntry(title: "网络收藏页面", category: 0),
-  const SettingsSearchEntry(title: "探索页面", category: 0),
-  const SettingsSearchEntry(title: "分类页面", category: 0),
-  const SettingsSearchEntry(title: "漫画列表显示方式", category: 0),
-  const SettingsSearchEntry(title: "关键词屏蔽", category: 0, keywords: ["过滤"]),
-  const SettingsSearchEntry(title: "屏蔽女性向", category: 0, keywords: ["女性向标签"]),
-  const SettingsSearchEntry(title: "完全隐藏屏蔽的作品", category: 0),
-  const SettingsSearchEntry(title: "按阅读进度隐藏", category: 0, keywords: ["已读"]),
+  const SettingsSearchEntry(title: "初始页面", category: 0, section: '页面与列表'),
+  const SettingsSearchEntry(title: "网络收藏页面", category: 0, section: '页面与列表'),
+  const SettingsSearchEntry(title: "探索页面", category: 0, section: '页面与列表'),
+  const SettingsSearchEntry(title: "分类页面", category: 0, section: '页面与列表'),
+  const SettingsSearchEntry(title: "漫画列表显示方式", category: 0, section: '页面与列表'),
+  const SettingsSearchEntry(
+      title: "关键词屏蔽", category: 0, section: '内容筛选', keywords: ["过滤"]),
+  const SettingsSearchEntry(
+      title: "屏蔽女性向", category: 0, section: '内容筛选', keywords: ["女性向标签"]),
+  const SettingsSearchEntry(title: "完全隐藏屏蔽的作品", category: 0, section: '内容筛选'),
+  const SettingsSearchEntry(
+      title: "按阅读进度隐藏", category: 0, section: '内容筛选', keywords: ["已读"]),
   SettingsSearchEntry(
     title: "隐藏阈值",
     category: 0,
+    section: '内容筛选',
     keywords: ["阅读进度", "百分比"],
     isAvailable: () => ReadProgressFilter.instance.settings.enabled,
   ),
-  const SettingsSearchEntry(title: "检查剪切板中的链接", category: 0, keywords: ["剪贴板"]),
-  const SettingsSearchEntry(title: "默认搜索源", category: 0),
-  const SettingsSearchEntry(title: "启用侧边翻页栏", category: 0),
-  const SettingsSearchEntry(title: "自动添加语言筛选", category: 0),
-  const SettingsSearchEntry(title: "漫画块显示模式", category: 0),
-  const SettingsSearchEntry(title: "漫画块大小", category: 0),
-  const SettingsSearchEntry(title: "漫画块缩略图布局", category: 0),
-  const SettingsSearchEntry(title: "显示收藏状态", category: 0),
-  const SettingsSearchEntry(title: "显示阅读位置", category: 0),
-  const SettingsSearchEntry(title: "图片收藏大小", category: 0),
+  const SettingsSearchEntry(
+      title: "检查剪切板中的链接", category: 0, section: '搜索与链接', keywords: ["剪贴板"]),
+  const SettingsSearchEntry(title: "默认搜索源", category: 0, section: '搜索与链接'),
+  const SettingsSearchEntry(title: "启用侧边翻页栏", category: 0, section: '页面与列表'),
+  const SettingsSearchEntry(title: "自动添加语言筛选", category: 0, section: '搜索与链接'),
+  const SettingsSearchEntry(title: "漫画块显示模式", category: 0, section: '漫画块'),
+  const SettingsSearchEntry(title: "漫画块大小", category: 0, section: '漫画块'),
+  const SettingsSearchEntry(title: "漫画块缩略图布局", category: 0, section: '漫画块'),
+  const SettingsSearchEntry(title: "显示收藏状态", category: 0, section: '漫画块'),
+  const SettingsSearchEntry(title: "显示阅读位置", category: 0, section: '漫画块'),
+  const SettingsSearchEntry(title: "图片收藏大小", category: 0, section: '漫画块'),
 
   // Source enable switches are always visible; detailed controls follow the
   // source page's own enable conditions.
   const SettingsSearchEntry(
-      title: "添加漫画源", category: 1, keywords: ["URL", "导入源"]),
+      title: "添加聚合源", category: 1, keywords: ["URL", "导入源"]),
   const SettingsSearchEntry(
-      title: "选择文件", category: 1, section: "添加漫画源", keywords: ["导入源", "js"]),
-  const SettingsSearchEntry(title: "浏览列表", category: 1, section: "添加漫画源"),
+      title: "选择文件", category: 1, section: "添加聚合源", keywords: ["导入源", "js"]),
+  const SettingsSearchEntry(title: "在线源", category: 1, section: "添加聚合源"),
   for (final source in ComicSource.builtIn)
     SettingsSearchEntry(
       title: source.name,
       category: 1,
       id: source.key,
-      section: "内置漫画源",
+      section: "内置聚合源",
       keywords: [source.key],
       targetKey: ValueKey("settings-built-in-source-${source.key}"),
     ),
@@ -200,13 +205,6 @@ final _settingsSearchIndex = <SettingsSearchEntry>[
     isAvailable: () => appdata.appSettings.isComicSourceEnabled("nhentai"),
   ),
   SettingsSearchEntry(
-    title: "删除 cookie",
-    category: 1,
-    section: "nhentai",
-    keywords: ["清除 cookie", "登录"],
-    isAvailable: () => appdata.appSettings.isComicSourceEnabled("nhentai"),
-  ),
-  SettingsSearchEntry(
     title: "自动选择域名",
     category: 1,
     section: "禁漫天堂",
@@ -262,163 +260,220 @@ final _settingsSearchIndex = <SettingsSearchEntry>[
 
   // Reader
   const SettingsSearchEntry(
-      title: "图片翻译设置", category: 2, keywords: ["AI 翻译", "OCR"]),
-  const SettingsSearchEntry(title: "翻译库", category: 2, keywords: ["译文", "术语"]),
-  const SettingsSearchEntry(title: "译文显示", category: 2),
+      title: "图片翻译设置",
+      category: 2,
+      section: '图片翻译',
+      keywords: ["AI 翻译", "OCR"]),
+  const SettingsSearchEntry(
+      title: "翻译库", category: 2, section: '图片翻译', keywords: ["译文", "术语"]),
+  const SettingsSearchEntry(title: "译文显示", category: 2, section: '图片翻译'),
   SettingsSearchEntry(
     title: "翻译性能",
     category: 2,
+    section: '图片翻译',
     isAvailable: () => ReaderTranslationTasks.available,
   ),
   SettingsSearchEntry(
     title: "翻译任务",
     category: 2,
+    section: '图片翻译',
     isAvailable: () => ReaderTranslationTasks.available,
   ),
-  const SettingsSearchEntry(title: "阅读模式", category: 2, keywords: ["翻页"]),
-  const SettingsSearchEntry(title: "点按翻页", category: 2, keywords: ["手势"]),
-  const SettingsSearchEntry(title: "反转点按翻页", category: 2, keywords: ["手势"]),
+  const SettingsSearchEntry(
+      title: "阅读模式", category: 2, section: '翻页与手势', keywords: ["翻页"]),
+  const SettingsSearchEntry(
+      title: "点按翻页", category: 2, section: '翻页与手势', keywords: ["手势"]),
+  const SettingsSearchEntry(
+      title: "反转点按翻页", category: 2, section: '翻页与手势', keywords: ["手势"]),
   SettingsSearchEntry(
     title: "使用音量键翻页",
     category: 2,
+    section: '翻页与手势',
     keywords: ["音量键", "volume"],
     isAvailable: () => App.isAndroid,
   ),
-  const SettingsSearchEntry(title: "自动翻页时间间隔", category: 2, keywords: ["自动翻页"]),
-  const SettingsSearchEntry(title: "宽屏时显示控制按钮", category: 2),
+  const SettingsSearchEntry(
+      title: "自动翻页时间间隔", category: 2, section: '翻页与手势', keywords: ["自动翻页"]),
+  const SettingsSearchEntry(title: "宽屏时显示控制按钮", category: 2, section: '翻页与手势'),
   SettingsSearchEntry(
     title: "保持屏幕常亮",
     category: 2,
+    section: '屏幕与图片',
     keywords: ["屏幕", "awake"],
     isAvailable: () => App.isAndroid,
   ),
-  const SettingsSearchEntry(title: "深色模式下降低图片亮度", category: 2),
+  const SettingsSearchEntry(
+      title: "深色模式下降低图片亮度", category: 2, section: '屏幕与图片'),
   SettingsSearchEntry(
     title: "固定屏幕方向",
     category: 2,
+    section: '屏幕与图片',
     keywords: ["横屏", "竖屏", "旋转"],
     isAvailable: () => App.isAndroid,
   ),
   const SettingsSearchEntry(
-      title: "图片预加载", category: 2, keywords: ["缓存", "预读"]),
+      title: "图片预加载", category: 2, section: '屏幕与图片', keywords: ["缓存", "预读"]),
   const SettingsSearchEntry(
-      title: "双击缩放", category: 2, keywords: ["double tap", "zoom"]),
+      title: "双击缩放",
+      category: 2,
+      section: '翻页与手势',
+      keywords: ["double tap", "zoom"]),
   const SettingsSearchEntry(
-      title: "长按缩放", category: 2, keywords: ["long press", "zoom"]),
+      title: "长按缩放",
+      category: 2,
+      section: '翻页与手势',
+      keywords: ["long press", "zoom"]),
   const SettingsSearchEntry(
-      title: "显示页面信息", category: 2, keywords: ["页码", "页数"]),
-  const SettingsSearchEntry(title: "使用深色背景", category: 2),
+      title: "显示页面信息", category: 2, section: '屏幕与图片', keywords: ["页码", "页数"]),
+  const SettingsSearchEntry(title: "使用深色背景", category: 2, section: '屏幕与图片'),
 
   // Appearance
-  const SettingsSearchEntry(title: "首页历史样式", category: 3, keywords: ["历史记录"]),
+  const SettingsSearchEntry(
+      title: "语言", category: 3, section: '语言与界面', keywords: ["language"]),
+  const SettingsSearchEntry(
+      title: "首页历史样式", category: 3, section: '语言与界面', keywords: ["历史记录"]),
   const SettingsSearchEntry(
     title: "界面字体",
     category: 3,
+    section: '语言与界面',
     keywords: ["字体", "字型"],
     targetKey: ValueKey("settings-interface-font"),
   ),
-  const SettingsSearchEntry(title: "主题选择", category: 3, keywords: ["颜色"]),
-  const SettingsSearchEntry(title: "深色模式", category: 3, keywords: ["夜间模式"]),
+  const SettingsSearchEntry(
+      title: "主题选择", category: 3, section: '主题与显示', keywords: ["颜色"]),
+  const SettingsSearchEntry(
+      title: "深色模式", category: 3, section: '主题与显示', keywords: ["夜间模式"]),
   SettingsSearchEntry(
     title: "纯黑色模式",
     category: 3,
+    section: '主题与显示',
     isAvailable: () =>
         appdata.settings[32] == "0" || appdata.settings[32] == "2",
   ),
   SettingsSearchEntry(
     title: "高刷新率模式",
     category: 3,
+    section: '主题与显示',
     keywords: ["刷新率"],
     isAvailable: () => App.isAndroid,
   ),
 
   // Local favorites
-  const SettingsSearchEntry(title: "快速收藏", category: 4),
-  const SettingsSearchEntry(title: "新收藏添加至", category: 4, keywords: ["收藏排序"]),
-  const SettingsSearchEntry(title: "阅读后移动本地收藏至", category: 4),
-  const SettingsSearchEntry(title: "点击漫画时", category: 4),
-  const SettingsSearchEntry(title: "下拉更新拉取页数", category: 4),
-
-  // Data management (above APP)
-  const SettingsSearchEntry(title: "WebDAV 数据同步", category: 5, keywords: ["数据同步", "WebDAV", "备份"]),
-  const SettingsSearchEntry(title: "导出用户数据", category: 5),
-  const SettingsSearchEntry(title: "导入用户数据", category: 5),
-  const SettingsSearchEntry(title: "删除所有数据", category: 5),
-
-  // App
+  const SettingsSearchEntry(title: "快速收藏", category: 4, section: '收藏与排序'),
   const SettingsSearchEntry(
-      title: "Logs", category: 6, keywords: ["日志", "log"]),
+      title: "新收藏添加至", category: 4, section: '收藏与排序', keywords: ["收藏排序"]),
+  const SettingsSearchEntry(title: "阅读后移动本地收藏至", category: 4, section: '收藏与排序'),
+  const SettingsSearchEntry(title: "点击漫画时", category: 4, section: '打开与更新'),
+  const SettingsSearchEntry(title: "下拉更新拉取页数", category: 4, section: '打开与更新'),
+
+  // Data and downloads
   const SettingsSearchEntry(
-    title: "MCP 调试",
-    category: 6,
-    keywords: ["mcp", "webview", "调试", "开发者"],
-    targetKey: Key("mcp-debug-setting"),
-  ),
-  const SettingsSearchEntry(title: "检查更新", category: 6, keywords: ["版本"]),
-  const SettingsSearchEntry(title: "版本历史", category: 6, keywords: ["更新日志"]),
-  const SettingsSearchEntry(title: "启动时检查更新", category: 6),
+      title: "WebDAV 数据同步",
+      category: 5,
+      section: '备份与同步',
+      keywords: ["数据同步", "WebDAV", "备份"]),
+  const SettingsSearchEntry(title: "导出用户数据", category: 5, section: '备份与同步'),
+  const SettingsSearchEntry(title: "导入用户数据", category: 5, section: '备份与同步'),
   const SettingsSearchEntry(
     title: '应用文件',
-    category: 6,
-    section: '数据',
+    category: 5,
+    section: '文件与缓存',
     keywords: ['文件管理', '目录', '占用统计', '存储', 'files', 'storage'],
   ),
   const SettingsSearchEntry(
     title: "自动保存评论",
-    category: 6,
+    category: 5,
+    section: '文件与缓存',
     keywords: ["已加载评论", "离线评论", "评论快照"],
   ),
+  const SettingsSearchEntry(
+      title: "缓存大小限制", category: 5, section: '文件与缓存', keywords: ["缓存"]),
+  const SettingsSearchEntry(title: "清除缓存", category: 5, section: '文件与缓存'),
   SettingsSearchEntry(
     title: "设置下载目录",
-    category: 6,
+    category: 5,
+    section: '下载与队列',
     isAvailable: () => App.isDesktop || App.isAndroid,
   ),
-  const SettingsSearchEntry(title: "缓存大小限制", category: 6, keywords: ["缓存"]),
-  const SettingsSearchEntry(title: "清除缓存", category: 6),
-  SettingsSearchEntry(
-      title: "清理下载残留", category: 6, keywords: ["分片", "临时文件", "残留"]),
-  SettingsSearchEntry(
-      title: "仅在 Wi-Fi 下下载", category: 6, keywords: ["Wi-Fi", "流量", "网络"]),
-  SettingsSearchEntry(
-      title: "单个下载失败不暂停队列", category: 6, keywords: ["下载失败", "继续下载", "队列"]),
+  const SettingsSearchEntry(
+      title: "下载并行", category: 5, section: '下载与队列', keywords: ["并发", "线程"]),
+  const SettingsSearchEntry(
+      title: "仅在 Wi-Fi 下下载",
+      category: 5,
+      section: '下载与队列',
+      keywords: ["Wi-Fi", "流量", "网络"]),
+  const SettingsSearchEntry(
+      title: "单个下载失败不暂停队列",
+      category: 5,
+      section: '下载与队列',
+      keywords: ["下载失败", "继续下载", "队列"]),
+  const SettingsSearchEntry(
+      title: "清理下载残留",
+      category: 5,
+      section: '下载与队列',
+      keywords: ["分片", "临时文件", "残留"]),
+  const SettingsSearchEntry(title: "删除所有数据", category: 5, section: '危险操作'),
+
+  // App and security
+  const SettingsSearchEntry(
+      title: "检查更新", category: 6, section: '应用更新', keywords: ["版本"]),
+  const SettingsSearchEntry(
+      title: "版本历史", category: 6, section: '应用更新', keywords: ["更新日志"]),
+  const SettingsSearchEntry(title: "启动时检查更新", category: 6, section: '应用更新'),
   SettingsSearchEntry(
     title: "阻止屏幕截图",
     category: 6,
+    section: '隐私与安全',
     isAvailable: () => App.isAndroid,
   ),
   const SettingsSearchEntry(
-      title: "需要身份验证", category: 6, keywords: ["生物识别", "密码"]),
-  const SettingsSearchEntry(title: "语言", category: 6, keywords: ["language"]),
-  const SettingsSearchEntry(title: "下载并行", category: 6, keywords: ["并发", "线程"]),
+      title: "需要身份验证", category: 6, section: '隐私与安全', keywords: ["生物识别", "密码"]),
   SettingsSearchEntry(
     title: "应用链接",
     category: 6,
+    section: '系统集成',
     isAvailable: () => App.isAndroid,
-  ),
-  SettingsSearchEntry(
-    title: "Debug",
-    category: 6,
-    keywords: ["调试"],
-    isAvailable: () => kDebugMode,
   ),
 
   // Network
   const SettingsSearchEntry(
-      title: "设置代理", category: 7, keywords: ["HTTP", "SOCKS5"]),
+      title: "设置代理",
+      category: 7,
+      section: '网络代理',
+      keywords: ["HTTP", "SOCKS5"]),
   const SettingsSearchEntry(
-      title: "源健康自检", category: 7, keywords: ["检测", "视频源"]),
+      title: "VPN自动切换", category: 7, section: '网络代理', keywords: ["代理", "VPN"]),
   const SettingsSearchEntry(
-      title: "VPN自动切换", category: 7, keywords: ["代理", "VPN"]),
+      title: "启用", category: 7, section: '域名映射', keywords: ["hosts"]),
   const SettingsSearchEntry(
-      title: "启用", category: 7, section: "Hosts", keywords: ["hosts"]),
+      title: "规则", category: 7, section: '域名映射', keywords: ["hosts", "rule"]),
   const SettingsSearchEntry(
-      title: "规则", category: 7, section: "Hosts", keywords: ["hosts", "rule"]),
+      title: "源健康自检", category: 7, section: '诊断与调试', keywords: ["检测", "视频源"]),
+  const SettingsSearchEntry(
+      title: "应用日志", category: 7, section: '诊断与调试', keywords: ["日志", "log"]),
+  const SettingsSearchEntry(
+    title: "MCP 调试",
+    category: 7,
+    section: '诊断与调试',
+    keywords: ["mcp", "webview", "调试", "开发者"],
+    targetKey: Key("mcp-debug-setting"),
+  ),
+  SettingsSearchEntry(
+    title: "开发者工具",
+    category: 7,
+    section: '诊断与调试',
+    keywords: ["调试", "debug"],
+    isAvailable: () => kDebugMode,
+  ),
 
   // About
   const SettingsSearchEntry(
-      title: "项目地址", category: 8, keywords: ["GitHub", "源码"]),
+      title: "项目地址", category: 8, section: '项目与反馈', keywords: ["GitHub", "源码"]),
   const SettingsSearchEntry(
-      title: "问题反馈 (Github)", category: 8, keywords: ["issue", "反馈"]),
+      title: "问题反馈 (Github)",
+      category: 8,
+      section: '项目与反馈',
+      keywords: ["issue", "反馈"]),
 ];
 
 @visibleForTesting
@@ -504,16 +559,16 @@ BuildContext? findSettingsSearchTarget(
 }
 
 List<SettingsSearchEntry> _customSourceSearchEntries() => [
-      for (final source
-          in ComicSource.sources.where((source) => !source.isBuiltIn))
+      for (final source in ComicSource.customSources)
         SettingsSearchEntry(
           title: source.name,
           category: 1,
           id: source.key,
-          section: "自定义漫画源",
+          section: "自定义聚合源",
           keywords: [source.key, source.version],
           targetKey: ValueKey("settings-custom-source-${source.key}"),
-          isAvailable: () => identical(ComicSource.find(source.key), source),
+          isAvailable: () =>
+              identical(ComicSource.installed(source.key), source),
         ),
     ];
 

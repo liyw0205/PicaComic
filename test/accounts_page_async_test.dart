@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/accounts_page.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -54,6 +55,60 @@ void main() {
   late List<ComicSource> previousSources;
   setUp(() => previousSources = ComicSource.sources);
   tearDown(() => ComicSource.sources = previousSources);
+
+  testWidgets(
+      'login hints link to accounts without translating unrelated errors',
+      (tester) async {
+    ComicSource.sources = [];
+    await tester.pumpWidget(const MaterialApp(
+        home: OverlayWidget(Scaffold(
+            body: NetworkError(message: '  NOT  login ', withAppbar: false)))));
+    expect(find.text('未登录，请先在「账号管理」登录该来源'), findsOneWidget);
+    await tester.tap(find.text('去账号管理登录'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AccountsPage), findsOneWidget);
+    showToast(message: 'Exception: Login expired and re-login failed');
+    showToast(message: 'Login service unavailable');
+    await tester.pump();
+    expect(find.text('登录已过期且自动重新登录失败，请前往「账号管理」重新登录'), findsOneWidget);
+    expect(find.text('Login service unavailable'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
+    await clearAccounts(tester);
+  });
+
+  testWidgets(
+      'account popup scopes challenges to its visible group and restores the parent',
+      (tester) async {
+    final center = CloudflareChallengeCenter.instance;
+    ComicSource.sources = [
+      for (final key in ['nhentai', 'hanime'])
+        ComicSource.named(
+            name: key,
+            key: key,
+            filePath: 'built-in',
+            account: AccountConfig.named(logout: () {}))
+    ];
+    for (final url in [
+      'https://nhentai.net',
+      'https://hanime1.me',
+      'https://missav.ai'
+    ]) {
+      center.enqueue(CloudflareException(url));
+      addTearDown(() => center.complete(url));
+    }
+    await tester
+        .pumpWidget(const MaterialApp(home: Scaffold(body: Text('parent'))));
+    final parent = tester.element(find.text('parent'));
+    showPopUpWidget(parent, const AccountsPage());
+    await tester.pumpAndSettle();
+    expect(center.visiblePending.map((c) => c.sourceKey), ['nhentai']);
+    await tester.tap(find.text('视频账号'));
+    await tester.pumpAndSettle();
+    expect(center.visiblePending.map((c) => c.sourceKey), ['hanime']);
+    Navigator.of(parent).pop();
+    await tester.pumpAndSettle();
+    expect(center.visiblePending, isEmpty);
+  });
 
   testWidgets('MissAV distinguishes logged-in state from the web login action',
       (tester) async {

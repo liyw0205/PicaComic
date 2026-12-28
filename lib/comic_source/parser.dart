@@ -30,10 +30,14 @@ class ComicSourceParser {
 
   String? _name;
 
-  Future<ComicSource> createAndParse(String js, String fileName) async {
+  Future<ComicSource> createAndParse(String js, String fileName,
+      {String? expectedKey}) async {
     js = normalizeSource(js);
     validateSourceSize(js);
-    if (!fileName.endsWith("js")) {
+    if (fileName.isEmpty || fileName.contains(RegExp(r'[/\\]'))) {
+      throw ComicSourceParseException('文件名无效');
+    }
+    if (!fileName.endsWith(".js")) {
       fileName = "$fileName.js";
     }
     var file = File("${App.dataPath}/comic_source/$fileName");
@@ -46,14 +50,15 @@ class ComicSourceParser {
     }
     await writeTextFileAtomically(file, js);
     try {
-      return await parse(js, file.path);
+      return await parse(js, file.path, expectedKey: expectedKey);
     } catch (e) {
       await file.delete();
       rethrow;
     }
   }
 
-  Future<ComicSource> parse(String js, String filePath) async {
+  Future<ComicSource> parse(String js, String filePath,
+      {String? expectedKey}) async {
     _key = null;
     _name = null;
     js = normalizeSource(js);
@@ -91,6 +96,14 @@ class ComicSourceParser {
           throw ComicSourceParseException(
               "minAppVersion $minAppVersion is required");
         }
+      }
+      if (expectedKey != null && key != expectedKey) {
+        throw ComicSourceParseException('来源标识不匹配');
+      }
+      if (ComicSource.builtIn.any((s) => s.key == key) ||
+          (ComicSource._disabled.containsKey(key) &&
+              ComicSource._disabled[key]?.filePath != filePath)) {
+        throw ComicSourceParseException('该来源已安装');
       }
       for (var source in ComicSource.sources) {
         if (source.key == key) {

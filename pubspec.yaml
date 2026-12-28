@@ -99,6 +99,7 @@ dependencies:
       url: https://github.com/venera-app/flutter_inappwebview
       path: flutter_inappwebview
       ref: 3ef899b
+  flutter_markdown_plus: ^1.2.0
 
 dev_dependencies:
   flutter_test:
