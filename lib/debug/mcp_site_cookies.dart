@@ -177,21 +177,26 @@ class NativeMcpCookieStore implements McpCookieStore {
   @override
   Future<void> writeCookies(List<McpCookieRecord> cookies) async {
     final manager = web.CookieManager.instance();
-    for (final c in cookies) {
-      if (c.isExpired() || c.value.isEmpty) continue;
-      final path = c.path.startsWith('/') ? c.path : '/';
-      await manager
-          .setCookie(
-            url: web.WebUri('https://${c.bareDomain}$path'),
-            name: c.name,
-            value: c.value,
-            path: path,
-            domain: c.domain.startsWith('.') ? c.domain : c.bareDomain,
-            expiresDate: c.expiresDate,
-            isSecure: c.isSecure,
-            isHttpOnly: c.isHttpOnly,
-          )
-          .timeout(_timeout);
+    final eligible = cookies
+        .where((c) => !c.isExpired() && c.value.isNotEmpty)
+        .toList(growable: false);
+    for (var i = 0; i < eligible.length; i += 6) {
+      await Future.wait([
+        for (final c in eligible.skip(i).take(6))
+          manager
+              .setCookie(
+                url: web.WebUri(
+                    'https://${c.bareDomain}${c.path.startsWith('/') ? c.path : '/'}'),
+                name: c.name,
+                value: c.value,
+                path: c.path.startsWith('/') ? c.path : '/',
+                domain: c.domain.startsWith('.') ? c.domain : c.bareDomain,
+                expiresDate: c.expiresDate,
+                isSecure: c.isSecure,
+                isHttpOnly: c.isHttpOnly,
+              )
+              .timeout(_timeout),
+      ]);
     }
     await _flush(manager);
   }
@@ -199,19 +204,24 @@ class NativeMcpCookieStore implements McpCookieStore {
   @override
   Future<void> removeCookies(List<McpCookieRecord> cookies) async {
     final manager = web.CookieManager.instance();
-    for (final c in cookies) {
-      if (c.isCloudflare) continue;
-      final path = c.path.startsWith('/') ? c.path : '/';
-      try {
-        await manager
-            .deleteCookie(
-              url: web.WebUri('https://${c.bareDomain}$path'),
-              name: c.name,
-              path: path,
-              domain: c.domain.startsWith('.') ? c.domain : c.bareDomain,
-            )
-            .timeout(const Duration(seconds: 3));
-      } catch (_) {}
+    final eligible = cookies.where((c) => !c.isCloudflare).toList();
+    for (var i = 0; i < eligible.length; i += 6) {
+      await Future.wait([
+        for (final c in eligible.skip(i).take(6))
+          () async {
+            final path = c.path.startsWith('/') ? c.path : '/';
+            try {
+              await manager
+                  .deleteCookie(
+                    url: web.WebUri('https://${c.bareDomain}$path'),
+                    name: c.name,
+                    path: path,
+                    domain: c.domain.startsWith('.') ? c.domain : c.bareDomain,
+                  )
+                  .timeout(const Duration(seconds: 3));
+            } catch (_) {}
+          }(),
+      ]);
     }
     await _flush(manager);
   }
@@ -253,6 +263,10 @@ class McpSiteCookieController extends ChangeNotifier {
   final sessionEpoch = ValueNotifier<int>(0);
   final _snapshots = <String, List<McpCookieRecord>>{};
   final _enabled = <String>{};
+  Future<void> _ready = Future<void>.value();
+
+  /// Completes after the current startup snapshot and WebView cleanup finish.
+  Future<void> get ready => _ready;
 
   Set<String> get enabledSources => Set.unmodifiable(_enabled);
 
@@ -283,7 +297,14 @@ class McpSiteCookieController extends ChangeNotifier {
     return merged.values.toList();
   }
 
-  Future<void> resetForMcpStart() async {
+  Future<void> resetForMcpStart() {
+    return _ready =
+        _ready.then((_) => _resetForMcpStart()).catchError((Object error) {
+      Log.warning('MCP', 'Reset WebView data on start failed: $error');
+    });
+  }
+
+  Future<void> _resetForMcpStart() async {
     final sources = loggedInAccountSources();
     final allSuffixes = <String>{
       for (final s in sources) ...mcpSourceHostSuffixes(s)
@@ -312,14 +333,12 @@ class McpSiteCookieController extends ChangeNotifier {
   }
 
   Future<Res<bool>> setSourceEnabled(ComicSource source, bool enabled) async {
+    await ready;
     final suffixes = mcpSourceHostSuffixes(source);
     if (enabled) {
-      var records = _snapshots[source.key] ?? const <McpCookieRecord>[];
-      if (records.isEmpty) {
-        records = await _collectRecords(suffixes);
-        if (records.isNotEmpty) _snapshots[source.key] = records;
-      }
-      records = records.where((c) => !c.isExpired()).toList();
+      final snapshot =
+          _snapshots[source.key] ??= await _collectRecords(suffixes);
+      final records = snapshot.where((c) => !c.isExpired()).toList();
       if (records.isEmpty) {
         return const Res.error('未找到该站点的登录 Cookie，请确认它仍处于登录状态');
       }
@@ -350,6 +369,7 @@ class McpSiteCookieController extends ChangeNotifier {
   }
 
   Future<List<String>> applyForUrl(String url, bool useLoggedInData) async {
+    await ready;
     final uri = Uri.tryParse(url.trim());
     final host = uri?.host.toLowerCase() ?? '';
     if (host.isEmpty) return const [];

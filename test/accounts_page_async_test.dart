@@ -43,6 +43,25 @@ Future<void> showAccounts(WidgetTester tester, ComicSource source) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> openActions(WidgetTester tester) async {
+  await tester.pumpAndSettle();
+  for (final title in [
+    '重新登录',
+    '退出登录',
+    '登录',
+    '网页登录',
+    '重新网页登录',
+    '更换 Cookie',
+    'Cookie 登录'
+  ]) {
+    expect(find.widgetWithText(ListTile, title), findsNothing);
+  }
+  await tester
+      .tap(find.byKey(Key('account-card-${ComicSource.sources.single.key}')));
+  await tester.pumpAndSettle();
+  expect(find.byType(BottomSheet), findsOneWidget);
+}
+
 Future<void> clearAccounts(WidgetTester tester) async {
   hideAllMessages();
   await tester.pumpWidget(const SizedBox.shrink());
@@ -120,6 +139,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('已登录'), findsOneWidget);
     expect(find.text('登录状态'), findsOneWidget);
+    await openActions(tester);
     expect(find.text('重新网页登录'), findsOneWidget);
     expect(find.text('更换 Cookie'), findsOneWidget);
     expect(find.text('退出登录'), findsOneWidget);
@@ -129,6 +149,7 @@ void main() {
     await showAccounts(tester, built_in.missav);
     await tester.tap(find.text('视频账号'));
     await tester.pumpAndSettle();
+    await openActions(tester);
     expect(find.text('网页登录'), findsOneWidget);
     expect(find.text('Cookie 登录'), findsOneWidget);
     expect(find.text('已登录'), findsNothing);
@@ -154,11 +175,15 @@ void main() {
             loginStateChanges: changes));
     await showAccounts(tester, source);
     expect(checks, 1);
+    await openActions(tester);
     expect(find.text('退出登录'), findsOneWidget);
     source.data.remove('account');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     changes.value++;
     await tester.pump();
     expect(find.text('退出登录'), findsNothing);
+    expect(find.text('未登录，点击登录'), findsOneWidget);
     await clearAccounts(tester);
     expect(changes.observed, false);
     changes.dispose();
@@ -177,10 +202,12 @@ void main() {
         throw StateError('login failed');
       }));
 
+      await openActions(tester);
       await tester.tap(find.text('重新登录'));
       await tester.pump();
       expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(find.text('网络错误'), findsOneWidget);
+      await openActions(tester);
       await tester.tap(find.text('重新登录'));
       await tester.pump();
       expect(calls, 2);
@@ -199,6 +226,7 @@ void main() {
       calls++;
       return calls == 1 ? pending.future : Future.value(const Res(true));
     }));
+    await openActions(tester);
     await tester.tap(find.text('重新登录'));
     await tester.tap(find.text('重新登录'));
     await tester.pump();
@@ -209,6 +237,7 @@ void main() {
     await tester.pump();
     expect(find.text('Rejected'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
+    await openActions(tester);
     await tester.tap(find.text('重新登录'));
     await tester.pump();
     expect(calls, 2);
@@ -221,12 +250,14 @@ void main() {
         (tester) async {
       final pending = Completer<Res<bool>>();
       await showAccounts(tester, accountSource((_, __) => pending.future));
+      await openActions(tester);
       await tester.tap(find.text('重新登录'));
       await tester.pump();
       await tester.pumpWidget(const SizedBox.shrink());
 
       final current = Completer<Res<bool>>();
       await showAccounts(tester, accountSource((_, __) => current.future));
+      await openActions(tester);
       await tester.tap(find.text('重新登录'));
       await tester.pump();
       if (throws) {
@@ -258,6 +289,7 @@ void main() {
     })
       ..data['account'] = ['user'];
     await showAccounts(tester, source);
+    await openActions(tester);
     await tester.tap(find.text('重新登录'));
     await tester.pump();
     expect(calls, 0);
@@ -268,6 +300,7 @@ void main() {
 
   testWidgets('web-only accounts have no relogin action', (tester) async {
     await showAccounts(tester, accountSource(null));
+    await openActions(tester);
     expect(find.text('重新登录'), findsNothing);
     expect(find.text('退出登录'), findsOneWidget);
     await clearAccounts(tester);
@@ -283,6 +316,7 @@ void main() {
     })
       ..data['account'] = 'web';
     await showAccounts(tester, source);
+    await openActions(tester);
     await tester.tap(find.text('退出登录'));
     await tester.tap(find.text('退出登录'));
     await tester.pump();
@@ -305,12 +339,14 @@ void main() {
     })
       ..data['account'] = 'web';
     await showAccounts(tester, source);
+    await openActions(tester);
     await tester.tap(find.text('退出登录'));
     await tester.pump();
     expect(source.isLogin, isTrue);
     expect(source.saves, 0);
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(find.text('退出登录失败：StateError'), findsOneWidget);
+    await openActions(tester);
     await tester.tap(find.text('退出登录'));
     await tester.pump();
     expect(calls, 2);
@@ -346,6 +382,7 @@ void main() {
     );
     await showAccounts(tester, source);
 
+    await openActions(tester);
     expect(find.text('登录'), findsOneWidget);
     expect(find.text('网页登录'), findsOneWidget);
     await tester.tap(find.text('网页登录'));
@@ -380,6 +417,7 @@ void main() {
     )..data['account'] = 'web';
     await showAccounts(tester, source);
 
+    await openActions(tester);
     expect(find.text('网页登录'), findsOneWidget);
     expect(find.text('重新登录'), findsNothing);
     expect(find.text('退出登录'), findsOneWidget);

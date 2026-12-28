@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/comic_source/built_in/ehentai.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
@@ -12,6 +13,7 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/eh_network/account_cookies.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
+import 'package:pica_comic/pages/accounts_page.dart';
 import 'package:pica_comic/pages/ehentai/accounts.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -37,8 +39,7 @@ void main() {
           ?.value ??
       '';
 
-  Future<void> showCookies(WidgetTester tester,
-      {bool inline = false, double scale = 1}) async {
+  Future<void> showCookies(WidgetTester tester, {double scale = 1}) async {
     await tester.pumpWidget(MaterialApp(
       theme: ThemeData(splashFactory: NoSplash.splashFactory),
       builder: (context, child) => MediaQuery(
@@ -46,18 +47,27 @@ void main() {
             .copyWith(textScaler: TextScaler.linear(scale)),
         child: child!,
       ),
-      home: inline
-          ? Scaffold(
-              body: SingleChildScrollView(
-                child: Builder(
-                  builder: (context) =>
-                      ehentai.account!.infoItems[1].builder!(context),
-                ),
-              ),
-            )
-          : const CookieManagementPage(),
+      home: const CookieManagementPage(),
     ));
     await tester.pumpAndSettle();
+  }
+
+  Future<void> openCookieManagementFromAccounts(WidgetTester tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
+      home: const OverlayWidget(AccountsPage()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(CookieManagementView), findsNothing);
+    expect(find.byType(ExpansionTile), findsNothing);
+    await tester.tap(find.byKey(const Key('account-card-ehentai')));
+    await tester.pumpAndSettle();
+    final entry = find.byKey(const Key('account-cookies-ehentai'));
+    expect(entry, findsOneWidget);
+    await tester.ensureVisible(entry);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.byType(CookieManagementPage), findsOneWidget);
   }
 
   Future<void> edit(WidgetTester tester, String value) async {
@@ -160,10 +170,7 @@ void main() {
 
   testWidgets('the real account entry opens an independent management page',
       (tester) async {
-    await showCookies(tester, inline: true);
-    await tester.tap(find.byIcon(Icons.open_in_new));
-    await tester.pumpAndSettle();
-    expect(find.byType(CookieManagementPage), findsOneWidget);
+    await openCookieManagementFromAccounts(tester);
     expect(find.text('e-hentai.org'), findsOneWidget);
     expect(find.text('********'), findsNWidgets(3));
     expect(find.text('fixture-hash'), findsNothing);
@@ -189,9 +196,7 @@ void main() {
 
   testWidgets('refresh and reentry read the database instead of stale memory',
       (tester) async {
-    await showCookies(tester, inline: true);
-    await tester.tap(find.byIcon(Icons.open_in_new));
-    await tester.pumpAndSettle();
+    await openCookieManagementFromAccounts(tester);
     jar.saveFromResponse(Uri.https('e-hentai.org'), [
       Cookie('igneous', 'fresh-igneous'),
     ]);
@@ -206,8 +211,7 @@ void main() {
     jar.saveFromResponse(Uri.https('e-hentai.org'), [
       Cookie('igneous', 'reentry-igneous'),
     ]);
-    await tester.tap(find.byIcon(Icons.open_in_new));
-    await tester.pumpAndSettle();
+    await openCookieManagementFromAccounts(tester);
     await tester.tap(find.byKey(const ValueKey('eh-cookie-show-igneous')));
     await tester.pump();
     expect(find.text('reentry-igneous'), findsOneWidget);

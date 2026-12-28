@@ -9,6 +9,7 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/network_logging.dart';
+import 'package:pica_comic/pages/ehentai/accounts.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
@@ -16,7 +17,6 @@ class AccountsPageLogic extends StateController {
   int group = 0;
   final _reLogin = <String, bool>{};
   final _loginAction = <String, bool>{};
-  final _loginActionId = <String, String>{};
   final _logout = <String, bool>{};
   final _accountListeners = <(Listenable, VoidCallback)>[];
 
@@ -95,16 +95,14 @@ class AccountsPage extends StatelessWidget {
     BuildContext context,
     ComicSource source,
     AccountsPageLogic controller,
-    Future<void> Function() action, {
-    required String id,
-  }) async {
+    Future<void> Function() action,
+  ) async {
     if (controller.isDisposed ||
         controller._loginAction[source.key] == true ||
         controller._logout[source.key] == true) {
       return;
     }
     controller._loginAction[source.key] = true;
-    controller._loginActionId[source.key] = id;
     controller.update();
     try {
       await action();
@@ -115,7 +113,6 @@ class AccountsPage extends StatelessWidget {
       }
     } finally {
       controller._loginAction.remove(source.key);
-      controller._loginActionId.remove(source.key);
       _refreshAccountUi(controller);
     }
   }
@@ -135,8 +132,9 @@ class AccountsPage extends StatelessWidget {
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (sheetContext) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -150,6 +148,7 @@ class AccountsPage extends StatelessWidget {
                 controller,
                 closeContext: sheetContext,
               ),
+              ..._cookieManagementTiles(context, source, sheetContext),
             ],
           ),
         ),
@@ -157,18 +156,36 @@ class AccountsPage extends StatelessWidget {
     );
   }
 
+  Iterable<Widget> _cookieManagementTiles(
+    BuildContext context,
+    ComicSource source,
+    BuildContext sheetContext,
+  ) sync* {
+    if (source.key != 'ehentai') return;
+    yield ListTile(
+      key: Key('account-cookies-${source.key}'),
+      leading: const Icon(Icons.cookie_outlined),
+      title: Text('Cookie 管理'.tl),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () async {
+        if (ModalRoute.of(sheetContext)?.isCurrent != true) return;
+        Navigator.pop(sheetContext);
+        await context.to(() => const CookieManagementPage());
+      },
+    );
+  }
+
   List<Widget> _loginTiles(
     BuildContext context,
     ComicSource source,
     AccountsPageLogic controller, {
-    BuildContext? closeContext,
+    required BuildContext closeContext,
   }) {
     final account = source.account!;
     final logged = source.isLogin;
-    final loadingId = controller._loginActionId[source.key];
     final tiles = <Widget>[];
     void closeSheet() {
-      if (closeContext != null && Navigator.of(closeContext).canPop()) {
+      if (ModalRoute.of(closeContext)?.isCurrent == true) {
         Navigator.of(closeContext).pop();
       }
     }
@@ -178,12 +195,7 @@ class AccountsPage extends StatelessWidget {
         key: Key('account-login-${source.key}'),
         leading: const Icon(Icons.login),
         title: Text('登录'.tl),
-        trailing: loadingId == 'password'
-            ? const SizedBox.square(
-                dimension: 24,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.chevron_right),
+        trailing: const Icon(Icons.chevron_right),
         onTap: () {
           closeSheet();
           unawaited(_runLoginEntry(
@@ -203,24 +215,17 @@ class AccountsPage extends StatelessWidget {
                 );
               }
             },
-            id: 'password',
           ));
         },
       ));
     }
     for (final action in account.loginActions) {
-      final id = 'action:${action.title}';
       tiles.add(ListTile(
         key: Key('account-login-${source.key}-${action.title}'),
         leading: Icon(action.icon ?? Icons.public),
         title: Text(
             (logged ? action.loggedInTitle ?? action.title : action.title).tl),
-        trailing: loadingId == id
-            ? const SizedBox.square(
-                dimension: 24,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.chevron_right),
+        trailing: const Icon(Icons.chevron_right),
         onTap: () {
           closeSheet();
           unawaited(_runLoginEntry(
@@ -228,7 +233,6 @@ class AccountsPage extends StatelessWidget {
             source,
             controller,
             () => action.onLogin(context),
-            id: id,
           ));
         },
       ));
@@ -365,9 +369,11 @@ class AccountsPage extends StatelessWidget {
       ));
     }
     actions.add(ListTile(
+      key: Key('account-logout-${source.key}'),
       leading: Icon(Icons.logout, color: Theme.of(context).colorScheme.error),
       title: Text('退出登录'.tl),
       onTap: () {
+        if (controller._logout[source.key] == true) return;
         Navigator.pop(context);
         unawaited(_logoutSource(context, source, controller));
       },
@@ -375,9 +381,31 @@ class AccountsPage extends StatelessWidget {
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
-      builder: (_) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: actions),
-      ),
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        final methods = [
+          ..._reloginTiles(context, source, controller, sheetContext),
+          ..._loginTiles(context, source, controller,
+              closeContext: sheetContext),
+          ..._cookieManagementTiles(context, source, sheetContext),
+        ];
+        return SafeArea(
+            child: SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            ListTile(
+                title: Text(source.name.tl),
+                subtitle: Text(_accountSummary(source))),
+            if (methods.isNotEmpty) ...[
+              const Divider(),
+              Text('登录方式'.tl, style: Theme.of(context).textTheme.titleSmall),
+              ...methods,
+            ],
+            const Divider(),
+            ...actions,
+          ]),
+        ));
+      },
     );
   }
 
@@ -422,14 +450,14 @@ class AccountsPage extends StatelessWidget {
     }
   }
 
-  Iterable<Widget> _onlineTiles(
+  Iterable<Widget> _reloginTiles(
     BuildContext context,
     ComicSource source,
     AccountsPageLogic controller,
+    BuildContext sheetContext,
   ) sync* {
     final account = source.account!;
     final login = account.login;
-    final loadingReLogin = controller._reLogin[source.key] == true;
     if (account.allowReLogin &&
         login != null &&
         source.data['account'] is! String &&
@@ -439,28 +467,13 @@ class AccountsPage extends StatelessWidget {
         leading: const Icon(Icons.refresh),
         title: Text('重新登录'.tl),
         subtitle: Text('如果登录失效点击此处'.tl),
-        trailing: loadingReLogin
-            ? const SizedBox.square(
-                dimension: 24,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : null,
-        onTap: () => unawaited(_relogin(context, source, controller)),
+        onTap: () {
+          if (ModalRoute.of(sheetContext)?.isCurrent != true) return;
+          Navigator.pop(sheetContext);
+          unawaited(_relogin(context, source, controller));
+        },
       );
     }
-    final loadingLogout = controller._logout[source.key] == true;
-    yield ListTile(
-      key: Key('account-logout-${source.key}'),
-      leading: Icon(Icons.logout, color: Theme.of(context).colorScheme.error),
-      title: Text('退出登录'.tl),
-      trailing: loadingLogout
-          ? const SizedBox.square(
-              dimension: 24,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : null,
-      onTap: () => unawaited(_logoutSource(context, source, controller)),
-    );
   }
 
   @override
@@ -567,16 +580,19 @@ class AccountsPage extends StatelessWidget {
                         ],
                       ),
                     ),
-                    Icon(
-                      logged ? Icons.more_horiz : Icons.login,
-                      color: colors.onSurfaceVariant,
-                    ),
+                    if (loading)
+                      const SizedBox.square(
+                          dimension: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                    else
+                      Icon(
+                        logged ? Icons.more_horiz : Icons.login,
+                        color: colors.onSurfaceVariant,
+                      ),
                   ]),
                 ),
               ),
               if (logged) ..._accountInfoWidgets(context, element),
-              ..._loginTiles(context, element, controller),
-              if (logged) ..._onlineTiles(context, element, controller),
               const SizedBox(height: 4),
             ],
           ),

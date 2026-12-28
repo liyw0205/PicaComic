@@ -21,6 +21,7 @@ class McpWebViewPage extends StatefulWidget {
   static Route<void>? _activeRoute;
 
   static Future<void> open({String? initialUrl}) async {
+    await McpSiteCookieController.instance.ready;
     final navigator = App.navigatorKey.currentState;
     if (navigator == null) throw StateError('应用导航未就绪');
     final route = _activeRoute;
@@ -181,10 +182,7 @@ class _McpWebViewPageState extends State<McpWebViewPage> {
 
   Future<void> _showLoggedInDialog() async {
     final controller = McpSiteCookieController.instance;
-    final values = <String, bool>{
-      for (final source in controller.loggedInAccountSources())
-        source.key: controller.isEnabled(source.key),
-    };
+    final busy = <String>{};
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
@@ -220,25 +218,42 @@ class _McpWebViewPageState extends State<McpWebViewPage> {
                                 contentPadding: EdgeInsets.zero,
                                 leading: _siteIcon(source.key, source.name.tl),
                                 title: Text(source.name.tl),
-                                trailing: Switch(
-                                  key: Key('mcp-login-switch-${source.key}'),
-                                  value: values[source.key] ??
-                                      controller.isEnabled(source.key),
-                                  onChanged: (value) async {
-                                    final result = await controller
-                                        .setSourceEnabled(source, value);
-                                    if (!dialogContext.mounted) return;
-                                    setDialogState(() {
-                                      if (result.error) {
-                                        showToast(
-                                            message:
-                                                result.errorMessageWithoutNull);
-                                      } else {
-                                        values[source.key] = value;
-                                      }
-                                    });
-                                  },
-                                ),
+                                trailing: busy.contains(source.key)
+                                    ? SizedBox.square(
+                                        dimension: 22,
+                                        child: CircularProgressIndicator(
+                                            key: Key(
+                                                'mcp-login-busy-${source.key}'),
+                                            strokeWidth: 2))
+                                    : Switch(
+                                        key: Key(
+                                            'mcp-login-switch-${source.key}'),
+                                        value: controller.isEnabled(source.key),
+                                        onChanged: (value) async {
+                                          if (busy.contains(source.key)) return;
+                                          setDialogState(
+                                              () => busy.add(source.key));
+                                          try {
+                                            final result = await controller
+                                                .setSourceEnabled(
+                                                    source, value);
+                                            if (dialogContext.mounted &&
+                                                result.error) {
+                                              showToast(
+                                                  message: result
+                                                      .errorMessageWithoutNull);
+                                            }
+                                          } catch (_) {
+                                            if (dialogContext.mounted)
+                                              showToast(
+                                                  message: '切换账号数据失败，请重试');
+                                          } finally {
+                                            if (dialogContext.mounted)
+                                              setDialogState(() =>
+                                                  busy.remove(source.key));
+                                          }
+                                        },
+                                      ),
                               ),
                           ],
                         ),
@@ -254,7 +269,7 @@ class _McpWebViewPageState extends State<McpWebViewPage> {
               ),
               FilledButton(
                 key: const Key('mcp-login-refresh'),
-                onPressed: _ready
+                onPressed: _ready && busy.isEmpty
                     ? () {
                         Navigator.pop(dialogContext);
                         _controller?.reload();

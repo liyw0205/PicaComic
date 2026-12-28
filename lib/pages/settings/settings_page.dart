@@ -114,7 +114,7 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> implements PopEntry {
+class _SettingsPageState extends State<SettingsPage> {
   int currentPage = -1;
 
   ColorScheme get colors => Theme.of(context).colorScheme;
@@ -142,19 +142,6 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
   int _settingsSearchGeneration = 0;
 
   late final HorizontalDragGestureRecognizer gestureRecognizer;
-
-  ModalRoute? _route;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final ModalRoute<dynamic>? nextRoute = ModalRoute.of(context);
-    if (nextRoute != _route) {
-      _route?.unregisterPopEntry(this);
-      _route = nextRoute;
-      _route?.registerPopEntry(this);
-    }
-  }
 
   @override
   void initState() {
@@ -210,19 +197,13 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
     gestureRecognizer.dispose();
     _settingsSearchController.dispose();
     App.temporaryDisablePopGesture = false;
-    _route?.unregisterPopEntry(this);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (currentPage != -1 && !enableTwoViews) {
-      canPop.value = false;
-      App.temporaryDisablePopGesture = true;
-    } else {
-      canPop.value = true;
-      App.temporaryDisablePopGesture = false;
-    }
+    // Page-level back arrow and horizontal drag still return to the category list.
+    // Keep system back/pop gesture exiting the settings route in a single step.
     return Material(
       child: buildBody(),
     );
@@ -626,35 +607,6 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
         ));
   }
 
-  Future<void> _cleanDownloadResidues(BuildContext context) async {
-    final manager = DownloadManager();
-    final downloadPath = manager.path;
-    if (downloadPath == null) {
-      showToast(message: '下载目录尚未初始化'.tl);
-      return;
-    }
-    final activeDirs = <String>{
-      for (final item in manager.downloading)
-        if (item.path.isNotEmpty) item.path,
-    };
-    final report = await DownloadResidueCleaner.scan(
-      root: Directory(downloadPath),
-      activeTaskDirectories: activeDirs,
-    );
-    if (!context.mounted) return;
-    if (report.isEmpty) {
-      showToast(message: '没有可清理的下载残留'.tl);
-      return;
-    }
-    showConfirmDialog(context, '清理下载残留'.tl,
-        '发现 ${report.fileCount} 个残留文件，约 ${bytesLengthToReadableSize(report.totalBytes)}。是否清理？',
-        () {
-      unawaited(DownloadResidueCleaner.clean(report).then((count) {
-        showToast(message: '已清理 $count 个残留文件'.tl);
-      }));
-    });
-  }
-
   Widget buildDataManagementSettings() {
     return Column(
       children: [
@@ -714,62 +666,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             ),
           ],
         ),
-        _SettingsGroup(
-          '下载与队列',
-          [
-            if (App.isDesktop || App.isAndroid)
-              ListTile(
-                leading: const Icon(Icons.folder),
-                title: Text("设置下载目录".tl),
-                trailing: const Icon(Icons.arrow_right),
-                onTap: () => unawaited(setDownloadFolder()),
-              ),
-            ListTile(
-              title: Text("下载并行".tl),
-              leading: const Icon(Icons.download),
-              trailing: Select(
-                initialValue: ["1", "2", "4", "6", "8", "16"]
-                    .indexOf(appdata.settings[79]),
-                values: const ["1", "2", "4", "6", "8", "16"],
-                onChange: (value) {
-                  appdata.settings[79] = ["1", "2", "4", "6", "8", "16"][value];
-                  appdata.updateSettings();
-                },
-              ),
-            ),
-            SwitchListTile(
-              key: const Key('download-wifi-only'),
-              title: Text('仅在 Wi-Fi 下下载'.tl),
-              subtitle: Text('离开 Wi-Fi 时自动暂停下载队列，回到 Wi-Fi 后手动继续'.tl),
-              value:
-                  appdata.settings.length > 112 && appdata.settings[112] == '1',
-              onChanged: (value) {
-                appdata.settings[112] = value ? '1' : '0';
-                unawaited(appdata.updateSettings());
-                setState(() {});
-              },
-            ),
-            SwitchListTile(
-              key: const Key('download-continue-on-item-error'),
-              title: Text('单个下载失败不暂停队列'.tl),
-              subtitle: Text('某个任务下载失败时跳过它并继续后面的任务'.tl),
-              value: appdata.settings.length <= 111 ||
-                  appdata.settings[111] != '0',
-              onChanged: (value) {
-                appdata.settings[111] = value ? '1' : '0';
-                unawaited(appdata.updateSettings());
-                setState(() {});
-              },
-            ),
-            ListTile(
-              key: const Key('clean-download-residue'),
-              leading: const Icon(Icons.cleaning_services_outlined),
-              title: Text('清理下载残留'.tl),
-              subtitle: Text('清理暂停或旧下载遗留的分片和临时文件'.tl),
-              onTap: () => unawaited(_cleanDownloadResidues(context)),
-            ),
-          ],
-        ),
+        const DownloadQueuePanel(),
         _SettingsGroup(
             '危险操作',
             [
@@ -937,7 +834,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
       if (!mounted ||
           generation != _settingsSearchGeneration ||
           currentPage != entry.category ||
-          _route?.isActive == false) {
+          ModalRoute.of(context)?.isActive == false) {
         return;
       }
       final pageKey = ValueKey("settings-page-body-${entry.category}");
@@ -1013,27 +910,102 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
 
     return body;
   }
+}
 
-  var canPop = ValueNotifier(true);
+class DownloadQueuePanel extends StatelessWidget {
+  const DownloadQueuePanel({super.key});
 
-  @override
-  ValueListenable<bool> get canPopNotifier => canPop;
+  static const choices = ['1', '2', '4', '6', '8', '16'];
+  // Multiple panels can be mounted while the manager overlays settings.
+  static final _revision = ValueNotifier<int>(0);
 
-  @override
-  void onPopInvokedWithResult(bool didPop, result) {
-    if (currentPage != -1) {
-      setState(() {
-        currentPage = -1;
-      });
+  void _save(int index, String value) {
+    appdata.settings[index] = value;
+    _revision.value++;
+    unawaited(appdata.updateSettings());
+  }
+
+  Future<void> _cleanDownloadResidues(BuildContext context) async {
+    final manager = DownloadManager();
+    final downloadPath = manager.path;
+    if (downloadPath == null) {
+      showToast(message: '下载目录尚未初始化'.tl);
+      return;
     }
+    final activeDirs = <String>{
+      for (final item in manager.downloading)
+        if (item.path.isNotEmpty) item.path,
+    };
+    final report = await DownloadResidueCleaner.scan(
+      root: Directory(downloadPath),
+      activeTaskDirectories: activeDirs,
+    );
+    if (!context.mounted) return;
+    if (report.isEmpty) {
+      showToast(message: '没有可清理的下载残留'.tl);
+      return;
+    }
+    showConfirmDialog(context, '清理下载残留'.tl,
+        '发现 ${report.fileCount} 个残留文件，约 ${bytesLengthToReadableSize(report.totalBytes)}。是否清理？',
+        () {
+      unawaited(DownloadResidueCleaner.clean(report).then((count) {
+        showToast(message: '已清理 $count 个残留文件'.tl);
+      }));
+    });
   }
 
   @override
-  void onPopInvoked(bool didPop) {
-    if (currentPage != -1) {
-      setState(() {
-        currentPage = -1;
-      });
-    }
-  }
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+        valueListenable: _revision,
+        builder: (context, _, __) => _SettingsGroup(
+          '下载与队列',
+          [
+            if (App.isDesktop || App.isAndroid)
+              ListTile(
+                leading: const Icon(Icons.folder),
+                title: Text("设置下载目录".tl),
+                trailing: const Icon(Icons.arrow_right),
+                onTap: () => unawaited(setDownloadFolder()),
+              ),
+            ListTile(
+              title: Text("下载并行".tl),
+              leading: const Icon(Icons.download),
+              trailing: Select(
+                initialValue: choices.indexOf(appdata.settings[79]),
+                values: choices,
+                onChange: (value) {
+                  _save(79, choices[value]);
+                },
+              ),
+            ),
+            SwitchListTile(
+              key: const Key('download-wifi-only'),
+              title: Text('仅在 Wi-Fi 下下载'.tl),
+              subtitle: Text('离开 Wi-Fi 时自动暂停下载队列，回到 Wi-Fi 后手动继续'.tl),
+              value:
+                  appdata.settings.length > 112 && appdata.settings[112] == '1',
+              onChanged: (value) {
+                _save(112, value ? '1' : '0');
+              },
+            ),
+            SwitchListTile(
+              key: const Key('download-continue-on-item-error'),
+              title: Text('单个下载失败不暂停队列'.tl),
+              subtitle: Text('某个任务下载失败时跳过它并继续后面的任务'.tl),
+              value: appdata.settings.length <= 111 ||
+                  appdata.settings[111] != '0',
+              onChanged: (value) {
+                _save(111, value ? '1' : '0');
+              },
+            ),
+            ListTile(
+              key: const Key('clean-download-residue'),
+              leading: const Icon(Icons.cleaning_services_outlined),
+              title: Text('清理下载残留'.tl),
+              subtitle: Text('清理暂停或旧下载遗留的分片和临时文件'.tl),
+              onTap: () => unawaited(_cleanDownloadResidues(context)),
+            ),
+          ],
+        ),
+      );
 }

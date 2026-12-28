@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../comic_source/comic_source.dart';
 import '../network/base_comic.dart';
+import '../network/cloudflare.dart';
 import '../network/nhentai_network/tag_stack.dart';
 import '../network/res.dart';
 import '../network/search_language.dart';
@@ -63,6 +64,7 @@ class AggregatedSearchSource {
   int? _totalPages;
   int _emptyPages = 0;
   String? _error;
+  Uri? _challenge;
   bool _loading = false;
   Completer<void>? _pending;
 
@@ -151,6 +153,7 @@ class AggregatedSearchController extends ChangeNotifier {
     if (_disposed || _stopped || source == null || source.error == null) {
       return Future.value();
     }
+    _releaseRetry(source);
     source._error = null;
     return loadMore(sourceKey);
   }
@@ -178,6 +181,31 @@ class AggregatedSearchController extends ChangeNotifier {
   bool _current(AggregatedSearchSource source) =>
       !_disposed && identical(_sources[source.query.sourceKey], source);
 
+  void _releaseRetry(AggregatedSearchSource source) {
+    final uri = source._challenge;
+    if (uri == null) return;
+    CloudflareChallengeCenter.instance.releaseRetry(uri, source);
+    source._challenge = null;
+  }
+
+  void _recordError(AggregatedSearchSource source, String message) {
+    source._error = message;
+    final challenge = CloudflareException.fromString(message);
+    if (challenge == null) return;
+    final uri = Uri.tryParse(challenge.url);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        !{'http', 'https'}.contains(uri.scheme)) return;
+    final center = CloudflareChallengeCenter.instance;
+    center.enqueue(challenge);
+    if (!_current(source)) return;
+    source._challenge = uri;
+    center.bindRetry(uri, source, () async {
+      if (!_current(source) || source._challenge != uri) return;
+      await retry(source.query.sourceKey);
+    });
+  }
+
   Future<void> _load(AggregatedSearchSource source) async {
     try {
       final query = source.query;
@@ -186,7 +214,7 @@ class AggregatedSearchController extends ChangeNotifier {
           () => query._loadPage(query.keyword, next, List.of(query.options)));
       if (!_current(source)) return;
       if (response.error) {
-        source._error = response.errorMessageWithoutNull;
+        _recordError(source, response.errorMessageWithoutNull);
         return;
       }
       final added = response.data
@@ -200,7 +228,11 @@ class AggregatedSearchController extends ChangeNotifier {
       }
     } catch (error) {
       if (_current(source)) {
-        source._error = error is TimeoutException ? '请求超时' : '加载失败';
+        if (error is CloudflareException) {
+          _recordError(source, error.toString());
+        } else {
+          source._error = error is TimeoutException ? '请求超时' : '加载失败';
+        }
       }
     } finally {
       _active--;
@@ -213,6 +245,9 @@ class AggregatedSearchController extends ChangeNotifier {
   }
 
   void _releaseQueue() {
+    for (final source in _sources.values) {
+      _releaseRetry(source);
+    }
     while (_queue.isNotEmpty) {
       final source = _queue.removeFirst();
       source._pending?.complete();

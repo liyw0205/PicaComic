@@ -905,8 +905,11 @@ class R34PlayerPageState extends State<R34PlayerPage>
                   ]),
                   const SizedBox(height: 6),
                   Builder(builder: (context) {
-                    final tight = MediaQuery.sizeOf(context).width < 380 &&
-                        (previous != null || next != null);
+                    final width = MediaQuery.sizeOf(context).width;
+                    final tight = width < 380 &&
+                        (previous != null ||
+                            next != null ||
+                            (!_fullscreen && width < 332));
                     final constraints = BoxConstraints(
                         minWidth: tight ? 32 : 40, minHeight: 40);
                     final buttonStyle = IconButton.styleFrom(
@@ -969,24 +972,29 @@ class R34PlayerPageState extends State<R34PlayerPage>
                                             : Icons.volume_up),
                                         onPressed:
                                             enabled ? _toggleMute : null),
-                                    SizedBox(
-                                        width: _fullscreen
-                                            ? 100
-                                            : (tight ? 44 : 72),
-                                        child: Slider(
-                                            key: const Key('r34-volume-slider'),
-                                            padding: const EdgeInsets.symmetric(
-                                                horizontal: 4, vertical: 12),
-                                            value: _playback.volume,
-                                            onChangeEnd:
-                                                _preferences?.saveVolume,
-                                            onChanged: enabled
-                                                ? (volume) {
-                                                    _showControls();
-                                                    unawaited(_playback
-                                                        .setVolume(volume));
-                                                  }
-                                                : null)),
+                                    Flexible(
+                                        child: SizedBox(
+                                            width: _fullscreen
+                                                ? 100
+                                                : (tight ? 66 : 108),
+                                            child: Slider(
+                                                key: const Key(
+                                                    'r34-volume-slider'),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 4,
+                                                        vertical: 12),
+                                                value: _playback.volume,
+                                                onChangeEnd:
+                                                    _preferences?.saveVolume,
+                                                onChanged: enabled
+                                                    ? (volume) {
+                                                        _showControls();
+                                                        unawaited(_playback
+                                                            .setVolume(volume));
+                                                      }
+                                                    : null))),
+                                    if (!_fullscreen) const SizedBox(width: 8),
                                     IconButton(
                                         key: const Key('r34-fullscreen'),
                                         style: buttonStyle,

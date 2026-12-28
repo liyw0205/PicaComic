@@ -143,11 +143,7 @@ class McpDebugManager {
       if (App.isAndroid) await McpDebugPlatform.stop();
       return false;
     }
-    try {
-      await McpSiteCookieController.instance.resetForMcpStart();
-    } catch (error) {
-      Log.warning('MCP', 'Reset WebView data on start failed: $error');
-    }
+    unawaited(McpSiteCookieController.instance.resetForMcpStart());
     if (App.isAndroid) await McpDebugPlatform.start(address);
     return true;
   }
@@ -1074,6 +1070,7 @@ class McpDebugServer extends ChangeNotifier {
             if (openUseLogged is bool) 'appliedLoggedInSources': applied,
           });
         case 'webview_navigate':
+          await McpSiteCookieController.instance.ready;
           final navUrl = _requiredString(arguments, 'url');
           final navUseLogged = arguments['useLoggedInData'];
           final applied = <String>[];

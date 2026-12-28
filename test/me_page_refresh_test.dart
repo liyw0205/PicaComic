@@ -137,11 +137,22 @@ void main() {
       expect(find.text('已登录 ${logout ? 1 : 0} 个账号'), findsOneWidget);
       await tester.tap(find.text('账号管理'));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('account-card-me-page-account')));
+      await tester.pumpAndSettle();
       final action = tester
           .widget<ListTile>(
               find.widgetWithText(ListTile, logout ? '退出登录' : '登录'))
           .onTap!;
       await tester.runAsync(() async => action());
+      await tester.pump();
+      for (var i = 0;
+          i < 100 &&
+              find.byType(CircularProgressIndicator).evaluate().isNotEmpty;
+          i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
       await tester.pumpAndSettle();
       expect(source.isLogin, !logout);
       if (logout) {

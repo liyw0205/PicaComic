@@ -7,6 +7,7 @@ import 'package:pica_comic/comic_source/built_in/ehentai.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/aggregated_search.dart';
 import 'package:pica_comic/network/base_comic.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
@@ -33,6 +34,35 @@ Future<void> settle(AggregatedSearchController controller) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('verification retries only the current challenged source once',
+      () async {
+    final center = CloudflareChallengeCenter.instance;
+    const challenge = CloudflareException('https://fixture.test/search');
+    final controller = AggregatedSearchController();
+    addTearDown(controller.dispose);
+    var calls = 0;
+    var healthy = 0;
+    controller.search([
+      query('blocked', (_, page, __) async {
+        if (++calls == 1) {
+          center.enqueue(challenge);
+          return Res.error(challenge.toString());
+        }
+        return Res([comic('page-$page')]);
+      }),
+      query('healthy', (_, __, ___) async => Res([comic('${++healthy}')])),
+    ]);
+    await settle(controller);
+    expect(controller.sources.first.error, isNotNull);
+    center.complete(challenge.urlOrigin);
+    await settle(controller);
+    center.complete(challenge.urlOrigin);
+    expect(calls, 2);
+    expect(healthy, 1);
+    expect(controller.sources.first.error, isNull);
+    expect(controller.sources.first.comics.single.id, 'page-1');
+  });
 
   test(
       'fast results arrive independently of slower sources with per-source identity',

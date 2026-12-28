@@ -17,6 +17,7 @@ import 'package:pica_comic/network/sync_transport.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/pages/main_page.dart';
+import 'package:pica_comic/pages/downloading_page.dart';
 import 'package:pica_comic/pages/category_page.dart';
 import 'package:pica_comic/pages/explore_page.dart';
 import 'package:pica_comic/pages/favorites/main_favorites_page.dart';
@@ -327,6 +328,81 @@ void main() {
       expect(find.descendant(of: tile, matching: find.text(label)),
           findsOneWidget);
     }
+  });
+
+  testWidgets('download manager and mounted settings share queue switches',
+      (tester) async {
+    tester.view.physicalSize = const Size(1600, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    appdata.settings[112] = '0';
+    appdata.settings[111] = '1';
+    await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+            body: Row(children: [
+      Expanded(child: SettingsPage(initialPage: 5)),
+      Expanded(child: DownloadingPage()),
+    ]))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('download-queue-entry')));
+    await tester.pumpAndSettle();
+    expect(find.byType(DownloadQueuePanel), findsNWidgets(2));
+    for (final (key, index, expected) in [
+      ('download-wifi-only', 112, true),
+      ('download-continue-on-item-error', 111, false)
+    ]) {
+      final tiles = find.byKey(Key(key));
+      await tester.ensureVisible(tiles.last);
+      await tester.pumpAndSettle();
+      await tester.tap(tiles.last);
+      await tester.pump();
+      expect(appdata.settings[index], expected ? '1' : '0');
+      expect(tester.widgetList<SwitchListTile>(tiles).map((tile) => tile.value),
+          [expected, expected]);
+    }
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(DownloadQueuePanel), findsOneWidget);
+  });
+
+  testWidgets('system back exits narrow settings in one step from a subpage',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const SettingsPage(initialPage: 5),
+              ),
+            ),
+            child: const Text('open-settings'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open-settings'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('settings-page-body-5')), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsNothing);
+    expect(find.text('open-settings'), findsOneWidget);
+
+    await tester.tap(find.text('open-settings'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('settings-page-body-5')), findsOneWidget);
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.arrow_back).first);
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings-page-body-5')), findsNothing);
   });
 
   test('application files has a real app/data search target', () {

@@ -12,7 +12,6 @@ import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/comic_page.dart';
-import 'package:pica_comic/pages/ehentai/accounts.dart';
 import 'package:pica_comic/pages/ehentai/eh_gallery_page.dart';
 import 'package:pica_comic/pages/ehentai/eh_login_page.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
@@ -33,7 +32,8 @@ final ehentai = ComicSource.named(
     multiFolder: true,
     loadComic: (i, [folderId]) {
       if (i == 1) {
-        _EhentaiGalleriesLoader.instances['favorite'] = _favoriteLoader(folderId);
+        _EhentaiGalleriesLoader.instances['favorite'] =
+            _favoriteLoader(folderId);
       }
       return _EhentaiGalleriesLoader.instances['favorite']!(i);
     },
@@ -157,10 +157,6 @@ final ehentai = ComicSource.named(
         title: "已登录",
         // title: "用户名",
         // data: () => ComicSource.find('ehentai')!.data['name'] ?? '',
-      ),
-      AccountInfoItem(
-        title: "",
-        builder: (context) => const CookieManagementView(),
       ),
     ],
   ),
@@ -605,16 +601,18 @@ class _SearchOptionsState extends State<_SearchOptions> {
 Uri ehFavoritesUri(String baseUrl, String? folder, [String? keyword]) {
   final params = {
     if (folder != null && folder != '-1') 'favcat': folder,
-    if (keyword != null && keyword.trim().isNotEmpty) 'f_search': keyword.trim(),
+    if (keyword != null && keyword.trim().isNotEmpty)
+      'f_search': keyword.trim(),
   };
   final uri = Uri.parse('$baseUrl/favorites.php');
   return params.isEmpty ? uri : uri.replace(queryParameters: params);
 }
 
 _EhentaiGalleriesLoader _favoriteLoader(String? folder, [String? keyword]) =>
-    _EhentaiGalleriesLoader(firstPageLoader: () => EhNetwork().getGalleries(
-        ehFavoritesUri(EhNetwork().ehBaseUrl, folder, keyword).toString(),
-        favoritePage: true));
+    _EhentaiGalleriesLoader(
+        firstPageLoader: () => EhNetwork().getGalleries(
+            ehFavoritesUri(EhNetwork().ehBaseUrl, folder, keyword).toString(),
+            favoritePage: true));
 
 _EhentaiGalleriesLoader _ehentaiSearchLoader(
     String keyword, List<String> options,

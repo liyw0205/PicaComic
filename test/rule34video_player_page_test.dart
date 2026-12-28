@@ -684,7 +684,9 @@ void main() {
         expect(slider.center.dy, closeTo(forward.center.dy, 1));
         expect(slider.center.dy, closeTo(mute.center.dy, 1));
         expect(slider.width, greaterThan(slider.height));
-        expect(slider.width, lessThanOrEqualTo(fullscreen ? 120 : 96));
+        expect(slider.width, fullscreen ? 100 : (size.width == 320 ? 66 : 108));
+        if (!fullscreen)
+          expect(toggle.left - slider.right, greaterThanOrEqualTo(8));
         expect(toggle.right, lessThanOrEqualTo(size.width));
       }
 

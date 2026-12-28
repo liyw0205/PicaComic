@@ -176,8 +176,14 @@ void main() {
       theme: ThemeData(splashFactory: NoSplash.splashFactory),
       home: const OverlayWidget(AccountsPage()),
     ));
+    await tester.tap(find.byKey(const Key('account-card-htmanga')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('网页登录'));
-    await pumpUntil(tester, () => completed.isCompleted);
+    await pumpUntil(
+        tester,
+        () =>
+            completed.isCompleted &&
+            find.byType(CircularProgressIndicator).evaluate().isEmpty);
     await tester.pumpAndSettle();
 
     expect(adapter.requests, hasLength(1));
@@ -185,6 +191,8 @@ void main() {
     expect(calls.where((call) => call.method == 'create'), hasLength(1));
     expect(calls.where((call) => call.method == 'close'), hasLength(1));
     expect(source.data['account'], 'web');
+    await tester.tap(find.byKey(const Key('account-card-htmanga')));
+    await tester.pumpAndSettle();
     expect(find.text('退出登录'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(jar.loadForRequestCookieHeader(Uri.parse('https://wnacg.com')),

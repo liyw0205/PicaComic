@@ -5,6 +5,8 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/pages/settings/settings_page.dart'
+    show DownloadQueuePanel;
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/components/components.dart';
@@ -154,6 +156,21 @@ class _DownloadingPageState extends State<DownloadingPage> {
 
     return PopUpWidgetScaffold(
       title: "下载管理器".tl,
+      tailing: [
+        IconButton(
+          key: const ValueKey('download-queue-entry'),
+          tooltip: '下载与队列'.tl,
+          icon: const Icon(Icons.download_outlined),
+          onPressed: () => showModalBottomSheet<void>(
+            context: context,
+            showDragHandle: true,
+            useSafeArea: true,
+            isScrollControlled: true,
+            builder: (_) => const SafeArea(
+                child: SingleChildScrollView(child: DownloadQueuePanel())),
+          ),
+        ),
+      ],
       body: body,
     );
   }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -19,10 +20,17 @@ class _FakeStore implements McpCookieStore {
   List<McpCookieRecord> native = [];
   List<McpCookieRecord> jar = [];
   int clearCalls = 0;
+  int reads = 0;
+  int writes = 0;
+  Completer<void>? clearing;
+  Completer<void>? writing;
   final written = <McpCookieRecord>[];
 
   @override
-  Future<List<McpCookieRecord>> readAllNativeCookies() async => List.of(native);
+  Future<List<McpCookieRecord>> readAllNativeCookies() async {
+    reads++;
+    return List.of(native);
+  }
 
   @override
   Future<List<McpCookieRecord>> readJarCookies(List<String> suffixes) async =>
@@ -31,11 +39,14 @@ class _FakeStore implements McpCookieStore {
   @override
   Future<void> clearAllWebViewData() async {
     clearCalls++;
+    await clearing?.future;
     native = [];
   }
 
   @override
   Future<void> writeCookies(List<McpCookieRecord> cookies) async {
+    writes++;
+    await writing?.future;
     written.addAll(cookies);
     native = [...native, ...cookies];
   }
@@ -172,6 +183,35 @@ void main() {
     expect(controller.isEnabled('empty'), isFalse);
   });
 
+  test('server starts before cleanup but account changes wait for it',
+      () async {
+    final source = _accountSource('fixture', 'Fixture', 'fixture.test');
+    ComicSource.sources = [source];
+    final store = _FakeStore()
+      ..clearing = Completer<void>()
+      ..native = [
+        const McpCookieRecord(name: 'a', value: '1', domain: 'fixture.test')
+      ];
+    final controller = McpSiteCookieController(store: store);
+    McpSiteCookieController.setInstanceForTest(controller);
+    try {
+      expect(
+          await McpDebugManager.setEnabled(true)
+              .timeout(const Duration(seconds: 2)),
+          isTrue);
+      final toggle = controller.setSourceEnabled(source, true);
+      await Future<void>.delayed(Duration.zero);
+      expect(store.writes, 0);
+      store.clearing!.complete();
+      expect((await toggle).error, isFalse);
+      expect(store.reads, 1);
+      expect(store.writes, 1);
+    } finally {
+      if (!store.clearing!.isCompleted) store.clearing!.complete();
+      await McpDebugManager.setEnabled(false);
+    }
+  });
+
   test('MCP start clears webview data and tools expose logged-in options',
       () async {
     final hanime = _accountSource('hanime', 'Hanime', 'hanime1.me');
@@ -187,6 +227,7 @@ void main() {
     await testerBindingRunAsync(() async {
       final enabled = await McpDebugManager.setEnabled(true);
       expect(enabled, isTrue);
+      await controller.ready;
       expect(store.clearCalls, 1);
       expect(controller.enabledSources, isEmpty);
     });
@@ -269,7 +310,11 @@ void main() {
     expect(find.text('Hanime'), findsOneWidget);
     expect(find.textContaining('刷新按钮'), findsOneWidget);
 
+    store.writing = Completer<void>();
     await tester.tap(find.byKey(const Key('mcp-login-switch-hanime')));
+    await tester.pump();
+    expect(find.byKey(const Key('mcp-login-busy-hanime')), findsOneWidget);
+    store.writing!.complete();
     await tester.pumpAndSettle();
     expect(controller.isEnabled('hanime'), isTrue);
     expect(find.text('写入登录 Cookie 失败，请重试'), findsNothing);
