@@ -7,6 +7,9 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/debug/mcp_debug_server.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/settings_schema.dart';
+import 'package:pica_comic/foundation/state_controller.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/network/source_request_telemetry.dart';
 import 'package:pica_comic/pages/settings/mcp_debug_logs_page.dart';
 import 'package:pica_comic/pages/settings/mcp_debug_page.dart';
 import 'package:pica_comic/pages/settings/mcp_debug_setting.dart';
@@ -71,6 +74,14 @@ void main() {
     expect(payload['sources'], contains('jable'));
     expect(payload['sources'], contains('iwara'));
     expect(payload['mcp'], contains('tokenPersisted'));
+    // `layout` decides bottom-sheet vs side-bar panels; it must always be
+    // reported (null only before the app has a global context).
+    expect(payload.containsKey('layout'), isTrue);
+    if (payload['layout'] != null) {
+      final layout = payload['layout'] as Map<String, dynamic>;
+      expect(layout['uiMode'], isIn(['m1', 'm2', 'm3']));
+      expect(layout['shortestSide'], greaterThan(0));
+    }
   });
 
   test('MCP setting defaults off and is validated', () {
@@ -388,5 +399,104 @@ void main() {
             .widget<Switch>(find.byKey(const Key('mcp-debug-page-switch')))
             .value,
         isFalse);
+  });
+
+  test('MCP advertises the diagnostics, refresh and verification tools', () async {
+    final listed = await McpDebugServer.instance.handleRpcForTest({
+      'jsonrpc': '2.0',
+      'id': 90,
+      'method': 'tools/list',
+    });
+    final tools = (listed?['result']['tools'] as List).cast<Map>();
+    final names = tools.map((tool) => tool['name']).toSet();
+    expect(names,
+        containsAll(['app_diagnostics', 'app_refresh', 'app_cloudflare_verify']));
+    final diagnostics = tools.firstWhere(
+        (tool) => tool['name'] == 'app_diagnostics');
+    expect(diagnostics['inputSchema']['properties'].containsKey('probe'), isTrue);
+  });
+
+  test('app_diagnostics returns readCache telemetry without probing', () async {
+    SourceNetworkPolicy.instance.recordRequest(
+      sourceKey: 'hanime',
+      category: SourceRequestCategory.list,
+      transport: SourceRequestTransport.other,
+      outcome: SourceRequestOutcome.success,
+      duration: Duration.zero,
+    );
+    final response = await McpDebugServer.instance.handleRpcForTest({
+      'jsonrpc': '2.0',
+      'id': 91,
+      'method': 'tools/call',
+      'params': {'name': 'app_diagnostics', 'arguments': {'probe': false}},
+    });
+    final payload =
+        jsonDecode(response!['result']['content'][0]['text'] as String)
+            as Map<String, dynamic>;
+    expect(payload['ok'], isTrue);
+    expect(payload['probe'], isFalse);
+    final hanime =
+        (payload['telemetry'] as Map)['hanime'] as Map<String, dynamic>;
+    final readCache =
+        (hanime['requestTelemetry'] as Map)['readCache'] as Map<String, dynamic>;
+    expect(readCache['hits'], greaterThanOrEqualTo(1));
+    expect(readCache.containsKey('hitRate'), isTrue);
+    expect(payload['report'] as String, contains('请求统计'));
+  });
+
+  test('app_refresh drives the registered page controller and reports misses',
+      () async {
+    var refreshed = 0;
+    final controller = StateController.putSimpleController(() {}, 'McpTestTag',
+        refresh: () => refreshed++);
+    addTearDown(controller.dispose);
+    final hit = jsonDecode((await McpDebugServer.instance.handleRpcForTest({
+      'jsonrpc': '2.0',
+      'id': 92,
+      'method': 'tools/call',
+      'params': {
+        'name': 'app_refresh',
+        'arguments': {'tag': 'McpTestTag'}
+      },
+    }))!['result']['content'][0]['text'] as String) as Map<String, dynamic>;
+    expect(hit['ok'], isTrue);
+    expect(refreshed, 1);
+    final mapped =
+        jsonDecode((await McpDebugServer.instance.handleRpcForTest({
+      'jsonrpc': '2.0',
+      'id': 93,
+      'method': 'tools/call',
+      'params': {
+        'name': 'app_refresh',
+        'arguments': {'source': 'hanime'}
+      },
+    }))!['result']['content'][0]['text'] as String) as Map<String, dynamic>;
+    expect(mapped['tag'], 'Hanime');
+    final miss = jsonDecode((await McpDebugServer.instance.handleRpcForTest({
+      'jsonrpc': '2.0',
+      'id': 94,
+      'method': 'tools/call',
+      'params': {
+        'name': 'app_refresh',
+        'arguments': {'tag': 'NoSuchPage'}
+      },
+    }))!['result']['content'][0]['text'] as String) as Map<String, dynamic>;
+    expect(miss['ok'], isFalse);
+    expect(miss['message'], contains('刷新控制器'));
+  });
+
+  test('app_cloudflare_verify validates arguments before opening any page',
+      () async {
+    final response = await McpDebugServer.instance.handleRpcForTest({
+      'jsonrpc': '2.0',
+      'id': 95,
+      'method': 'tools/call',
+      'params': {'name': 'app_cloudflare_verify', 'arguments': {}},
+    });
+    final payload =
+        jsonDecode(response!['result']['content'][0]['text'] as String)
+            as Map<String, dynamic>;
+    expect(payload['ok'], isFalse);
+    expect(payload['message'], contains('source'));
   });
 }

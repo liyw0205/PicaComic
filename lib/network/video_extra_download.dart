@@ -284,6 +284,7 @@ class ExtraVideoDownloadingItem extends DownloadingItem {
         url: url,
         headers: _hlsHeaders,
         cancelToken: token,
+        sourceKey: sourceKey,
         sourceOrigin: _originForSource,
         challengeHosts: const {
           'jable.tv',

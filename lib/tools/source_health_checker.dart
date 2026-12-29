@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/network_logging.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
 
 enum SourceHealthState {
   checking,
@@ -184,6 +185,7 @@ class SourceHealthChecker {
     for (final item in items) {
       buf.writeln(item.toSummaryLine());
     }
+    buf.writeln('请求统计: ${jsonEncode(SourceNetworkPolicy.instance.diagnosticSummary())}');
     return redactLogText(buf.toString());
   }
 }

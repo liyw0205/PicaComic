@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -13,6 +14,7 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/comic_source/built_in/missav.dart' as built_in;
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
+import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/catalog_cache.dart';
 import 'package:pica_comic/network/missav/models.dart';
@@ -127,6 +129,9 @@ void main() {
   late List<ComicSource> previousSources;
   late ComicSource source;
   late InAppWebViewPlatform? previousWebViewPlatform;
+  late Directory favDir;
+  late LocalFavoritesManager favStore;
+  LocalFavoritesManager? prevFavStore;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -140,6 +145,20 @@ void main() {
         ComicSource.named(name: 'MissAV', key: missavKey, filePath: 'built-in');
     ComicSource.sources = [source];
   });
+
+  Future<void> initLocalFavorites() async {
+    favDir = await Directory.systemTemp.createTemp('missav-fav-test-');
+    prevFavStore = LocalFavoritesManager.cache;
+    favStore = LocalFavoritesManager();
+    await favStore.init(
+        databasePath: '${favDir.path}/local_favorite.db', importLegacy: false);
+    favStore.createFolder('本地收藏');
+    addTearDown(() async {
+      favStore.close();
+      if (prevFavStore != null) LocalFavoritesManager.cache = prevFavStore;
+      if (favDir.existsSync()) await favDir.delete(recursive: true);
+    });
+  }
 
   tearDown(() {
     if (previousWebViewPlatform != null) {
@@ -275,6 +294,8 @@ void main() {
         ..clear()
         ..clearLiveImages();
     });
+    await tester.runAsync(initLocalFavorites);
+    var favoriteWrites = 0;
     final network = MissAvNetwork.forTesting(
         source: source,
         dioFactory: (options) => Dio(options)
@@ -286,8 +307,10 @@ void main() {
           ''', 200);
             }
             if (request.uri.path.endsWith('/view')) favoriteStateRequests++;
-            if (request.method == 'POST')
+            if (request.method == 'POST') {
+              favoriteWrites++;
               return ResponseBody.fromString('', 201);
+            }
             return ResponseBody.fromString('', 200);
           }));
 
@@ -318,11 +341,28 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('missav-favorite')));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pump(const Duration(milliseconds: 400));
+    // Tapping Favorite opens the shared sheet and performs no network call by itself.
+    expect(find.byType(FavoriteComicWidget), findsOneWidget);
+    expect(find.text('网络'), findsOneWidget);
+    expect(find.text('本地'), findsOneWidget);
     expect(favoriteStateRequests, 0);
-    expect(find.text('已收藏'), findsOneWidget);
+    expect(favoriteWrites, 0);
+
+    // Explicit add inside the sheet performs the network favorite without querying state.
+    await tester.tap(find.widgetWithText(Button, '收藏'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(favoriteWrites, 1);
+    expect(favoriteStateRequests, 0);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
     await tester.ensureVisible(find.byKey(const Key('missav-cover')));
-    await tester.pumpAndSettle();
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     await tester.tap(find.byKey(const Key('missav-cover-preview')));
     await tester.pump();
     expect(find.byKey(const Key('missav-cover-gif-preview')), findsOneWidget);
@@ -749,6 +789,7 @@ void main() {
             return ResponseBody.fromString('', 200);
           }));
 
+    await tester.runAsync(initLocalFavorites);
     await tester.pumpWidget(MaterialApp(
         theme: ThemeData(splashFactory: NoSplash.splashFactory),
         home: MissAvVideoPage(id: 'ssis-001', network: network)));
@@ -757,6 +798,10 @@ void main() {
     await tester.ensureVisible(favorite);
     await tester.pumpAndSettle();
     await tester.tap(favorite);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(FavoriteComicWidget), findsOneWidget);
+    await tester.tap(find.widgetWithText(Button, '收藏'), warnIfMissed: false);
     await tester.pump();
     for (var i = 0; i < 10; i++) {
       await tester.pump(const Duration(milliseconds: 20));
@@ -776,11 +821,16 @@ void main() {
 
     expect(requestsAfterRefresh, 1);
     expect(writes, 1);
-    expect(find.text('已收藏'), findsOneWidget);
-    final saveButton = tester.widget<ButtonStyleButton>(find.descendant(
-        of: favorite, matching: find.bySubtype<ButtonStyleButton>()));
-    expect(saveButton.onPressed, isNull);
+    await tester.pumpAndSettle();
+    if (find.byType(FavoriteComicWidget).evaluate().isNotEmpty) {
+      final nav = tester.state<NavigatorState>(find.byType(Navigator).last);
+      nav.pop();
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('已收藏'), findsWidgets);
     expect(find.byType(CircularProgressIndicator), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 6));
     expect(tester.takeException(), isNull);
   });
 }

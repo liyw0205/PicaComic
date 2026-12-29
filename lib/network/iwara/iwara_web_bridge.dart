@@ -9,6 +9,8 @@ import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/iwara/models.dart';
 import 'package:pica_comic/network/iwara/iwara_network.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/network/source_request_telemetry.dart';
 
 /// Full-size WebView placed behind the app's opaque Scaffold (invisible to the
 /// user, yet rendered and kept alive by Android WebView). Uses native
@@ -195,6 +197,32 @@ class IwaraWebBridge {
   }
 
   Future<(int, Map<String, dynamic>)> fetchJson(
+      String method, Uri uri, Map<String, String> headers, Object? body) async {
+    final watch = Stopwatch()..start();
+    final policy = SourceNetworkPolicy.instance;
+    var outcome = SourceRequestOutcome.network;
+    try {
+      final result = await _fetchJsonOnce(method, uri, headers, body);
+      final status = result.$1;
+      outcome =
+          status > 0 ? policy.outcomeForStatus(status) : SourceRequestOutcome.network;
+      return result;
+    } catch (_) {
+      outcome = SourceRequestOutcome.network;
+      rethrow;
+    } finally {
+      policy.recordRequest(
+        sourceKey: iwaraKey,
+        category: inferSourceRequestCategory(method, uri.path),
+        transport: SourceRequestTransport.bridge,
+        fallbackChain: const [SourceRequestTransport.bridge],
+        outcome: outcome,
+        duration: watch.elapsed,
+      );
+    }
+  }
+
+  Future<(int, Map<String, dynamic>)> _fetchJsonOnce(
       String method, Uri uri, Map<String, String> headers, Object? body) async {
     final controller = await _ensureController();
     if (controller == null) {

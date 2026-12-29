@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:pica_comic/network/download_task_metadata.dart';
 import 'package:flutter/foundation.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/log.dart';
@@ -521,6 +522,31 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
   ///已下载的图片数量
   int get downloadedPages => _downloadedNum;
+
+  /// Read-only lifecycle snapshot derived from existing queue/runtime state.
+  DownloadTaskProgress get taskProgress {
+    final manager = DownloadManager();
+    final DownloadTaskState state;
+    if (hasFailure) {
+      state = DownloadTaskState.failed;
+    } else if (!manager.downloading.any((item) => identical(item, this))) {
+      state = DownloadTaskState.completed;
+    } else if (manager.isItemPaused(this)) {
+      state = DownloadTaskState.paused;
+    } else if (_runtimeKey == 0) {
+      state = DownloadTaskState.queued;
+    } else {
+      state = DownloadTaskState.running;
+    }
+    return DownloadTaskProgress(
+      state: state,
+      completed: downloadedPages,
+      total: totalPages,
+      countsBytes: countsBytes,
+      failureReason: failureReason,
+      errorCategory: errorCategory,
+    );
+  }
 
   ///预计剩余下载时间；缺少总量、速度或样本时返回 null。
   int? get estimatedRemainingSeconds {

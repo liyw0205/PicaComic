@@ -1,5 +1,20 @@
 part of 'components.dart';
 
+/// Actionable presentation of a source failure, falling back to [raw] when no
+/// classified failure is available. Source-specific hints are preserved as
+/// detail text and Cloudflare challenge markers stay intact for [NetworkError].
+String sourceFailureMessage(Object? cause, String? raw,
+    {bool fallbackExhausted = false}) {
+  final cf = CloudflareException.fromString(raw ?? '');
+  if (cf != null) {
+    return raw!;
+  }
+  return describeSourceFailure(cause ?? raw,
+          detail: raw,
+          fallbackExhausted: fallbackExhausted)
+      .message;
+}
+
 // Keep the source protocol intact: retries and session invalidation use the raw errors.
 String? loginErrorHint(String raw) {
   final message = raw
@@ -93,6 +108,12 @@ class _NetworkErrorState extends State<NetworkError> {
     final message = widget.message;
     final exception = CloudflareException.fromString(message);
     if (exception == null) return;
+    if (describeSourceFailure(CloudflareException(exception.url),
+                detail: message)
+            .action !=
+        SourceFailureAction.verify) {
+      return;
+    }
     // Error widgets often mount while the root overlay is already building.
     // Register after that frame rather than notifying its ancestor mid-build.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -123,7 +144,18 @@ class _NetworkErrorState extends State<NetworkError> {
 
   @override
   Widget build(BuildContext context) {
-    var cfe = CloudflareException.fromString(widget.message);
+    final cfe = CloudflareException.fromString(widget.message);
+    final presentation = describeSourceFailure(cfe, detail: widget.message);
+    // Keep source-specific text verbatim (including loginErrorHint and CF
+    // challenge markers); translate only actionable wait/verify states.
+    final visibleMessage = cfe != null
+        ? '需要进行Cloudflare验证'.tl
+        : presentation.action == SourceFailureAction.wait ||
+                presentation.action == SourceFailureAction.verify ||
+                (presentation.fallbackExhausted &&
+                    widget.message.contains('fallbackExhausted'))
+            ? presentation.message
+            : widget.message;
     Widget body = Center(
       child: SingleChildScrollView(
           child: Column(
@@ -139,10 +171,14 @@ class _NetworkErrorState extends State<NetworkError> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
             child: InlineError(
-              cfe == null ? widget.message : "需要完成 Cloudflare 验证后重试".tl,
+              visibleMessage,
               textAlign: TextAlign.center,
             ),
           ),
+          if (presentation.fallbackExhausted && cfe == null)
+            Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text('回退已耗尽'.tl)),
           if (widget.retry != null && cfe == null)
             const SizedBox(
               height: 4,

@@ -5,12 +5,17 @@ import 'package:flutter/foundation.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/log.dart';
-import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/hanime/dio_experiment.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/network/source_request_telemetry.dart';
+import 'package:pica_comic/network/source_read_cache.dart';
+import 'package:pica_comic/network/source_read_cache_test_support.dart';
 import 'package:pica_comic/network/site_account_session.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/source_dio_factory.dart';
 import 'package:pica_comic/network/video/playback_source.dart';
 
 import 'models.dart';
@@ -48,6 +53,7 @@ class HanimeNetwork implements VideoPlaybackSource {
       : _source = source ?? ComicSource.find(hanimeKey),
         _epoch = (source ?? ComicSource.find(hanimeKey))?.requestEpoch.value,
         _loader = loader ?? _loadPage,
+        _cacheReads = loader == null,
         _poster = poster,
         browserSessions = loader == null
             ? browserSessions ??
@@ -61,6 +67,18 @@ class HanimeNetwork implements VideoPlaybackSource {
   final ComicSource? _source;
   final int? _epoch;
   final HanimePageLoader _loader;
+  /// Injected loaders are test seams: they must observe one request per call,
+  /// so the shared read cache is bypassed for them.
+  final bool _cacheReads;
+  final SourceReadCache<String> _readCache = SourceReadCache.forSource(
+    hanimeKey,
+    ttl: const Duration(seconds: 30),
+    maxEntries: 32,
+    onEvent: (category, invalidation, hit) =>
+        sourceReadCacheTelemetry(
+            SourceNetworkPolicy.instance.bucketTelemetry(hanimeKey),
+            category, invalidation, hit),
+  );
   final HanimeSubscribePoster? _poster;
   final HanimeBrowserSessions? browserSessions;
   ComicSource? get source => _source;
@@ -85,9 +103,9 @@ class HanimeNetwork implements VideoPlaybackSource {
     final ua = verifiedBrowserUserAgentInMemory(uri) ??
         await savedCloudflareUserAgent(uri) ??
         webUA;
-    final dio = logDio(BaseOptions(
+    final dio = SourceDioFactory.create(SourceDioConfig(
+        sourceKey: hanimeKey,
         extra: {
-          'sourceKey': hanimeKey,
           CookieManagerSql.responseGuardKey: () => !token.isCancelled,
         },
         responseType: ResponseType.plain,
@@ -97,11 +115,8 @@ class HanimeNetwork implements VideoPlaybackSource {
           'User-Agent': ua,
           'Referer': '$hanimeBaseUrl/',
           'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8'
-        }));
-    final jar = SingleInstanceCookieJar.instance;
-    if (jar != null) dio.interceptors.add(CookieManagerSql(jar));
-    dio.interceptors
-        .add(CloudflareInterceptor(challengeHosts: const {'hanime1.me'}));
+        },
+        challengeHosts: const {'hanime1.me'}));
     try {
       final response =
           await dio.get<String>(uri.toString(), cancelToken: token);
@@ -119,24 +134,54 @@ class HanimeNetwork implements VideoPlaybackSource {
       }
       return Res(response.data ?? '');
     } on CloudflareException catch (error) {
-      return Res.error(error.toString());
+      return Res.error(error.toString(), errorCause: error);
     } on DioException catch (error) {
-      return Res.error(error.type == DioExceptionType.cancel
-          ? 'Cancelled'
-          : error.response?.statusCode == null
-              ? 'Hanime 网络请求失败'
-              : 'HTTP ${error.response!.statusCode}');
+      return Res.error(
+          error.type == DioExceptionType.cancel
+              ? 'Cancelled'
+              : error.response?.statusCode == null
+                  ? 'Hanime 网络请求失败'
+                  : 'HTTP ${error.response!.statusCode}',
+          errorCause: error);
     } finally {
       dio.close(force: true);
     }
   }
 
+  /// Drops cached page reads so the next explicit refresh re-fetches.
+  /// The cache object is shared per source, so any instance can clear it.
+  void dropReadCache() {
+    if (_cacheReads) _readCache.clear(SourceCacheInvalidation.refresh);
+  }
+
   Future<Res<T>> _read<T>(
-      Uri uri, T Function(String) parse, CancelToken? cancelToken) async {
+      Uri uri, T Function(String) parse, CancelToken? cancelToken,
+      {bool bypassCache = false}) async {
+    final revision = accountSessionRevision;
+    if (_cacheReads) _readCache.syncSession(revision);
+    final category = inferSourceRequestCategory('GET', uri.path);
+    final experimentOn = HanimeDioExperiment.enabled(appdata.implicitData);
+    final useCache = _cacheReads && !experimentOn;
+    final cached = useCache
+        ? _readCache.read(uri, category,
+            bypass: bypassCache, sessionRevision: revision)
+        : null;
+    if (cached != null) {
+      try {
+        return Res(parse(cached));
+      } on FormatException {
+        _readCache.remove(uri, sessionRevision: revision);
+      }
+    }
     final response = await _requestBody(uri, cancelToken);
     if (response.error) return Res.fromErrorRes(response);
     try {
-      return Res(parse(response.data));
+      final parsed = parse(response.data);
+      if (useCache) {
+        _readCache.write(
+            uri, category, response.data, sessionRevision: revision);
+      }
+      return Res(parsed);
     } on FormatException catch (error) {
       final reason = const {
         'Unexpected Hanime document',
@@ -173,13 +218,71 @@ class HanimeNetwork implements VideoPlaybackSource {
       if (token.isCancelled) return const Res.error('Cancelled');
       final browser =
           _source == null ? null : browserSessions?.forSource(_source);
-      final response = await (browser?.load ?? _loader)(uri, token);
+      final loadViaBrowser = browser?.load;
+      final tryDio = HanimeDioExperiment.shouldTryDio(
+        enabled: HanimeDioExperiment.enabled(appdata.implicitData),
+        browserAvailable: loadViaBrowser != null,
+        method: 'GET',
+        path: uri.path,
+      );
+      final watch = Stopwatch()..start();
+      Res<String> response;
+      if (tryDio) {
+        final dioResult = await _loader(uri, token);
+        if (!dioResult.error &&
+            !token.isCancelled &&
+            isAvailable &&
+            accountRevision == accountSessionRevision) {
+          response = dioResult;
+          SourceNetworkPolicy.instance.recordRequest(
+            sourceKey: hanimeKey,
+            category: inferSourceRequestCategory('GET', uri.path),
+            transport: SourceRequestTransport.dio,
+            fallbackChain: const [SourceRequestTransport.dio],
+            outcome: SourceRequestOutcome.success,
+            duration: watch.elapsed,
+          );
+        } else {
+          final reason = HanimeDioExperiment.reasonForRes(
+              dioResult.errorMessage);
+          Log.info('Hanime',
+              'Dio-first experiment fallback: $reason, path=${uri.path}');
+          SourceNetworkPolicy.instance.recordRequest(
+            sourceKey: hanimeKey,
+            category: inferSourceRequestCategory('GET', uri.path),
+            transport: SourceRequestTransport.dio,
+            fallbackChain: const [SourceRequestTransport.dio],
+            outcome: token.isCancelled
+                ? SourceRequestOutcome.cancelled
+                : HanimeDioExperiment.outcomeForFallback(
+                    dioResult.errorMessage),
+            duration: watch.elapsed,
+          );
+          response = await loadViaBrowser!(uri, token);
+          if (!response.error) {
+            SourceNetworkPolicy.instance.recordRequest(
+              sourceKey: hanimeKey,
+              category: inferSourceRequestCategory('GET', uri.path),
+              transport: SourceRequestTransport.webview,
+              fallbackChain: const [
+                SourceRequestTransport.dio,
+                SourceRequestTransport.webview,
+              ],
+              outcome: SourceRequestOutcome.success,
+              duration: watch.elapsed,
+            );
+          }
+        }
+      } else {
+        response = await (browser?.load ?? _loader)(uri, token);
+      }
       if (!isAvailable || token.isCancelled) {
         return const Res.error('Cancelled');
       }
       if (response.error) return Res.fromErrorRes(response);
       if (isCloudflareChallengePage(response.data, 200)) {
-        return Res.error(CloudflareException(uri.toString()).toString());
+        final challenge = CloudflareException(uri.toString());
+        return Res.error(challenge.toString(), errorCause: challenge);
       }
       if (uri.path.startsWith('/user/') &&
           HanimeParser.isLoggedOut(response.data)) {
@@ -189,7 +292,7 @@ class HanimeNetwork implements VideoPlaybackSource {
     } catch (error) {
       Log.warning('Hanime',
           'Page request failed: path=${uri.path}; type=${error.runtimeType}');
-      return const Res.error('Hanime 网络请求失败');
+      return Res.error('Hanime 网络请求失败', errorCause: error);
     } finally {
       availabilityChanges?.removeListener(changed);
       accountSessionChanges.removeListener(changed);
@@ -207,11 +310,13 @@ class HanimeNetwork implements VideoPlaybackSource {
       final current = int.tryParse(uri.queryParameters['page'] ?? '') ?? 1;
       return Res(videos, subData: videos.isEmpty ? current : last);
     } on FormatException catch (error) {
-      return Res.error(error.message == 'Login required'
-          ? '请先登录 Hanime 账号'
-          : 'Hanime 页面数据异常，请刷新重试');
+      return Res.error(
+          error.message == 'Login required'
+              ? '请先登录 Hanime 账号'
+              : 'Hanime 页面数据异常，请刷新重试',
+          errorCause: error);
     } catch (e) {
-      return Res.error('Hanime 页面数据异常，请刷新重试');
+      return Res.error('Hanime 页面数据异常，请刷新重试', errorCause: e);
     }
   }
 
@@ -239,6 +344,7 @@ class HanimeNetwork implements VideoPlaybackSource {
   }
 
   Future<Res<bool>> setSaved(String id, {required bool saved}) async {
+    if (_cacheReads) _readCache.clear(SourceCacheInvalidation.write);
     if (!isHanimeId(id)) return const Res.error('Invalid video ID');
     if (_source?.isLogin != true) return const Res.error('Login required');
     if (_changingAccount) return const Res.error('Login state changed');
@@ -296,11 +402,11 @@ class HanimeNetwork implements VideoPlaybackSource {
     if (video.isSaved == saved) return Res(saved);
     final token = HanimeParser.csrfToken(detail.data);
     if (token == null) return const Res.error('无法获取 Hanime 操作令牌');
-    final dio = logDio(BaseOptions(
+    final dio = SourceDioFactory.create(SourceDioConfig(
+      sourceKey: hanimeKey,
       baseUrl: hanimeBaseUrl,
       responseType: ResponseType.plain,
       extra: {
-        'sourceKey': hanimeKey,
         CookieManagerSql.responseGuardKey: () =>
             isAvailable && accountRevision == accountSessionRevision,
       },
@@ -310,13 +416,8 @@ class HanimeNetwork implements VideoPlaybackSource {
         'Accept': 'text/html,application/json,*/*;q=0.8',
       },
       validateStatus: (status) => status != null && status < 600,
+      challengeHosts: const {'hanime1.me'},
     ));
-    final jar = SingleInstanceCookieJar.instance;
-    if (jar != null) {
-      dio.interceptors.add(CookieManagerSql(jar));
-    }
-    dio.interceptors
-        .add(CloudflareInterceptor(challengeHosts: const {'hanime1.me'}));
     try {
       final response = await dio.post<String>(
         '/save',
@@ -373,6 +474,7 @@ class HanimeNetwork implements VideoPlaybackSource {
       {required String videoId,
       required String artistId,
       required bool subscribed}) async {
+    if (_cacheReads) _readCache.clear(SourceCacheInvalidation.write);
     if (!isHanimeId(videoId) || !RegExp(r'^[1-9][0-9]*$').hasMatch(artistId)) {
       return const Res.error('Invalid artist ID');
     }
@@ -471,13 +573,13 @@ class HanimeNetwork implements VideoPlaybackSource {
   Future<Res<String>> _dioPostSubscribe(
       Uri detailUri, Map<String, String> fields, int accountRevision) async {
     final token = fields['_token'] ?? '';
-    final dio = logDio(BaseOptions(
+    final dio = SourceDioFactory.create(SourceDioConfig(
+      sourceKey: hanimeKey,
       baseUrl: hanimeBaseUrl,
       responseType: ResponseType.plain,
       connectTimeout: const Duration(seconds: 15),
       receiveTimeout: const Duration(seconds: 25),
       extra: {
-        'sourceKey': hanimeKey,
         CookieManagerSql.responseGuardKey: () =>
             isAvailable && accountRevision == accountSessionRevision,
       },
@@ -487,11 +589,8 @@ class HanimeNetwork implements VideoPlaybackSource {
         'Accept': 'application/json,*/*;q=0.8',
       },
       validateStatus: (status) => status != null && status < 600,
+      challengeHosts: const {'hanime1.me'},
     ));
-    final jar = SingleInstanceCookieJar.instance;
-    if (jar != null) dio.interceptors.add(CookieManagerSql(jar));
-    dio.interceptors
-        .add(CloudflareInterceptor(challengeHosts: const {'hanime1.me'}));
     try {
       final response = await dio.post<String>(
         '/subscribe',
@@ -521,16 +620,19 @@ class HanimeNetwork implements VideoPlaybackSource {
         return const Res.error('登录凭据已过期，请刷新后重试');
       }
       if (isCloudflareChallengePage(body, status)) {
-        return Res.error(CloudflareException(detailUri.toString()).toString());
+        final challenge = CloudflareException(detailUri.toString());
+        return Res.error(challenge.toString(), errorCause: challenge);
       }
       if (status < 200 || status >= 300) {
         return const Res.error('Hanime 关注操作失败，请检查登录状态');
       }
       return Res(body);
     } on DioException catch (error) {
-      return Res.error(error.type == DioExceptionType.cancel
-          ? 'Cancelled'
-          : error.message ?? 'Hanime 关注操作失败');
+      return Res.error(
+          error.type == DioExceptionType.cancel
+              ? 'Cancelled'
+              : error.message ?? 'Hanime 关注操作失败',
+          errorCause: error);
     } finally {
       dio.close(force: true);
     }

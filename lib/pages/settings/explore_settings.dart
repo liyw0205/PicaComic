@@ -269,14 +269,34 @@ Widget buildExploreSettings(BuildContext context, bool popUp) {
       _SettingsGroup(
         '视频列表',
         [
-          SelectSettingWithAppdata(
+          SliderSettingWithAppdata(
             title: "视频列表每行数量".tl,
             settingsIndex: videoListColumnsSettingIndex,
-            options: ["一行一个".tl, "一行两个".tl],
+            min: 1,
+            max: 3,
+            defaultValue: 2,
+            valueMapper: parseVideoListColumns,
+            settingEncoder: (value) => (value - 1).toString(),
+            labelBuilder: (value) => "$value 列".tl,
             icon: const Icon(Icons.video_library_outlined),
             onChanged: () {
               MyApp.updater?.call();
             },
+          ),
+          StatefulBuilder(
+            builder: (context, setState) => ListTile(
+              leading: const Icon(Icons.science_outlined),
+              title: Text("Hanime Dio 优先（实验）".tl),
+              subtitle: Text("仅普通列表/详情只读；默认关闭，挑战或异常回退宿主浏览器".tl),
+              trailing: Switch(
+                value: HanimeDioExperiment.enabled(appdata.implicitData),
+                onChanged: (value) {
+                  HanimeDioExperiment.setEnabled(appdata.implicitData, value);
+                  unawaited(appdata.writeImplicitData());
+                  setState(() {});
+                },
+              ),
+            ),
           ),
         ],
       ),

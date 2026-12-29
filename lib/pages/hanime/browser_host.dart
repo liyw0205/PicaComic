@@ -12,6 +12,8 @@ import 'package:pica_comic/network/hanime/hanime_network.dart';
 import 'package:pica_comic/network/hanime/models.dart';
 import 'package:pica_comic/network/hanime/parser.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/network/source_request_telemetry.dart';
 import 'package:pica_comic/pages/webview.dart';
 
 class HanimeBrowserHost extends StatefulWidget {
@@ -62,6 +64,30 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
   }
 
   Future<Res<bool>> _setSubscribed(String videoId, String artistId,
+      bool subscribed, CancelToken token) async {
+    final watch = Stopwatch()..start();
+    var outcome = SourceRequestOutcome.network;
+    try {
+      final result =
+          await _setSubscribedOnce(videoId, artistId, subscribed, token);
+      outcome = _browserResultOutcome(result);
+      return result;
+    } catch (_) {
+      outcome = SourceRequestOutcome.network;
+      rethrow;
+    } finally {
+      SourceNetworkPolicy.instance.recordRequest(
+        sourceKey: hanimeKey,
+        category: SourceRequestCategory.loginWrite,
+        transport: SourceRequestTransport.webview,
+        fallbackChain: const [SourceRequestTransport.webview],
+        outcome: outcome,
+        duration: watch.elapsed,
+      );
+    }
+  }
+
+  Future<Res<bool>> _setSubscribedOnce(String videoId, String artistId,
       bool subscribed, CancelToken token) async {
     final revision = HanimeNetwork.accountSessionRevision;
     bool current() =>
@@ -149,6 +175,29 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
   }
 
   Future<Res<bool>> _setSaved(String id, bool saved, CancelToken token) async {
+    final watch = Stopwatch()..start();
+    var outcome = SourceRequestOutcome.network;
+    try {
+      final result = await _setSavedOnce(id, saved, token);
+      outcome = _browserResultOutcome(result);
+      return result;
+    } catch (_) {
+      outcome = SourceRequestOutcome.network;
+      rethrow;
+    } finally {
+      SourceNetworkPolicy.instance.recordRequest(
+        sourceKey: hanimeKey,
+        category: SourceRequestCategory.loginWrite,
+        transport: SourceRequestTransport.webview,
+        fallbackChain: const [SourceRequestTransport.webview],
+        outcome: outcome,
+        duration: watch.elapsed,
+      );
+    }
+  }
+
+  Future<Res<bool>> _setSavedOnce(
+      String id, bool saved, CancelToken token) async {
     final revision = HanimeNetwork.accountSessionRevision;
     bool current() =>
         _current &&
@@ -245,7 +294,41 @@ class _HanimeBrowserHostState extends State<HanimeBrowserHost> {
     });
   }
 
+  SourceRequestOutcome _browserResultOutcome(Res<Object?> result) {
+    if (!result.error) return SourceRequestOutcome.success;
+    final message = result.errorMessage ?? '';
+    if (message.contains('Cancelled')) return SourceRequestOutcome.cancelled;
+    if (message.contains('Cloudflare')) return SourceRequestOutcome.challenge;
+    if (message == 'Login expired') return SourceRequestOutcome.loginExpired;
+    if (message.contains('超时') || message.contains('Timeout')) {
+      return SourceRequestOutcome.timeout;
+    }
+    return SourceRequestOutcome.network;
+  }
+
   Future<Res<String>> _navigate(Uri uri, CancelToken token) async {
+    final watch = Stopwatch()..start();
+    var outcome = SourceRequestOutcome.network;
+    try {
+      final result = await _navigateOnce(uri, token);
+      outcome = _browserResultOutcome(result);
+      return result;
+    } catch (_) {
+      outcome = SourceRequestOutcome.network;
+      rethrow;
+    } finally {
+      SourceNetworkPolicy.instance.recordRequest(
+        sourceKey: hanimeKey,
+        category: inferSourceRequestCategory('GET', uri.path),
+        transport: SourceRequestTransport.webview,
+        fallbackChain: const [SourceRequestTransport.webview],
+        outcome: outcome,
+        duration: watch.elapsed,
+      );
+    }
+  }
+
+  Future<Res<String>> _navigateOnce(Uri uri, CancelToken token) async {
     if (!_current || uri.origin != hanimeBaseUrl) {
       return const Res.error('Cancelled');
     }

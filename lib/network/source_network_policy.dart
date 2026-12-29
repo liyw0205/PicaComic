@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:pica_comic/network/cloudflare_session.dart';
+import 'package:pica_comic/network/source_request_telemetry.dart';
 
 enum SourceRetryHint { hardChallenge }
 
@@ -95,6 +96,7 @@ class SourceNetworkHealth {
   int parseFailures = 0;
   int consecutiveFailures = 0;
   DateTime? openedUntil;
+  final SourceRequestTelemetry requestTelemetry = SourceRequestTelemetry();
 
   String get state => _stateAt(DateTime.now());
 
@@ -124,6 +126,7 @@ class SourceNetworkHealth {
       'parseFailures': parseFailures,
       'consecutiveFailures': consecutiveFailures,
       'cooldownRemainingMs': remaining,
+      'requestTelemetry': requestTelemetry.toJson(),
     };
   }
 }
@@ -143,6 +146,9 @@ class SourceNetworkPolicy {
   static const int maxBuckets = 256;
 
   final DateTime Function() _now;
+  /// Set to false to stop collecting request telemetry without changing
+  /// request routing, retries, caching or source health counters.
+  bool telemetryEnabled = true;
   final Map<String, SourceNetworkConfig> _configs =
       <String, SourceNetworkConfig>{};
   final Map<String, _SourceBucket> _buckets = <String, _SourceBucket>{};
@@ -460,6 +466,135 @@ class SourceNetworkPolicy {
     _bucket(_normaliseKey(sourceKey) ?? 'unknown').health.retries++;
   }
 
+  /// Records one completed request attempt against the same bounded health
+  /// bucket used by the source policy. Never throws and stores only enum
+  /// names, counters and duration buckets (never URLs or headers).
+  void recordRequest({
+    required String sourceKey,
+    required SourceRequestCategory category,
+    required SourceRequestTransport transport,
+    Iterable<SourceRequestTransport>? fallbackChain,
+    required SourceRequestOutcome outcome,
+    required Duration duration,
+    int retries = 0,
+    int count = 1,
+  }) {
+    if (!telemetryEnabled) return;
+    try {
+      final key = _normaliseKey(sourceKey) ?? 'unknown';
+      _bucket(key).health.requestTelemetry.record(
+            category: category,
+            transport: transport,
+            fallbackChain: fallbackChain,
+            outcome: outcome,
+            duration: duration,
+            retries: retries,
+            count: count,
+          );
+    } catch (_) {
+      // Instrumentation must never affect the request path.
+    }
+  }
+
+  /// Convenience entry point for Dio adapters. Category/fallback hints can be
+  /// passed via [RequestOptions.extra] (`requestCategory`, `requestFallback`)
+  /// but sensitive options are never copied into telemetry.
+  void recordRequestFromOptions(
+    RequestOptions options, {
+    required SourceRequestTransport transport,
+    required SourceRequestOutcome outcome,
+    required Duration duration,
+    int retries = 0,
+    int count = 1,
+  }) {
+    if (!telemetryEnabled) return;
+    try {
+      final extra = options.extra;
+      final explicit = extra['sourceKey'] ??
+          extra['source_key'] ??
+          extra['picaSourceKey'];
+      final categoryValue =
+          extra['requestCategory'] ?? extra['request_category'];
+      final category = categoryValue == null
+          ? inferSourceRequestCategory(options.method, options.uri.path)
+          : parseSourceRequestCategory(categoryValue);
+      final rawChain =
+          extra['requestFallback'] ?? extra['request_fallback'];
+      List<SourceRequestTransport>? chain;
+      if (rawChain is Iterable) {
+        chain = [
+          for (final value in rawChain)
+            parseSourceRequestTransport(value)
+        ];
+      } else if (rawChain is String && rawChain.trim().isNotEmpty) {
+        chain = [
+          for (final value in rawChain.split('>'))
+            parseSourceRequestTransport(value)
+        ];
+      }
+      recordRequest(
+        sourceKey: explicit?.toString() ?? 'unknown',
+        category: category,
+        transport: transport,
+        fallbackChain: chain,
+        outcome: outcome,
+        duration: duration,
+        retries: retries,
+        count: count,
+      );
+    } catch (_) {
+      // Instrumentation must never affect the request path.
+    }
+  }
+
+  SourceRequestOutcome outcomeForErrorKind(SourceNetworkErrorKind kind) {
+    switch (kind) {
+      case SourceNetworkErrorKind.cancelled:
+        return SourceRequestOutcome.cancelled;
+      case SourceNetworkErrorKind.timeout:
+        return SourceRequestOutcome.timeout;
+      case SourceNetworkErrorKind.connection:
+      case SourceNetworkErrorKind.tls:
+      case SourceNetworkErrorKind.circuitOpen:
+        return SourceRequestOutcome.network;
+      case SourceNetworkErrorKind.authentication:
+        return SourceRequestOutcome.loginExpired;
+      case SourceNetworkErrorKind.rateLimited:
+        return SourceRequestOutcome.rateLimited;
+      case SourceNetworkErrorKind.parse:
+        return SourceRequestOutcome.parse;
+      case SourceNetworkErrorKind.server:
+      case SourceNetworkErrorKind.client:
+        return SourceRequestOutcome.httpError;
+      case SourceNetworkErrorKind.responseTooLarge:
+      case SourceNetworkErrorKind.unknown:
+        return SourceRequestOutcome.other;
+    }
+  }
+
+  SourceRequestOutcome outcomeForStatus(int? statusCode) {
+    if (statusCode == null || statusCode < 400) {
+      return SourceRequestOutcome.success;
+    }
+    if (statusCode == 401 || statusCode == 419) {
+      return SourceRequestOutcome.loginExpired;
+    }
+    if (statusCode == 403) return SourceRequestOutcome.challenge;
+    if (statusCode == 408) return SourceRequestOutcome.timeout;
+    if (statusCode == 429) return SourceRequestOutcome.rateLimited;
+    return SourceRequestOutcome.httpError;
+  }
+
+  SourceRequestOutcome outcomeForError(Object error) {
+    if (error.runtimeType.toString().contains('CloudflareException')) {
+      return SourceRequestOutcome.challenge;
+    }
+    if (error is DioException && error.type == DioExceptionType.cancel) {
+      return SourceRequestOutcome.cancelled;
+    }
+    return outcomeForErrorKind(classify(error));
+  }
+
   void reportFailure(SourceNetworkLease lease, Object error) {
     if (lease._released) return;
     final kind = classify(error);
@@ -499,6 +634,9 @@ class SourceNetworkPolicy {
     }
     lease.release();
   }
+
+  SourceRequestTelemetry bucketTelemetry(String sourceKey) =>
+      _bucket(_normaliseKey(sourceKey) ?? 'unknown').health.requestTelemetry;
 
   void _recordSuccess(SourceNetworkHealth health) {
     health.successes++;

@@ -321,6 +321,7 @@ class VideoPagedGrid<T> extends StatefulWidget {
       this.toolbarActions,
       this.compactTiles = false,
       this.refreshTag,
+      this.beforeRefresh,
       this.sectionBar,
       super.key});
 
@@ -339,6 +340,10 @@ class VideoPagedGrid<T> extends StatefulWidget {
   /// Optional SimpleController tag so a host page's refresh button can
   /// trigger a pull-to-refresh of this grid.
   final String? refreshTag;
+
+  /// Called just before an explicit refresh (pull-to-refresh or the host
+  /// page's refresh button) so sources with a read cache can bypass it.
+  final VoidCallback? beforeRefresh;
 
   /// Optional full-width in-source section tab strip rendered above the
   /// filter toolbar (e.g. underline tabs for 最近更新 / 热门 / 新片).
@@ -421,6 +426,7 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
   }
 
   Future<void> _refresh() {
+    widget.beforeRefresh?.call();
     _cancel();
     return _load(1);
   }
@@ -453,7 +459,7 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
       }
     } catch (error) {
       if (!_accepts(generation)) return;
-      _error = 'Network request failed: ${error.runtimeType}';
+      _error = sourceFailureMessage(error, 'Network request failed');
       _failedPage = page;
     } finally {
       if (_accepts(generation)) {
@@ -473,7 +479,9 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
                   withAppbar: false,
                   retry: () => unawaited(_load(_failedPage)))
             else
-              InlineError(_error!, textAlign: TextAlign.center),
+              InlineError(
+                  _error!,
+                  textAlign: TextAlign.center),
             if (!_error!.contains('CloudflareException:'))
               TextButton.icon(
                 key: const Key('r34-retry'),

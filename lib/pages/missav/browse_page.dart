@@ -10,6 +10,7 @@ import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/state_controller.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/source_error_message.dart';
 import 'package:pica_comic/network/missav/browser_scripts.dart';
 import 'package:pica_comic/network/missav/browser_session.dart';
 import 'package:pica_comic/network/missav/browser_bridge.dart';
@@ -1000,7 +1001,7 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
                     ? SizedBox(
                         height: 180,
                         child: NetworkError(
-                            message: _error!,
+                            message: sourceFailureMessage(null, _error),
                             retry: _network.available ? _retry : null,
                             withAppbar: false))
                     : _loading && (_videos.isEmpty || _loadingMore)
@@ -1144,14 +1145,17 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
                                         SizedBox(
                                             height: 200,
                                             child: NetworkError(
-                                                message: _error!,
+                                                message: sourceFailureMessage(
+                                                    null, _error),
                                                 retry: _network.available
                                                     ? _retry
                                                     : null,
                                                 withAppbar: false)),
-                                        if (_error!
-                                            .toLowerCase()
-                                            .contains('login'))
+                                        if (describeSourceFailure(
+                                                    null,
+                                                    detail: _error)
+                                                .action ==
+                                            SourceFailureAction.login)
                                           TextButton.icon(
                                               onPressed: _login,
                                               icon: const Icon(Icons.login),
@@ -1386,7 +1390,7 @@ class _MissAvCategoryPageState extends State<MissAvCategoryPage> {
                         ? SizedBox(
                             height: 180,
                             child: NetworkError(
-                                message: _error!,
+                                message: sourceFailureMessage(null, _error),
                                 retry: () => unawaited(
                                     _failedMore ? _load(more: true) : _load()),
                                 withAppbar: false))

@@ -18,6 +18,9 @@ import 'package:pica_comic/debug/mcp_webview_session.dart';
 import 'package:pica_comic/debug/mcp_site_cookies.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/tools/source_health_checker.dart';
 import 'package:pica_comic/pages/category_page.dart';
 import 'package:pica_comic/network/iwara/models.dart';
 import 'package:pica_comic/network/jable/models.dart';
@@ -884,6 +887,42 @@ class McpDebugServer extends ChangeNotifier {
           }),
         },
         {
+          'name': 'app_diagnostics',
+          'description':
+              '直接返回诊断报告与请求统计（含各源 readCache 命中率、传输/回退链），'
+              '等价于「源健康自检 → 复制诊断报告」，无需剪贴板。'
+              'probe=true 时会重新探测各源可达性（会发起网络请求）。',
+          'inputSchema': _objectSchema(properties: {
+            'probe': {
+              'type': 'boolean',
+              'description': '是否重新执行各源健康探测，默认 false 只读现有统计',
+            },
+          }),
+        },
+        {
+          'name': 'app_refresh',
+          'description':
+              '触发指定源浏览页的刷新（与用户下拉刷新走同一条路径，会绕过只读缓存）。'
+              'source 取 hanime/jable/iwara/rule34video，或直接给页面注册的 tag。',
+          'inputSchema': _objectSchema(properties: {
+            'source': _stringProperty('来源 key：hanime/jable/iwara/rule34video'),
+            'tag': _stringProperty('直接指定 SimpleController 的 tag'),
+          }),
+        },
+        {
+          'name': 'app_cloudflare_verify',
+          'description':
+              '对指定来源或 URL 启动 Cloudflare 验证流程并等待结果。'
+              '能自动通过时直接返回 verified=true；需要人工点选时返回 needsUser=true，'
+              '此时请把界面留给用户完成。',
+          'inputSchema': _objectSchema(properties: {
+            'source': _stringProperty('来源 key：missav/jable/hanime/iwara/rule34video'),
+            'url': _stringProperty('直接指定需要验证的 URL'),
+            'timeoutSeconds': _integerProperty('最长等待秒数',
+                minimum: 5, maximum: 180),
+          }),
+        },
+        {
           'name': 'mcp_status',
           'description': '查看 MCP 服务监听地址、Token 状态和局域网地址。',
           'inputSchema': _objectSchema(properties: {}),
@@ -1045,6 +1084,12 @@ class McpDebugServer extends ChangeNotifier {
           return _textTool(await _setSourceEnabled(arguments));
         case 'app_logs':
           return _textTool(_appLogs(arguments));
+        case 'app_diagnostics':
+          return _textTool(await _appDiagnostics(arguments));
+        case 'app_refresh':
+          return _textTool(await _appRefresh(arguments));
+        case 'app_cloudflare_verify':
+          return _textTool(await _appCloudflareVerify(arguments));
         case 'mcp_status':
           return _textTool(_mcpStatus());
         case 'mcp_logs':
@@ -1226,6 +1271,15 @@ class McpDebugServer extends ChangeNotifier {
               'width': media.physicalSize.width / media.devicePixelRatio,
               'height': media.physicalSize.height / media.devicePixelRatio,
               'dpr': media.devicePixelRatio,
+            },
+      // Layout mode decides whether panels use a bottom sheet or a side bar, so
+      // a "panel did not appear" report needs this to be observable.
+      'layout': App.globalContext == null
+          ? null
+          : {
+              'uiMode': App.uiMode(App.globalContext!).name,
+              'shortestSide':
+                  MediaQuery.sizeOf(App.globalContext!).shortestSide,
             },
       'sources': {
         'jable': appdata.appSettings.isComicSourceEnabled(jableKey),
@@ -1751,6 +1805,105 @@ class McpDebugServer extends ChangeNotifier {
             'content': entry.content,
           },
       ],
+    };
+  }
+
+  /// Browse-page refresh controllers registered by `VideoPagedGrid.refreshTag`.
+  /// Triggering one is equivalent to the user pulling the list to refresh, so
+  /// it also exercises the explicit-refresh path that bypasses the read cache.
+  static const _refreshTags = <String, String>{
+    'hanime': 'Hanime',
+    'jable': 'Jable',
+    'iwara': 'Iwara',
+    'rule34video': 'Rule34Video',
+  };
+
+  Future<Map<String, dynamic>> _appRefresh(Map<String, dynamic> args) async {
+    final source = (args['source'] as String?)?.trim().toLowerCase();
+    final tag = (args['tag'] as String?)?.trim();
+    final resolved = tag?.isNotEmpty == true
+        ? tag!
+        : source == null
+            ? null
+            : _refreshTags[source];
+    if (resolved == null) {
+      return {
+        'ok': false,
+        'message': '需要 source(${_refreshTags.keys.join('/')}) 或 tag',
+      };
+    }
+    final controller =
+        StateController.findOrNull<SimpleController>(tag: resolved);
+    if (controller == null) {
+      return {
+        'ok': false,
+        'tag': resolved,
+        'message': '当前没有该刷新控制器，请先打开对应源的列表页',
+      };
+    }
+    controller.refresh();
+    await _settle();
+    return {'ok': true, 'tag': resolved, 'source': source};
+  }
+
+  Future<Map<String, dynamic>> _appDiagnostics(Map<String, dynamic> args) async {
+    final probe = args['probe'] == true;
+    List<SourceHealthItem>? items;
+    if (probe) {
+      final enabled = [
+        for (final key in SourceHealthChecker.targets.keys)
+          if (ComicSource.find(key) != null &&
+              appdata.appSettings.isComicSourceEnabled(key))
+            key,
+      ];
+      items = await SourceHealthChecker.runAll(enabledKeys: enabled);
+    }
+    final summary = SourceNetworkPolicy.instance.diagnosticSummary();
+    return {
+      'ok': true,
+      'probe': probe,
+      'report': items == null
+          ? '请求统计: ${jsonEncode(summary)}'
+          : SourceHealthChecker.formatReport(items, appdata.settings[8]),
+      'telemetry': _jsonSafe(summary),
+    };
+  }
+
+  Future<Map<String, dynamic>> _appCloudflareVerify(
+      Map<String, dynamic> args) async {
+    final source = (args['source'] as String?)?.trim().toLowerCase();
+    final direct = (args['url'] as String?)?.trim();
+    final url = direct?.isNotEmpty == true
+        ? direct!
+        : source == null
+            ? null
+            : SourceHealthChecker.targets[source];
+    if (url == null) {
+      return {
+        'ok': false,
+        'message': '需要 source(${SourceHealthChecker.targets.keys.join('/')}) 或 url',
+      };
+    }
+    final timeout =
+        ((args['timeoutSeconds'] as num?)?.toInt() ?? 60).clamp(5, 180);
+    var finished = false;
+    unawaited(passCloudflare(CloudflareException(url), () => finished = true));
+    final deadline = DateTime.now().add(Duration(seconds: timeout));
+    while (!finished && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    final origin = Uri.parse(url).origin;
+    final stillPending = CloudflareChallengeCenter.instance.pending
+        .any((challenge) => challenge.key == origin);
+    return {
+      'ok': true,
+      'url': url,
+      'verified': finished,
+      'needsUser': !finished,
+      'stillPending': stillPending,
+      'hint': finished
+          ? '验证已通过，可重新读取该来源'
+          : '等待 $timeout 秒仍未通过，可能需要用户在界面完成点选',
     };
   }
 

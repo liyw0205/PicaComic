@@ -4,12 +4,18 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/network/iwara/models.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/network/source_request_coordinator.dart';
+import 'package:pica_comic/network/source_request_telemetry.dart';
 
 class IwaraBrowserResult {
-  const IwaraBrowserResult({this.body, this.challenge = false});
+  const IwaraBrowserResult(
+      {this.body, this.challenge = false, this.budgetBusy = false});
 
   final String? body;
   final bool challenge;
+  final bool budgetBusy;
 }
 
 const _snapshotScript = r'''
@@ -82,6 +88,61 @@ class IwaraBrowserDocument {
       snapshot['challenge'] == true;
 
   static Future<IwaraBrowserResult> fetch({
+    required Uri uri,
+    required String userAgent,
+    CancelToken? cancelToken,
+    Duration timeout = const Duration(seconds: 25),
+    int sessionRevision = 0,
+    bool Function()? stillValid,
+  }) async {
+    final watch = Stopwatch()..start();
+    var outcome = SourceRequestOutcome.network;
+    try {
+      final budgeted = await SourceHeadlessBudget.shared.tryRun(
+        sessionRevision,
+        () => _fetchOnce(
+          uri: uri,
+          userAgent: userAgent,
+          cancelToken: cancelToken,
+          timeout: timeout,
+        ),
+        stillValid: () =>
+            cancelToken?.isCancelled != true && (stillValid?.call() ?? true),
+      );
+      if (budgeted == null) {
+        outcome = SourceRequestOutcome.rateLimited;
+        return const IwaraBrowserResult(budgetBusy: true);
+      }
+      final result = budgeted;
+      if (cancelToken?.isCancelled == true) {
+        outcome = SourceRequestOutcome.cancelled;
+      } else if (result.challenge) {
+        outcome = SourceRequestOutcome.challenge;
+      } else if (result.body != null) {
+        outcome = SourceRequestOutcome.success;
+      } else {
+        outcome = SourceRequestOutcome.timeout;
+      }
+      return result;
+    } catch (_) {
+      outcome = SourceRequestOutcome.network;
+      rethrow;
+    } finally {
+      SourceNetworkPolicy.instance.recordRequest(
+        sourceKey: iwaraKey,
+        category: inferSourceRequestCategory('GET', uri.path),
+        transport: SourceRequestTransport.headless,
+        fallbackChain: const [
+          SourceRequestTransport.dio,
+          SourceRequestTransport.headless,
+        ],
+        outcome: outcome,
+        duration: watch.elapsed,
+      );
+    }
+  }
+
+  static Future<IwaraBrowserResult> _fetchOnce({
     required Uri uri,
     required String userAgent,
     CancelToken? cancelToken,

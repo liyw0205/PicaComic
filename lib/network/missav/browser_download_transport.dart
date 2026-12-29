@@ -5,6 +5,9 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/network/source_request_telemetry.dart';
+import 'models.dart';
 
 /// Transport that issues HLS requests from inside a browser page so Cloudflare
 /// and surrit's WAF see a genuine Chrome WebView TLS fingerprint, cookies and UA.
@@ -217,6 +220,10 @@ class WebViewMissAvDownloadTransport implements MissAvDownloadTransport {
 
   @override
   Future<String> fetchText(Uri url, {CancelToken? cancelToken}) async {
+    return _trackDownload(url, () => _fetchTextOnce(url, cancelToken));
+  }
+
+  Future<String> _fetchTextOnce(Uri url, CancelToken? cancelToken) async {
     try {
       final res = await _fetch(url, false, cancelToken);
       final text = res['text'] as String? ?? '';
@@ -241,6 +248,10 @@ class WebViewMissAvDownloadTransport implements MissAvDownloadTransport {
 
   @override
   Future<Uint8List> fetchBytes(Uri url, {CancelToken? cancelToken}) async {
+    return _trackDownload(url, () => _fetchBytesOnce(url, cancelToken));
+  }
+
+  Future<Uint8List> _fetchBytesOnce(Uri url, CancelToken? cancelToken) async {
     Map<String, dynamic> res;
     try {
       res = await _fetch(url, true, cancelToken);
@@ -252,6 +263,41 @@ class WebViewMissAvDownloadTransport implements MissAvDownloadTransport {
     final b64 = res['b64'] as String? ?? '';
     if (b64.isEmpty) throw const FormatException('Empty browser segment');
     return base64Decode(b64);
+  }
+
+  Future<T> _trackDownload<T>(Uri url, Future<T> Function() action) async {
+    final watch = Stopwatch()..start();
+    final policy = SourceNetworkPolicy.instance;
+    var outcome = SourceRequestOutcome.network;
+    try {
+      final value = await action();
+      outcome = SourceRequestOutcome.success;
+      return value;
+    } on DioException catch (error) {
+      outcome = error.type == DioExceptionType.cancel
+          ? SourceRequestOutcome.cancelled
+          : error.response?.statusCode != null
+              ? policy.outcomeForStatus(error.response!.statusCode!)
+              : policy.outcomeForError(error);
+      rethrow;
+    } on FormatException {
+      outcome = SourceRequestOutcome.parse;
+      rethrow;
+    } catch (error) {
+      outcome = policy.outcomeForError(error);
+      rethrow;
+    } finally {
+      policy.recordRequest(
+        sourceKey: missavKey,
+        category: url.path.toLowerCase().endsWith('.m3u8')
+            ? SourceRequestCategory.play
+            : SourceRequestCategory.download,
+        transport: SourceRequestTransport.headless,
+        fallbackChain: const [SourceRequestTransport.headless],
+        outcome: outcome,
+        duration: watch.elapsed,
+      );
+    }
   }
 
   @override

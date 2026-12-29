@@ -81,11 +81,11 @@ class SettingsSchema {
       iwaraEnabledSettingIndex,
       mcpDebugSettingIndex,
       mcpDebugLanSettingIndex,
-      videoListColumnsSettingIndex,
       ReaderSettingsData.statusIndex,
     ]) {
       range(i, 0, 1);
     }
+    range(videoListColumnsSettingIndex, 0, 2);
     check(1, const ['dd', 'da', 'ld', 'vd'].contains(result[1]));
     range(9, 1, 6);
     range(16, 0, 10);

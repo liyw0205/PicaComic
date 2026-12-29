@@ -2300,16 +2300,42 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
   }
 
   void favoriteComic(FavoriteComicWidget widget) {
-    if (UiMode.m1(context)) {
-      showModalBottomSheet(context: context, builder: (context) => widget);
-    } else {
-      showSideBar(
-        App.globalContext!,
-        widget,
-        title: "收藏漫画".tl,
-        useSurfaceTintColor: true,
-      );
-    }
+    showFavoriteComicPanel(context, widget);
+  }
+}
+
+/// Key attached to the open favorite panel, if any.
+GlobalKey? _favoriteComicPanelKey;
+
+/// Whether a favorite comic/video panel is currently mounted.
+@visibleForTesting
+bool get videoFavoritePanelOpen => _favoriteComicPanelKey?.currentContext != null;
+
+/// Shared favorite panel entry for both comics and videos.
+///
+/// Uses the same bottom sheet (m1) / side bar layout everywhere and ignores
+/// repeated taps while the panel is still mounted. Opening the panel never
+/// awaits network requests; platform folders are loaded lazily by the widget.
+void showFavoriteComicPanel(BuildContext context, FavoriteComicWidget widget) {
+  final isPhoneLayout = UiMode.m1(context);
+  final size = MediaQuery.sizeOf(context);
+  if (videoFavoritePanelOpen) {
+    Log.info('Favorite',
+        'Panel ignored (already open) route=${isPhoneLayout ? "bottomSheet" : "sideBar"}');
+    return;
+  }
+  Log.info('Favorite',
+      'Panel route=${isPhoneLayout ? "bottomSheet" : "sideBar"} '
+      'size=${size.width.round()}x${size.height.round()} '
+      'canPop=${Navigator.maybeOf(context)?.canPop() == true}');
+  final key = _favoriteComicPanelKey = GlobalKey();
+  final panel = KeyedSubtree(key: key, child: widget);
+  if (isPhoneLayout) {
+    unawaited(showModalBottomSheet<void>(
+        context: context, builder: (_) => panel));
+  } else {
+    unawaited(showSideBar(App.globalContext ?? context, panel,
+        title: '收藏漫画'.tl, useSurfaceTintColor: true));
   }
 }
 
@@ -2380,16 +2406,15 @@ FavoriteComicWidget videoFavoriteWidget({
   required bool? favoriteOnPlatform,
   required String platformName,
   required void Function(bool favorite) setFavorite,
-  Future<Res<bool>> Function()? favoriteOnPlatformLoader,
   Future<Res<bool>> Function()? addPlatformFavorite,
   Future<Res<bool>> Function()? cancelPlatformFavorite,
 }) {
   return FavoriteComicWidget(
     havePlatformFavorite: havePlatformFavorite,
     needLoadFolderData: false,
-    folders: {'0': platformName},
+    folders: havePlatformFavorite ? {'0': platformName} : const {},
+    initialFolder: havePlatformFavorite ? '0' : null,
     favoriteOnPlatform: favoriteOnPlatform,
-    favoriteOnPlatformLoader: favoriteOnPlatformLoader,
     localFavoriteItem: localFavoriteItem,
     setFavorite: setFavorite,
     cancelPlatformFavorite: cancelPlatformFavorite,
@@ -2421,33 +2446,37 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
   bool isAdding = false;
   bool _loadingFolders = false;
   String? _folderError;
+  List<String> _localFolderNames = const [];
   bool? platformFavorite;
-  bool _loadingPlatformFavorite = false;
-  String? _platformFavoriteError;
 
   @override
   void initState() {
     super.initState();
-    selected = widget.havePlatformFavorite && widget.initialFolder != null
-        ? [widget.initialFolder!]
-        : [];
-    if (!widget.havePlatformFavorite) {
+    if (widget.havePlatformFavorite) {
+      page = 0;
+      selected = widget.initialFolder != null ? [widget.initialFolder!] : [];
+    } else {
       page = 1;
+      selected = [];
     }
     folders = widget.folders;
     platformFavorite = widget.favoriteOnPlatform;
     _tabController =
-        TabController(length: widget.havePlatformFavorite ? 2 : 1, vsync: this)
+        TabController(
+            length: widget.havePlatformFavorite ? 2 : 1,
+            initialIndex: 0,
+            vsync: this)
           ..addListener(_onTabChanged);
-    unawaited(_loadAddedFolders());
-    if (widget.havePlatformFavorite && widget.needLoadFolderData) {
-      unawaited(_loadFolders());
-    }
-    if (widget.havePlatformFavorite &&
-        platformFavorite == null &&
-        widget.favoriteOnPlatformLoader != null) {
-      unawaited(_loadPlatformFavorite());
-    }
+    // Defer synchronous sqlite reads (and optional network lookups) until after
+    // the first frame so opening the favorite sheet is never blocked by them.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _refreshLocalFolderNames();
+      unawaited(_loadAddedFolders());
+      if (widget.havePlatformFavorite && widget.needLoadFolderData) {
+        unawaited(_loadFolders());
+      }
+    });
   }
 
   @override
@@ -2457,10 +2486,9 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
   }
 
   void _onTabChanged() {
-    final nextPage = widget.havePlatformFavorite ? _tabController.index : 1;
-    if (page == nextPage) return;
+    if (_pageIndexForTab(_tabController.index) == page) return;
     setState(() {
-      page = nextPage;
+      page = _pageIndexForTab(_tabController.index);
       selected.clear();
       if (page == 0 && widget.initialFolder != null) {
         selected.add(widget.initialFolder!);
@@ -2468,11 +2496,31 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
     });
   }
 
+  int _pageIndexForTab(int index) =>
+      widget.havePlatformFavorite ? index : 1;
+
+  void _refreshLocalFolderNames() {
+    if (!mounted) return;
+    try {
+      setState(
+          () => _localFolderNames = LocalFavoritesManager().folderNames);
+    } catch (_) {
+      // Local favorites database may not be initialized in lightweight hosts.
+    }
+  }
+
   Future<void> _loadAddedFolders() async {
     try {
       final added = await LocalFavoritesManager()
           .find(widget.localFavoriteItem.target, widget.localFavoriteItem.type);
-      if (mounted) setState(() => addedFolders = added);
+      if (mounted) {
+        setState(() {
+          addedFolders = added;
+          try {
+            _localFolderNames = LocalFavoritesManager().folderNames;
+          } catch (_) {}
+        });
+      }
     } catch (error, stack) {
       log(
           'Failed to load local favorite folders: '
@@ -2504,31 +2552,6 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
       if (mounted) setState(() => _folderError = safeNetworkError(error));
     } finally {
       if (mounted) setState(() => _loadingFolders = false);
-    }
-  }
-
-  Future<void> _loadPlatformFavorite() async {
-    if (!mounted || _loadingPlatformFavorite) return;
-    setState(() {
-      _loadingPlatformFavorite = true;
-      _platformFavoriteError = null;
-    });
-    try {
-      final res = await widget.favoriteOnPlatformLoader!.call();
-      if (!mounted) return;
-      setState(() {
-        if (res.error) {
-          _platformFavoriteError = res.errorMessageWithoutNull;
-        } else {
-          platformFavorite = res.data;
-        }
-      });
-    } catch (error) {
-      if (mounted) {
-        setState(() => _platformFavoriteError = safeNetworkError(error));
-      }
-    } finally {
-      if (mounted) setState(() => _loadingPlatformFavorite = false);
     }
   }
 
@@ -2772,21 +2795,9 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
           : const Center(child: CircularProgressIndicator());
     }
 
-    if (widget.havePlatformFavorite &&
-        widget.favoriteOnPlatformLoader != null &&
-        platformFavorite == null) {
-      platform = _platformFavoriteError != null
-          ? NetworkError(
-              message: _platformFavoriteError!,
-              retry: () => unawaited(_loadPlatformFavorite()),
-              withAppbar: false,
-            )
-          : const Center(child: CircularProgressIndicator());
-    }
-
     Widget local;
 
-    var localFolders = LocalFavoritesManager().folderNames;
+    final localFolders = _localFolderNames;
 
     var children = List.generate(localFolders.length,
         (index) => buildFolder(localFolders[index], localFolders[index], 1));
@@ -2808,7 +2819,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
           onPressed: () => showDialog(
               context: App.globalContext!,
               builder: (_) => const CreateFolderDialog()).then((value) {
-            if (mounted) setState(() {});
+            _refreshLocalFolderNames();
           }),
         ),
       ),

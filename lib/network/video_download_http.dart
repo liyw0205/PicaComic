@@ -172,6 +172,7 @@ Future<String> fetchVideoPlaylist({
   required Map<String, String> headers,
   required CancelToken cancelToken,
   Set<String> challengeHosts = const {},
+  String? sourceKey,
   String? sourceOrigin,
   Future<String?> Function()? browserFallback,
   Future<void> Function(Duration)? delay,
@@ -198,6 +199,8 @@ Future<String> fetchVideoPlaylist({
           final response = await dio.get<String>(candidate.toString(),
               cancelToken: cancelToken,
               options: Options(responseType: ResponseType.plain, extra: {
+                'requestCategory': 'play',
+                if (sourceKey != null) 'sourceKey': sourceKey,
                 if (cleanCookies) 'videoCleanCookies': true,
               }, headers: {
                 ...headers,

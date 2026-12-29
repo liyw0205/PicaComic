@@ -5,11 +5,11 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart'
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/log.dart';
-import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/network/source_dio_factory.dart';
 import 'package:pica_comic/network/video/playback_source.dart';
 
 import 'browser_fetch.dart';
@@ -117,8 +117,12 @@ class IwaraNetwork implements VideoPlaybackSource {
     final rendered = await IwaraBrowserDocument.fetch(
         uri: uri,
         userAgent: headers['User-Agent'] ?? webUA,
-        cancelToken: token);
+        cancelToken: token,
+        sessionRevision: ComicSource.find(iwaraKey)?.requestEpoch.value ?? 0);
     if (token?.isCancelled == true) return const Res.error('Cancelled');
+    if (rendered.budgetBusy) {
+      return const Res.error('Iwara 验证浏览器繁忙，请稍后重试');
+    }
     Log.info('Iwara',
         'WebView ${uri.path} json=${rendered.body != null} challenge=${rendered.challenge}');
     return resolveDocument(error, rendered, CloudflareChallengeCenter.instance);
@@ -126,10 +130,10 @@ class IwaraNetwork implements VideoPlaybackSource {
 
   static Future<Res<String>> _loadJson(
       Uri uri, Map<String, String> headers, CancelToken? cancelToken) async {
-    final dio = logDio(BaseOptions(
+    final dio = SourceDioFactory.create(SourceDioConfig(
+      sourceKey: iwaraKey,
       responseType: ResponseType.plain,
       extra: {
-        'sourceKey': iwaraKey,
         CookieManagerSql.responseGuardKey: () =>
             cancelToken?.isCancelled != true,
       },
@@ -137,11 +141,9 @@ class IwaraNetwork implements VideoPlaybackSource {
       receiveTimeout: const Duration(seconds: 30),
       validateStatus: (status) => status != null && status < 600,
       headers: headers,
+      challengeHosts: const {'iwara.tv'},
+      enqueueChallenge: false,
     ));
-    final jar = SingleInstanceCookieJar.instance;
-    if (jar != null) dio.interceptors.add(CookieManagerSql(jar));
-    dio.interceptors.add(CloudflareInterceptor(
-        challengeHosts: const {'iwara.tv'}, enqueueChallenge: false));
     try {
       final response =
           await dio.get<String>(uri.toString(), cancelToken: cancelToken);
@@ -170,9 +172,10 @@ class IwaraNetwork implements VideoPlaybackSource {
       }
       return Res(null,
           errorMessage: 'Iwara 网络请求失败',
-          subData: SourceNetworkPolicy.instance.classify(error));
+          subData: SourceNetworkPolicy.instance.classify(error),
+          errorCause: error);
     } catch (error) {
-      return Res.error(error.runtimeType.toString());
+      return Res.error(error.runtimeType.toString(), errorCause: error);
     } finally {
       dio.close(force: true);
     }

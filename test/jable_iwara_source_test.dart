@@ -114,6 +114,21 @@ void main() {
         '$jableBaseUrl/search/a%20b/2/');
   });
 
+  test('Jable successful page load clears stale global CF challenge entry',
+      () async {
+    final center = CloudflareChallengeCenter.instance;
+    center.complete('https://jable.tv');
+    center.enqueue(CloudflareException('https://jable.tv/latest-updates/'));
+    expect(center.pending.any((e) => e.key == 'https://jable.tv'), isTrue);
+
+    final net = JableNetwork.withLoader((uri, token) async {
+      return const Res(
+          '<html><div class="video-img-box"><a href="/videos/abc-123/" title="T"></a></div></html>');
+    });
+    await net.getList('/latest-updates/', 1);
+    expect(center.pending.any((e) => e.key == 'https://jable.tv'), isFalse);
+  });
+
   test('Jable page retries transient challenge responses three times',
       () async {
     var calls = 0;

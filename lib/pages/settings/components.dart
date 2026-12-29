@@ -153,6 +153,138 @@ class SelectSettingWithAppdata extends StatelessWidget {
   }
 }
 
+/// A slider backed by a single string setting entry.
+///
+/// Dragging only updates the local preview. The value is persisted when the
+/// gesture ends (`onChangeEnd`), so a failed or abandoned drag never mutates
+/// appdata. `valueMapper` / `settingEncoder` translate between the stored
+/// string and the slider's integer range when they differ.
+class SliderSettingWithAppdata extends StatefulWidget {
+  const SliderSettingWithAppdata({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.settingsIndex,
+    required this.min,
+    required this.max,
+    required this.labelBuilder,
+    this.defaultValue,
+    this.valueMapper,
+    this.settingEncoder,
+    this.onChanged,
+  });
+
+  final Widget icon;
+  final String title;
+  final int settingsIndex;
+  final int min;
+  final int max;
+  final String Function(int value) labelBuilder;
+  final int? defaultValue;
+  final int Function(String setting)? valueMapper;
+  final String Function(int value)? settingEncoder;
+  final void Function()? onChanged;
+
+  @override
+  State<SliderSettingWithAppdata> createState() =>
+      _SliderSettingWithAppdataState();
+}
+
+class _SliderSettingWithAppdataState extends State<SliderSettingWithAppdata> {
+  late int _value;
+
+  @override
+  void initState() {
+    super.initState();
+    _value = _readSetting();
+  }
+
+  @override
+  void didUpdateWidget(covariant SliderSettingWithAppdata oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.settingsIndex != widget.settingsIndex) {
+      _value = _readSetting();
+    }
+  }
+
+  int _readSetting() {
+    final raw = widget.settingsIndex < appdata.settings.length
+        ? appdata.settings[widget.settingsIndex]
+        : null;
+    final parsed = raw == null
+        ? null
+        : (widget.valueMapper?.call(raw) ?? int.tryParse(raw));
+    if (parsed == null || parsed < widget.min || parsed > widget.max) {
+      return widget.defaultValue ?? widget.min;
+    }
+    return parsed;
+  }
+
+  void _commit(double value) {
+    final intValue = value.round().clamp(widget.min, widget.max);
+    setState(() {
+      _value = intValue;
+    });
+    appdata.settings[widget.settingsIndex] =
+        (widget.settingEncoder?.call(intValue) ?? intValue.toString());
+    appdata.updateSettings();
+    widget.onChanged?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final label = widget.labelBuilder(_value);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: widget.icon,
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: Text(widget.title)),
+                    const SizedBox(width: 8),
+                    Text(label,
+                        semanticsLabel: label,
+                        style: Theme.of(context).textTheme.labelLarge),
+                  ],
+                ),
+                Semantics(
+                  label: widget.title,
+                  value: label,
+                  child: Slider(
+                    value: _value.toDouble(),
+                    min: widget.min.toDouble(),
+                    max: widget.max.toDouble(),
+                    divisions: widget.max - widget.min,
+                    label: label,
+                    semanticFormatterCallback: (value) =>
+                        widget.labelBuilder(value.round()),
+                    onChanged: (value) {
+                      setState(() {
+                        _value = value.round();
+                      });
+                    },
+                    onChangeEnd: _commit,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class SelectSetting extends StatelessWidget {
   const SelectSetting({
     super.key,

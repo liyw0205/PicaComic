@@ -251,7 +251,7 @@ class _FeedGridState extends State<_FeedGrid> {
                     ? SizedBox(
                         height: 180,
                         child: NetworkError(
-                            message: _error!,
+                            message: sourceFailureMessage(null, _error),
                             retry: _loadNext,
                             withAppbar: false))
                     : _loading

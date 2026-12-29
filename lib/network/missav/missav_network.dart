@@ -197,22 +197,26 @@ class MissAvNetwork {
       return Res(response);
     } on CloudflareException catch (error) {
       if (!available) return const Res.error('漫画源已关闭或已变更');
-      return Res.error(error.toString());
+      return Res.error(error.toString(), errorCause: error);
     } on DioException catch (error) {
       if (!available) return const Res.error('漫画源已关闭或已变更');
       if (error.response?.statusCode == 401 ||
           error.response?.statusCode == 419) {
         return Res(null,
-            errorMessage: 'Login expired', subData: error.response?.statusCode);
+            errorMessage: 'Login expired',
+            subData: error.response?.statusCode,
+            errorCause: error);
       }
       if (error.response?.statusCode != null) {
-        return Res.error('HTTP ${error.response!.statusCode}');
+        return Res.error('HTTP ${error.response!.statusCode}',
+            errorCause: error);
       }
       return Res(null,
           errorMessage: 'Network request failed',
-          subData: SourceNetworkPolicy.instance.classify(error));
+          subData: SourceNetworkPolicy.instance.classify(error),
+          errorCause: error);
     } catch (error) {
-      return Res.error(error.runtimeType.toString());
+      return Res.error(error.runtimeType.toString(), errorCause: error);
     } finally {
       source?.requestEpoch.removeListener(invalidate);
       dio.close(force: true);

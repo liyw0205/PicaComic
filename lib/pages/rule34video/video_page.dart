@@ -21,6 +21,7 @@ import 'package:pica_comic/network/rule34video/download.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/rule34video/rule34video_network.dart';
 import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/pages/video_detail_shell.dart';
 import 'package:pica_comic/pages/show_image_page.dart';
 import 'package:pica_comic/pages/downloading_page.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -418,7 +419,9 @@ class _R34VideoPageState extends State<R34VideoPage> {
       Log.warning('Video', 'Detail load failed: ${error.runtimeType}');
       setState(() {
         _loading = false;
-        _error = error is CloudflareException ? error.toString() : '视频加载失败';
+        _error = error is CloudflareException
+            ? error.toString()
+            : '视频加载失败';
       });
     }
   }
@@ -459,12 +462,9 @@ class _R34VideoPageState extends State<R34VideoPage> {
             .toList());
     final loggedIn = ComicSource.find(rule34videoKey)?.isLogin == true;
     try {
-      await showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        builder: (sheetContext) => SizedBox(
-          height: MediaQuery.sizeOf(sheetContext).height * 0.6,
-          child: FavoriteComicWidget(
+      showVideoFavoritePanel(
+        context,
+        FavoriteComicWidget(
             havePlatformFavorite: loggedIn,
             needLoadFolderData: false,
             folders: loggedIn ? const {'0': 'Rule34Video'} : const {},
@@ -518,11 +518,12 @@ class _R34VideoPageState extends State<R34VideoPage> {
               }
             },
           ),
-        ),
       );
-    } finally {
+    } catch (_) {
       if (mounted) setState(() => _openingFavorites = false);
+      rethrow;
     }
+    if (mounted) setState(() => _openingFavorites = false);
   }
 
   void _download() {
@@ -579,12 +580,13 @@ class _R34VideoPageState extends State<R34VideoPage> {
                   withAppbar: false,
                   retry: () => unawaited(_load())))
         else
-          Text((_error ?? '视频加载失败').tl),
-        TextButton.icon(
-            key: const Key('r34-detail-retry'),
-            onPressed: () => unawaited(_load()),
-            icon: const Icon(Icons.refresh),
-            label: Text('重试'.tl)),
+          InlineError(_error ?? '视频加载失败', textAlign: TextAlign.center),
+        if (_error != null)
+          TextButton.icon(
+              key: const Key('r34-detail-retry'),
+              onPressed: () => unawaited(_load()),
+              icon: const Icon(Icons.refresh),
+              label: Text('重试'.tl)),
       ]));
     }
     return _R34DetailContent(

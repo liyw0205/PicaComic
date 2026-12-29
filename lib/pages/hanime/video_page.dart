@@ -112,6 +112,12 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
     }
   }
 
+  /// Explicit user refresh must not be served from the read cache.
+  Future<void> _refresh() async {
+    _network.dropReadCache();
+    await _load();
+  }
+
   Future<void> _probeArtistSubscription(int run, String id) async {
     final result = await _network.getVideo(id, cancelToken: _request);
     if (!mounted ||
@@ -295,7 +301,9 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
           body: _loading
               ? const Center(child: CircularProgressIndicator())
               : NetworkError(
-                  message: _error ?? '视频不可用',
+                  message: _error == null
+                      ? '视频不可用'
+                      : sourceFailureMessage(null, _error),
                   withAppbar: false,
                   retry:
                       _network.isAvailable ? () => unawaited(_load()) : null));
@@ -306,7 +314,7 @@ class _HanimeVideoPageState extends State<HanimeVideoPage> {
         fallbackCover: widget.cover,
         detailTag: _tag,
         onPlay: _play,
-        onRefresh: _load,
+        onRefresh: _refresh,
         opening: _opening,
         network: _network,
         artistSubscribed: _artistSubscribed,

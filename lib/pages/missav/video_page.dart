@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/foundation/state_controller.dart';
+import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -16,7 +17,9 @@ import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/missav/download.dart';
 import 'package:pica_comic/network/missav/media.dart';
 import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/network/source_error_message.dart';
 import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/pages/video_detail_shell.dart';
 import 'package:pica_comic/network/missav/missav_network.dart';
 import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/pages/show_image_page.dart';
@@ -172,11 +175,11 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
     if (mounted && _network.available) await _load();
   }
 
-  Future<void> _save() async {
+  Future<bool> _save() async {
     final video = _video;
     final itemId = video?.itemId;
     if (_saving || _favoriteAdded || itemId == null || !_network.available)
-      return;
+      return false;
     final run = _generation;
     setState(() {
       _saving = true;
@@ -184,27 +187,86 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
     });
     final result = await _network.addFavoriteFromDetail(
         itemId: itemId, referer: video!.url);
-    if (!mounted || run != _generation) return;
+    if (!mounted || run != _generation) return false;
     setState(() {
       _saving = false;
       _favoriteAdded = !result.error;
       _favoriteError = result.errorMessage;
     });
+    _syncDetailFavoriteFlag();
+    return !result.error;
   }
 
-  Future<void> _removeSave() async {
+  Future<bool> _removeSave() async {
     final video = _video;
     final itemId = video?.itemId;
-    if (_saving || itemId == null || !_network.available) return;
+    if (_saving || itemId == null || !_network.available) return false;
     setState(() => _saving = true);
     final result = await _network.removeFavoriteFromDetail(
         itemId: itemId, referer: video!.url);
-    if (!mounted) return;
+    if (!mounted) return false;
     setState(() {
       _saving = false;
       if (!result.error) _favoriteAdded = false;
       _favoriteError = result.errorMessage;
     });
+    await _syncDetailFavoriteFlag();
+    return !result.error;
+  }
+
+  Future<void> _syncDetailFavoriteFlag() async {
+    final video = _video;
+    if (video == null) return;
+    final local = await LocalFavoritesManager()
+        .find(video.brief.id, const FavoriteType(missavSourceId));
+    final value = _favoriteAdded || local.isNotEmpty;
+    if (!mounted) return;
+    final logic = StateController.findOrNull<ComicPageLogic<MissAvVideo>>(
+        tag: _detailTag);
+    if (logic != null && logic.favorite != value) {
+      logic.favorite = value;
+      logic.update();
+    }
+  }
+
+  void _openFavoriteSheet(BuildContext sheetContext) {
+    final video = _video;
+    if (video == null) return;
+    final item = FavoriteItem.fromBaseComic(video.brief);
+    showVideoFavoritePanel(
+        sheetContext,
+        videoFavoriteWidget(
+          localFavoriteItem: item,
+          havePlatformFavorite: widget.downloaded == null &&
+              video.itemId != null,
+          favoriteOnPlatform: _favoriteAdded,
+          platformName: 'MissAV',
+          setFavorite: (value) {
+            final logic =
+                StateController.findOrNull<ComicPageLogic<MissAvVideo>>(
+                    tag: _detailTag);
+            if (logic != null && logic.favorite != value) {
+              logic.favorite = value;
+              logic.update();
+            }
+          },
+          addPlatformFavorite: video.itemId == null
+              ? null
+              : () async {
+                  final ok = await _save();
+                  return ok
+                      ? const Res(true)
+                      : Res.error(_favoriteError ?? '网络收藏失败');
+                },
+          cancelPlatformFavorite: video.itemId == null
+              ? null
+              : () async {
+                  final ok = await _removeSave();
+                  return ok
+                      ? const Res(true)
+                      : Res.error(_favoriteError ?? '取消网络收藏失败');
+                },
+        ));
   }
 
   Future<void> _play() async {
@@ -266,8 +328,8 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
       }
     } catch (error) {
       if (mounted && run == _generation && !token.isCancelled) {
-        setState(() => _downloadError =
-            error is CloudflareException ? error.toString() : '下载地址获取失败，请重试');
+        setState(() =>
+            _downloadError = sourceFailureMessage(error, '下载地址获取失败，请重试'));
       }
     } finally {
       dialog?.close();
@@ -298,7 +360,9 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
                             child: NetworkError(
                                 message: _error!,
                                 retry: _network.available ? _load : null)),
-                        if (_error!.toLowerCase().contains('login'))
+                        if (describeSourceFailure(null, detail: _error)
+                                .action ==
+                            SourceFailureAction.login)
                           TextButton.icon(
                               onPressed: _login,
                               icon: const Icon(Icons.login),
@@ -326,6 +390,7 @@ class _MissAvVideoPageState extends State<MissAvVideoPage> {
                             onPlay: _play,
                             onSave: _save,
                             onCancelSave: _removeSave,
+                            onOpenFavoritePanel: _openFavoriteSheet,
                             onDownload: _download,
                             preparingDownload: _preparingDownload,
                             downloadError: _downloadError,
@@ -384,6 +449,7 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
       required this.onPlay,
       required this.onSave,
       required this.onCancelSave,
+      required this.onOpenFavoritePanel,
       required this.onDownload,
       required this.onLogin,
       required this.onLanguage,
@@ -414,10 +480,10 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   final File? localCover;
   final Future<void> Function() onRefresh,
       onPlay,
-      onSave,
-      onCancelSave,
       onLogin,
       onDownload;
+  final Future<bool> Function() onSave, onCancelSave;
+  final void Function(BuildContext context) onOpenFavoritePanel;
   final VoidCallback onTogglePreview;
   final ValueChanged<String> onLanguage;
   final ValueChanged<MissAvLink> onLink;
@@ -483,25 +549,10 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
   @override
   void download() => unawaited(onDownload());
   @override
-  void openFavoritePanel() => favoriteComic(videoFavoriteWidget(
-        localFavoriteItem: toLocalFavoriteItem(),
-        havePlatformFavorite: !offline && video.itemId != null,
-        favoriteOnPlatform: favoriteAdded,
-        platformName: 'MissAV',
-        setFavorite: (value) {},
-        addPlatformFavorite: video.itemId == null
-            ? null
-            : () async {
-                await onSave();
-                return Res(favoriteAdded);
-              },
-        cancelPlatformFavorite: video.itemId == null
-            ? null
-            : () async {
-                await onCancelSave();
-                return Res(!favoriteAdded);
-              },
-      ));
+  void openFavoritePanel() {
+    onOpenFavoritePanel(App.navigatorKey.currentContext ?? context);
+  }
+
   @override
   FavoriteItem toLocalFavoriteItem() => FavoriteItem.fromBaseComic(video.brief);
 
@@ -630,11 +681,9 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
                 preparingDownload: preparingDownload,
                 onDownload: offline || !network.available ? null : onDownload,
                 favoriteKey: const Key('missav-favorite'),
-                favoriteAdded: favoriteAdded,
+                favoriteAdded: logic.favorite,
                 saving: saving,
-                onFavorite: favoriteAdded || video.itemId == null || offline
-                    ? null
-                    : onSave,
+                onFavorite: () => onOpenFavoritePanel(context),
                 shareKey: const Key('missav-share'),
                 onShare: () => unawaited(
                     Share.share('${video.brief.title}\n${video.url}'))),
@@ -649,8 +698,11 @@ class _MissAvDetailContent extends BaseComicPage<MissAvVideo> {
               SizedBox(
                   height: 160,
                   child: NetworkError(
-                      message: favoriteError!, withAppbar: false, retry: null)),
-              if (favoriteError!.toLowerCase().contains('login'))
+                      message: sourceFailureMessage(null, favoriteError),
+                      withAppbar: false,
+                      retry: null)),
+              if (describeSourceFailure(null, detail: favoriteError).action ==
+                  SourceFailureAction.login)
                 TextButton.icon(
                     onPressed: onLogin,
                     icon: const Icon(Icons.login),

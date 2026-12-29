@@ -8,6 +8,8 @@ import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/network/source_request_telemetry.dart';
 import 'package:pica_comic/foundation/runtime_metrics.dart';
 import 'package:pica_comic/network/video_download_http.dart';
 
@@ -182,6 +184,7 @@ class FileDownloader {
 
   Future<void> _download(StreamController<DownloadingStatus> controller) async {
     final metric = RuntimeMetrics.start('download.file');
+    final telemetryWatch = Stopwatch()..start();
     Timer? timer;
     Object? failure;
     StackTrace? failureStack;
@@ -282,6 +285,35 @@ class FileDownloader {
           cancelled: failure is DioException &&
               failure.type == DioExceptionType.cancel,
           bytes: _currentBytes);
+      final policy = SourceNetworkPolicy.instance;
+      final SourceRequestOutcome outcome;
+      if (_canceled ||
+          failure is DioException &&
+              failure.type == DioExceptionType.cancel) {
+        outcome = SourceRequestOutcome.cancelled;
+      } else if (failure == null) {
+        outcome = SourceRequestOutcome.success;
+      } else if (failure is CloudflareException) {
+        outcome = SourceRequestOutcome.challenge;
+      } else if (failure is FormatException) {
+        outcome = SourceRequestOutcome.parse;
+      } else if (failure is DioException &&
+          failure.response?.statusCode != null) {
+        outcome = policy.outcomeForStatus(failure.response!.statusCode!);
+      } else if (failure is DioException &&
+          failure.type == DioExceptionType.receiveTimeout) {
+        outcome = SourceRequestOutcome.timeout;
+      } else {
+        outcome = SourceRequestOutcome.network;
+      }
+      policy.recordRequest(
+        sourceKey: 'unknown',
+        category: SourceRequestCategory.download,
+        transport: SourceRequestTransport.dio,
+        fallbackChain: const [SourceRequestTransport.dio],
+        outcome: outcome,
+        duration: telemetryWatch.elapsed,
+      );
       unawaited(controller.close());
     }
   }

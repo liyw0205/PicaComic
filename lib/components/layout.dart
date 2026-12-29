@@ -171,10 +171,26 @@ class SliverGridDelegateWithComics extends SliverGridDelegate {
   }
 }
 
-/// 视频卡片列表每行显示数量：0 一行一个，1 一行两个。
+/// 解析视频卡片列表每行显示数量：'0'/'1'/'2' 分别表示 1/2/3 列。
+/// 缺失、非整数或越界值一律回退到默认的 2 列，不夹取、不回绕。
+int parseVideoListColumns(String? raw) {
+  switch (raw) {
+    case '0':
+      return 1;
+    case '1':
+      return 2;
+    case '2':
+      return 3;
+    default:
+      return 2;
+  }
+}
+
+/// 视频卡片列表每行显示数量：0 一行一个，1 一行两个，2 一行三个。
 int videoListColumns() {
   if (videoListColumnsSettingIndex >= appdata.settings.length) return 2;
-  return appdata.settings[videoListColumnsSettingIndex] == '0' ? 1 : 2;
+  return parseVideoListColumns(
+      appdata.settings[videoListColumnsSettingIndex]);
 }
 
 /// SliverGrid delegate where each row can report its own item height. Used for

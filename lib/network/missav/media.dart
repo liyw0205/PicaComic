@@ -3,12 +3,47 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/network/source_request_telemetry.dart';
 import 'browser_scripts.dart';
 import 'missav_network.dart';
 import 'parser.dart';
 import 'hls.dart';
+import 'models.dart';
 
 Future<String> resolveMissAvMedia(
+    MissAvNetwork network, String url, CancelToken token) async {
+  final watch = Stopwatch()..start();
+  final sourceKey = network.source?.key ?? missavKey;
+  var outcome = SourceRequestOutcome.network;
+  try {
+    final media = await _resolveMissAvMediaOnce(network, url, token);
+    outcome = SourceRequestOutcome.success;
+    return media;
+  } on CloudflareException {
+    outcome = SourceRequestOutcome.challenge;
+    rethrow;
+  } on TimeoutException {
+    outcome = SourceRequestOutcome.timeout;
+    rethrow;
+  } catch (error) {
+    if (token.isCancelled || error is StateError) {
+      outcome = SourceRequestOutcome.cancelled;
+    }
+    rethrow;
+  } finally {
+    SourceNetworkPolicy.instance.recordRequest(
+      sourceKey: sourceKey,
+      category: SourceRequestCategory.play,
+      transport: SourceRequestTransport.headless,
+      fallbackChain: const [SourceRequestTransport.headless],
+      outcome: outcome,
+      duration: watch.elapsed,
+    );
+  }
+}
+
+Future<String> _resolveMissAvMediaOnce(
     MissAvNetwork network, String url, CancelToken token) async {
   if (token.isCancelled || !network.available)
     throw StateError('Request cancelled or source changed');

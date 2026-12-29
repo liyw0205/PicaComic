@@ -9,6 +9,7 @@ import 'package:dio_http2_adapter/dio_http2_adapter.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/native_curl.dart';
 import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/network/source_request_telemetry.dart';
 import 'network_logging.dart';
 import '../base.dart';
 
@@ -202,6 +203,7 @@ class AppHttpAdapter implements HttpClientAdapter {
   Future<ResponseBody> fetch(RequestOptions o, Stream<Uint8List>? requestStream,
       Future<void>? cancelFuture) async {
     final metric = RuntimeMetrics.start('network.request');
+    final telemetryWatch = Stopwatch()..start();
     final policy = SourceNetworkPolicy.instance;
     final sourceKey = policy.keyFor(o);
     var cancelled = false;
@@ -209,6 +211,15 @@ class AppHttpAdapter implements HttpClientAdapter {
     final canReplay = requestStream == null &&
         const {'GET', 'HEAD'}.contains(o.method.toUpperCase());
     int retry = 0;
+    void recordTelemetry(SourceRequestOutcome outcome) {
+      policy.recordRequestFromOptions(
+        o,
+        transport: SourceRequestTransport.dio,
+        outcome: outcome,
+        duration: telemetryWatch.elapsed,
+        retries: retry,
+      );
+    }
     try {
       await setNetworkProxy();
       final proxySignature = _proxySignature();
@@ -252,11 +263,13 @@ class AppHttpAdapter implements HttpClientAdapter {
             metric.finish(
                 success: false,
                 bytes: res.contentLength < 0 ? 0 : res.contentLength);
+            recordTelemetry(policy.outcomeForStatus(res.statusCode));
             return res;
           }
           policy.reportSuccess(lease, response: res);
           lease = null;
           metric.finish(bytes: res.contentLength < 0 ? 0 : res.contentLength);
+          recordTelemetry(SourceRequestOutcome.success);
           return res;
         } catch (e) {
           if (lease != null) {
@@ -280,6 +293,10 @@ class AppHttpAdapter implements HttpClientAdapter {
         }
       }
     } catch (error) {
+      recordTelemetry(error is DioException &&
+              error.type == DioExceptionType.cancel
+          ? SourceRequestOutcome.cancelled
+          : policy.outcomeForError(error));
       metric.finish(
           success: false,
           cancelled:

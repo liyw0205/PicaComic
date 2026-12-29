@@ -93,7 +93,21 @@ final _settingsSearchIndex = <SettingsSearchEntry>[
       title: "视频列表每行数量",
       category: 0,
       section: '视频列表',
-      keywords: ["视频", "一行一个", "一行两个", "双列", "单列"]),
+      keywords: [
+        "视频",
+        "一行一个",
+        "一行两个",
+        "一行三个",
+        "单列",
+        "双列",
+        "三列",
+        "1 列",
+        "2 列",
+        "3 列",
+        "1列",
+        "2列",
+        "3列"
+      ]),
 
   // Source enable switches are always visible; detailed controls follow the
   // source page's own enable conditions.

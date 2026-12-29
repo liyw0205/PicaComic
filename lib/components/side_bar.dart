@@ -221,13 +221,15 @@ class _SidebarBodyState extends State<SidebarBody> {
 /// [width] 侧边栏的宽度
 ///
 /// [title] 标题, 为空时不显示顶部的Appbar
-void showSideBar(BuildContext context, Widget widget,
+Future<Object?> showSideBar(BuildContext context, Widget widget,
     {String? title,
     bool showBarrier = true,
     bool useSurfaceTintColor = false,
     double width = 500,
     bool addTopPadding = false}) {
-  Navigator.of(context).push(SideBarRoute(title, widget,
+  // Returning the route future lets callers react to dismissal (e.g. guarding
+  // against the same panel being stacked repeatedly by fast repeated taps).
+  return Navigator.of(context).push(SideBarRoute(title, widget,
       showBarrier: showBarrier,
       useSurfaceTintColor: useSurfaceTintColor,
       width: width,

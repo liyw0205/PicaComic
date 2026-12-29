@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/iwara/iwara_network.dart';
 import 'package:pica_comic/network/iwara/models.dart';
-import 'package:pica_comic/pages/rule34video/browse_page.dart'
-    show VideoPagedGrid;
+import 'package:pica_comic/pages/video_browse_shell.dart';
+import 'package:pica_comic/network/res.dart';
+import 'package:dio/dio.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 import 'video_page.dart';
@@ -55,78 +55,98 @@ class _IwaraListPageState extends State<IwaraListPage> {
         child: !canPop && widget.keyword == null
             ? const SizedBox.shrink()
             : VideoSourceHeader(title: widget.title));
-    return Scaffold(
-          body: SafeArea(
-            bottom: false,
-            child: IwaraNetworkScope(
-              network: network,
-              header: header,
-              child: VideoPagedGrid<IwaraVideoBrief>(
-                key: ValueKey((network, widget.keyword, widget.tag, sort)),
-                header: header,
-                refreshTag: 'Iwara',
-                toolbarLeading: null,
-                sectionBar: widget.keyword == null
-                    ? SourceQuickSelectBar<IwaraSort>(
-                        key: const Key('iwara-filters'),
-                        options: {
-                          for (final option in IwaraSort.values)
-                            option: option.label.tl,
-                        },
-                        selected: sort,
-                        maxInline: IwaraSort.values.length,
-                        onSelected: (value) {
-                          if (value != _sort) setState(() => _sort = value);
-                        },
-                      )
-                    : null,
-                load: (page, token) => widget.keyword != null
-                    ? network.search(widget.keyword!, page, cancelToken: token)
-                    : network.getList(page,
-                        sort: sort, tag: widget.tag, cancelToken: token),
-                identity: (video) => video.id,
-                visible: _visibleVideo,
-                tile: (context, video) => IwaraVideoTile(
-                    video: video,
-                    network: network,
-                    onOpen: () => widget.onOpenVideo(context, video)),
-              ),
-            ),
-          ),
-        );
+    return VideoBrowseShell<IwaraVideoBrief>(
+      key: ValueKey((network, widget.keyword, widget.tag, sort)),
+      header: header,
+      onOpenVideo: widget.onOpenVideo,
+      adapter: _IwaraBrowseAdapter(
+        network: network,
+        keyword: widget.keyword,
+        tag: widget.tag,
+        sort: sort,
+        onSelectSort: (value) {
+          if (value != _sort) setState(() => _sort = value);
+        },
+      ),
+    );
   }
 }
 
-class IwaraNetworkScope extends StatelessWidget {
-  const IwaraNetworkScope(
-      {required this.network, required this.child, this.header, super.key});
+class _IwaraBrowseAdapter extends VideoBrowseAdapter<IwaraVideoBrief> {
+  _IwaraBrowseAdapter({
+    required this.network,
+    required this.keyword,
+    required this.tag,
+    required this.sort,
+    required this.onSelectSort,
+  });
 
   final IwaraNetwork network;
-  final Widget child;
-  final Widget? header;
-
-  Widget _body() {
-    if (network.isAvailable) return child;
-    final message = Center(child: Text(IwaraNetwork.unavailableMessage.tl));
-    return header == null
-        ? message
-        : CustomScrollView(slivers: [
-            header!,
-            SliverFillRemaining(hasScrollBody: false, child: message),
-          ]);
-  }
+  final String? keyword;
+  final String? tag;
+  final IwaraSort sort;
+  final ValueChanged<IwaraSort> onSelectSort;
 
   @override
-  Widget build(BuildContext context) {
-    final changes = network.availabilityChanges;
-    return changes == null
-        ? _body()
-        : ListenableBuilder(listenable: changes, builder: (_, __) => _body());
-  }
+  String get sourceLabel => 'Iwara';
+  @override
+  String get refreshTag => 'Iwara';
+  @override
+  bool isAvailable() => network.isAvailable;
+  @override
+  Listenable? get availabilityChanges => network.availabilityChanges;
+  @override
+  String unavailableMessage() => IwaraNetwork.unavailableMessage;
+  @override
+  Map<String, String> get imageHeaders => iwaraImageHeaders;
+
+  @override
+  Widget? sectionBar(void Function() setState) => keyword == null
+      ? SourceQuickSelectBar<IwaraSort>(
+          key: const Key('iwara-filters'),
+          options: {
+            for (final option in IwaraSort.values)
+              option: option.label.tl,
+          },
+          selected: sort,
+          maxInline: IwaraSort.values.length,
+          onSelected: onSelectSort,
+        )
+      : null;
+
+  @override
+  Future<Res<List<IwaraVideoBrief>>> load(int page, CancelToken token) =>
+      keyword != null
+          ? network.search(keyword!, page, cancelToken: token)
+          : network.getList(page,
+              sort: sort, tag: tag, cancelToken: token);
+  @override
+  bool visible(IwaraVideoBrief item) => visibleVideoTile(item);
+  @override
+  String identity(IwaraVideoBrief item) => item.id;
+  @override
+  String? durationLabel(IwaraVideoBrief item) => item.duration;
+  @override
+  String subtitle(IwaraVideoBrief item) =>
+      videoTileMeta(item.duration, item.info);
+  @override
+  Widget buildTile(IwaraVideoBrief item, BuildContext context,
+          void Function()? onOpen,
+          List<ComicTileMenuOption>? addonMenuOptions) =>
+      IwaraVideoTile(
+          video: item,
+          network: network,
+          onOpen: onOpen,
+          addonMenuOptions: addonMenuOptions);
 }
 
-bool _visibleVideo(IwaraVideoBrief video) =>
-    !appdata.appSettings.fullyHideBlockedWorks || isBlocked(video) == null;
+class IwaraNetworkScope extends VideoNetworkScope {
+  IwaraNetworkScope({required IwaraNetwork network, required super.child, super.header, super.key})
+      : super(
+          isAvailable: network.isAvailable,
+          availabilityChanges: network.availabilityChanges,
+          unavailableMessage: IwaraNetwork.unavailableMessage);
+}
 
 class IwaraSearchResults extends StatefulWidget {
   const IwaraSearchResults(
@@ -146,20 +166,55 @@ class _IwaraSearchResultsState extends State<IwaraSearchResults> {
   @override
   Widget build(BuildContext context) {
     final network = widget.network ?? _defaultNetwork;
-    return IwaraNetworkScope(
-      network: network,
-      child: VideoPagedGrid<IwaraVideoBrief>(
-        key: ValueKey((widget.keyword, network)),
-        header: widget.header,
-        load: (page, token) =>
-            network.search(widget.keyword, page, cancelToken: token),
-        identity: (video) => video.id,
-        visible: _visibleVideo,
-        tile: (context, video) =>
-            IwaraVideoTile(video: video, network: network),
-      ),
+    return VideoBrowseShell<IwaraVideoBrief>(
+      key: ValueKey((widget.keyword, network)),
+      header: widget.header,
+      onOpenVideo: (context, video) => openIwaraVideoDetail(context, video,
+          network: network),
+      adapter: _IwaraSearchAdapter(network: network, keyword: widget.keyword),
     );
   }
+}
+
+class _IwaraSearchAdapter extends VideoBrowseAdapter<IwaraVideoBrief> {
+  _IwaraSearchAdapter({required this.network, required this.keyword});
+  final IwaraNetwork network;
+  final String keyword;
+  @override
+  String get sourceLabel => 'Iwara';
+  @override
+  String get refreshTag => 'Iwara';
+  @override
+  bool isAvailable() => network.isAvailable;
+  @override
+  Listenable? get availabilityChanges => network.availabilityChanges;
+  @override
+  String unavailableMessage() => IwaraNetwork.unavailableMessage;
+  @override
+  Map<String, String> get imageHeaders => iwaraImageHeaders;
+  @override
+  Widget? sectionBar(void Function() setState) => null;
+  @override
+  Future<Res<List<IwaraVideoBrief>>> load(int page, CancelToken token) =>
+      network.search(keyword, page, cancelToken: token);
+  @override
+  bool visible(IwaraVideoBrief item) => visibleVideoTile(item);
+  @override
+  String identity(IwaraVideoBrief item) => item.id;
+  @override
+  String? durationLabel(IwaraVideoBrief item) => item.duration;
+  @override
+  String subtitle(IwaraVideoBrief item) =>
+      videoTileMeta(item.duration, item.info);
+  @override
+  Widget buildTile(IwaraVideoBrief item, BuildContext context,
+          void Function()? onOpen,
+          List<ComicTileMenuOption>? addonMenuOptions) =>
+      IwaraVideoTile(
+          video: item,
+          network: network,
+          onOpen: onOpen,
+          addonMenuOptions: addonMenuOptions);
 }
 
 class IwaraVideoTile extends StatelessWidget {
@@ -178,50 +233,20 @@ class IwaraVideoTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final brief = video is IwaraVideoBrief ? video as IwaraVideoBrief : null;
-    final blocked = isBlocked(video);
-    if (blocked != null) {
-      return Center(child: Text('${'屏蔽'.tl}: $blocked'));
-    }
-    final meta = [
-      if (brief != null) brief.duration,
-      if (brief != null) brief.info,
-    ].where((t) => t.isNotEmpty).join(' · ');
-    return VideoLandscapeCard(
-      title: video.title,
-      coverUrl: video.cover,
+    return VideoLandscapeTile<BaseComic>(
+      video: video,
       headers: iwaraImageHeaders,
       durationLabel: brief?.duration,
-      subtitle: meta.isNotEmpty ? meta : 'Iwara',
-      onTap: () {
-        if (!network.isAvailable) return;
-        if (onOpen != null) {
-          onOpen!();
-        } else {
-          Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => IwaraVideoPage(
-                  id: video.id, cover: video.cover, network: network)));
-        }
-      },
-      onLongPress: addonMenuOptions?.isNotEmpty == true
-          ? () => showDialog<void>(
-                context: context,
-                builder: (dialogContext) => SimpleDialog(
-                  title: Text(video.title,
-                      maxLines: 2, overflow: TextOverflow.ellipsis),
-                  children: [
-                    for (final option in addonMenuOptions!)
-                      ListTile(
-                        leading: Icon(option.icon),
-                        title: Text(option.title),
-                        onTap: () {
-                          Navigator.of(dialogContext).pop();
-                          if (network.isAvailable) option.onTap(video.id);
-                        },
-                      )
-                  ],
-                ),
-              )
-          : null,
+      subtitle: brief == null
+          ? 'Iwara'
+          : videoTileMeta(brief.duration, brief.info),
+      sourceLabel: 'Iwara',
+      isAvailable: network.isAvailable,
+      onOpen: onOpen,
+      onDefaultOpen: () => Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => IwaraVideoPage(
+              id: video.id, cover: video.cover, network: network))),
+      addonMenuOptions: addonMenuOptions,
     );
   }
 }

@@ -3,13 +3,13 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/site_account_session.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/source_dio_factory.dart';
 import 'package:pica_comic/network/source_network_policy.dart';
 import 'package:pica_comic/network/video/playback_source.dart';
 import 'package:pica_comic/foundation/log.dart';
@@ -119,20 +119,17 @@ class Rule34VideoNetwork implements VideoPlaybackSource {
   static Future<Res<String>> _loadPage(
       String url, CancelToken? cancelToken) async {
     final accountRevision = _accountSessionRevision;
-    final dio = logDio(BaseOptions(
+    final dio = SourceDioFactory.create(SourceDioConfig(
+      sourceKey: rule34videoKey,
       responseType: ResponseType.plain,
       extra: {
-        'sourceKey': rule34videoKey,
         CookieManagerSql.responseGuardKey: () =>
             cancelToken?.isCancelled != true &&
             accountRevision == _accountSessionRevision,
       },
       headers: {'User-Agent': webUA, 'Referer': '$baseUrl/'},
+      challengeHosts: const {'rule34video.com'},
     ));
-    final jar = SingleInstanceCookieJar.instance;
-    if (jar != null) dio.interceptors.add(CookieManagerSql(jar));
-    dio.interceptors
-        .add(CloudflareInterceptor(challengeHosts: const {'rule34video.com'}));
     try {
       final response = await dio.get<String>(url, cancelToken: cancelToken);
       final requestedUri = Uri.parse(url);
@@ -153,16 +150,17 @@ class Rule34VideoNetwork implements VideoPlaybackSource {
       }
       return Res(response.data ?? '');
     } on CloudflareException catch (error) {
-      return Res.error(error.toString());
+      return Res.error(error.toString(), errorCause: error);
     } on DioException catch (error) {
       if (error.response?.statusCode == 404) {
-        return const Res.error('Not found');
+        return Res.error('Not found', errorCause: error);
       }
       return Res(null,
           errorMessage: 'Network request failed',
-          subData: SourceNetworkPolicy.instance.classify(error));
+          subData: SourceNetworkPolicy.instance.classify(error),
+          errorCause: error);
     } catch (error) {
-      return Res.error(error.runtimeType.toString());
+      return Res.error(error.runtimeType.toString(), errorCause: error);
     } finally {
       dio.close(force: true);
     }
@@ -509,11 +507,11 @@ class Rule34VideoNetwork implements VideoPlaybackSource {
 
   Dio _accountDio() {
     final accountRevision = _accountSessionRevision;
-    final dio = logDio(BaseOptions(
+    final dio = SourceDioFactory.create(SourceDioConfig(
+      sourceKey: rule34videoKey,
       baseUrl: baseUrl,
       responseType: ResponseType.plain,
       extra: {
-        'sourceKey': rule34videoKey,
         CookieManagerSql.responseGuardKey: () =>
             isAvailable && accountRevision == _accountSessionRevision,
       },
@@ -523,11 +521,8 @@ class Rule34VideoNetwork implements VideoPlaybackSource {
         'Accept': 'text/html,application/json,*/*;q=0.8',
       },
       validateStatus: (status) => status != null && status < 600,
+      challengeHosts: const {'rule34video.com'},
     ));
-    final jar = SingleInstanceCookieJar.instance;
-    if (jar != null) dio.interceptors.add(CookieManagerSql(jar));
-    dio.interceptors
-        .add(CloudflareInterceptor(challengeHosts: const {'rule34video.com'}));
     return dio;
   }
 }

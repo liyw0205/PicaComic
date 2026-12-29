@@ -151,6 +151,7 @@ class MissAvDownloadingItem extends DownloadingItem {
         headers: missAvHlsHeaders(url.toString()),
         cancelToken: token,
         challengeHosts: const {'missav.ai', 'surrit.com'},
+        sourceKey: missavKey,
         sourceOrigin: MissAvNetwork.baseUrl);
   }
 

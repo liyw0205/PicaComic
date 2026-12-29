@@ -138,6 +138,7 @@ class _HanimeResultsState extends State<HanimeResults> {
           toolbarLeading: widget.toolbarLeading,
           toolbarActions: widget.toolbarActions,
           refreshTag: widget.keyword.isEmpty ? 'Hanime' : null,
+          beforeRefresh: network.dropReadCache,
           identity: (video) => video.id,
           visible: (video) =>
               !appdata.appSettings.fullyHideBlockedWorks ||

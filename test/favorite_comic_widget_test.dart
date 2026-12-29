@@ -14,7 +14,9 @@ import 'package:pica_comic/foundation/source_ids.dart';
 import 'package:pica_comic/network/hitomi_network/hitomi_models.dart';
 import 'package:pica_comic/network/htmanga_network/models.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/jable/models.dart';
 import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/pages/video_detail_shell.dart';
 import 'package:pica_comic/pages/favorites/local_favorites.dart';
 import 'package:pica_comic/pages/hitomi/hitomi_comic_page.dart';
 import 'package:pica_comic/pages/htmanga/ht_comic_page.dart';
@@ -251,7 +253,48 @@ void main() {
       tester.widget<Button>(find.byType(Button).last);
 
   for (final initial in [true, false, null]) {
-    testWidgets('detail loads and refreshes platform favorite=$initial',
+    testWidgets('video favorite panel is not stacked by repeated taps',
+      (tester) async {
+    // Phone metrics so the panel takes the bottom-sheet branch (>=600 logical
+    // would switch to the side bar, which needs the app's global context).
+    tester.view.physicalSize = const Size(1080, 1920);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+    late BuildContext host;
+    await tester.pumpWidget(MaterialApp(
+        home: Builder(builder: (context) {
+          host = context;
+          return const Scaffold(body: SizedBox.expand());
+        })));
+    FavoriteComicWidget panel() => videoFavoriteWidget(
+          localFavoriteItem: FavoriteItem.fromBaseComic(
+              const JableVideoBrief(title: 'Fixture', cover: '', id: 'fv1')),
+          havePlatformFavorite: false,
+          favoriteOnPlatform: false,
+          platformName: 'Jable',
+          setFavorite: (_) {},
+        );
+    showVideoFavoritePanel(host, panel());
+    await tester.pump();
+    expect(videoFavoritePanelOpen, isTrue);
+    // Repeat taps the user makes while the first frame is still slow.
+    showVideoFavoritePanel(host, panel());
+    showVideoFavoritePanel(host, panel());
+    await tester.pump();
+    expect(find.byType(FavoriteComicWidget), findsOneWidget);
+    expect(videoFavoritePanelOpen, isTrue);
+    Navigator.of(host, rootNavigator: true).pop();
+    await tester.pump();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(videoFavoritePanelOpen, isFalse);
+    showVideoFavoritePanel(host, panel());
+    await tester.pump();
+    expect(find.byType(FavoriteComicWidget), findsOneWidget);
+    expect(videoFavoritePanelOpen, isTrue);
+  });
+
+  testWidgets('detail loads and refreshes platform favorite=$initial',
         (tester) async {
       final previousHistory = HistoryManager.cache;
       HistoryManager.cache = _EmptyDetailHistory();
@@ -499,41 +542,52 @@ void main() {
   });
 
   testWidgets(
-      'video panel keeps local favorites usable during a slow platform lookup',
+      'video favorite panel opens immediately without querying platform state',
       (tester) async {
     final remote = trackedCompleter(Completer<Res<bool>>(), const Res(false));
     await tester.runAsync(() => store.addComic('Local A', comic, null, false));
     var loads = 0;
-    final panel = videoFavoriteWidget(
-      localFavoriteItem: comic,
+    var selectedType = -1;
+    final panel = FavoriteComicWidget(
       havePlatformFavorite: true,
-      favoriteOnPlatform: null,
-      platformName: 'Iwara',
+      needLoadFolderData: false,
+      folders: const {'0': 'Iwara'},
+      initialFolder: '0',
+      favoriteOnPlatform: false,
       favoriteOnPlatformLoader: () {
         loads++;
         return remote.future;
       },
+      localFavoriteItem: comic,
+      selectFolderCallback: (id, type) async {
+        selectedType = type;
+        return const Res(true);
+      },
       setFavorite: (_) {},
-      cancelPlatformFavorite: () async => const Res(true),
     );
-    expect(loads, 0);
     await openPanel(tester, panel);
-    expect(loads, 1);
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    await tester.tap(find.text('本地'));
+    // Opening must not issue a favorite-status request or show a blocking spinner.
+    expect(loads, 0);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('Iwara'), findsOneWidget);
+
+    // Switching to local still lists local folders immediately.
+    await tester.tap(find.text('本地'), warnIfMissed: false);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Local A'), findsOneWidget);
-    expect(find.text('已收藏'), findsOneWidget);
-    remote.complete(const Res(true));
-    await tester.pump();
-    await tester.tap(find.text('网络'));
-    // The platform lookup intentionally remains pending. pumpAndSettle would
-    // wait forever while its CircularProgressIndicator keeps ticking.
+    expect(loads, 0);
+
+    // Switch back to network and explicitly add to platform favorites.
+    await tester.tap(find.text('网络'), warnIfMissed: false);
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('取消收藏'), findsAtLeastNWidgets(1));
-    expect(loads, 1);
+    await tester.tap(find.widgetWithText(Button, '收藏'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(selectedType, 0);
+    if (!remote.isCompleted) remote.complete(const Res(false));
+    await tester.pump(const Duration(seconds: 6));
     await closePanel(tester);
+    await tester.pump(const Duration(seconds: 6));
   });
 
   testWidgets('network folders are requested once across rebuilds and tabs',

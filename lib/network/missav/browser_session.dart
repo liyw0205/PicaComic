@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/network/source_request_telemetry.dart';
 
 class MissAvBrowserRequest {
   const MissAvBrowserRequest(
@@ -103,6 +104,9 @@ class MissAvBrowserSessions {
     final epoch = source.requestEpoch.value;
     final blocked = blockedResponse(source, request.url);
     if (blocked != null) return blocked;
+    final watch = Stopwatch()..start();
+    var attempted = false;
+    var outcome = SourceRequestOutcome.network;
     final options = RequestOptions(
         path: request.url,
         method: request.method,
@@ -122,6 +126,7 @@ class MissAvBrowserSessions {
         lease.release();
         return queuedBlock;
       }
+      attempted = true;
       final result = await connection.fetch(request);
       if (source.requestEpoch.value != epoch ||
           request.cancelToken.isCancelled ||
@@ -130,6 +135,15 @@ class MissAvBrowserSessions {
       }
       final challenge = result.challenge ||
           isCloudflareChallengePage(result.body, result.status);
+      if (challenge) {
+        outcome = SourceRequestOutcome.challenge;
+      } else if (result.status == 429) {
+        outcome = SourceRequestOutcome.rateLimited;
+      } else if (result.status >= 400) {
+        outcome = policy.outcomeForStatus(result.status);
+      } else {
+        outcome = SourceRequestOutcome.success;
+      }
       if (challenge || result.status == 429) {
         final delay = policy
             .retryAfter(ResponseBody.fromString('', result.status, headers: {
@@ -149,8 +163,23 @@ class MissAvBrowserSessions {
       policy.reportResponse(lease, result.status);
       return result;
     } catch (error) {
+      outcome = request.cancelToken.isCancelled
+          ? SourceRequestOutcome.cancelled
+          : SourceRequestOutcome.network;
       policy.reportFailure(lease, error);
       rethrow;
+    } finally {
+      if (attempted) {
+        policy.recordRequest(
+          sourceKey: source.key,
+          category: inferSourceRequestCategory(
+              request.method, Uri.parse(request.url).path),
+          transport: SourceRequestTransport.bridge,
+          fallbackChain: const [SourceRequestTransport.bridge],
+          outcome: outcome,
+          duration: watch.elapsed,
+        );
+      }
     }
   }
 

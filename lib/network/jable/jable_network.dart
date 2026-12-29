@@ -6,12 +6,14 @@ import 'package:flutter/foundation.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/log.dart';
-import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/cloudflare_session.dart' as cf_session;
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/network/source_request_coordinator.dart';
+import 'package:pica_comic/network/source_request_telemetry.dart';
+import 'package:pica_comic/network/source_dio_factory.dart';
 import 'package:pica_comic/network/video/playback_source.dart';
 import 'package:pica_comic/network/video_download_http.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -79,21 +81,21 @@ class JableNetwork implements VideoPlaybackSource {
 
   // Coalesce concurrent requests for the exact same URL so fast tab switches
   // or retries never spawn several headless WebViews against jable.tv at once.
-  static final Map<String, Future<Res<String>>> _inFlight = {};
-
   static Future<Res<String>> _loadPage(Uri uri, CancelToken? cancelToken) {
     final key = uri.toString();
-    final existing = _inFlight[key];
-    if (existing != null) return existing;
-    late final Future<Res<String>> future;
-    future = loadPageWithRetries(() => _loadPageOnce(uri, cancelToken),
-            cancelToken: cancelToken, fallbackUri: uri)
-        .whenComplete(() {
-      if (identical(_inFlight[key], future)) _inFlight.remove(key);
-    });
-    _inFlight[key] = future;
-    return future;
+    return _coordinator.singleFlight(
+      SourceRequestKey(
+        sourceKey: jableKey,
+        operation: 'page',
+        requestId: key,
+        sessionRevision: ComicSource.find(jableKey)?.requestEpoch.value ?? 0,
+      ),
+      () => loadPageWithRetries(() => _loadPageOnce(uri, cancelToken),
+          cancelToken: cancelToken, fallbackUri: uri),
+    );
   }
+
+  static final SourceRequestCoordinator _coordinator = SourceRequestCoordinator();
 
   /// Retry challenge-shaped page responses before showing a verification page.
   ///
@@ -108,38 +110,33 @@ class JableNetwork implements VideoPlaybackSource {
     Future<Res<String>> Function()? browserFallback,
     Uri? fallbackUri,
   }) async {
-    var result = await load();
-    for (var attempt = 0; attempt < maxPageRetries + 1; attempt++) {
-      if (!result.error || cancelToken?.isCancelled == true) return result;
-      final decision = _retryDecisionFor(result, attempt);
-      if (!decision.retry) break;
-      await (delay ??
-          (duration) => Future<void>.delayed(duration))(decision.delay);
-      if (cancelToken?.isCancelled == true) {
-        return const Res.error('Cancelled');
-      }
-      Log.info('Jable', 'Page request retry ${attempt + 1}');
-      result = await load();
-    }
-    if (result.error && cancelToken?.isCancelled != true) {
-      final uri = fallbackUri;
-      final fallback = browserFallback ??
-          (uri != null
-              ? () => _loadPageViaBrowser(uri, cancelToken)
-              : debugBrowserFallback);
-      if (fallback != null && _looksLikeAccessChallenge(result)) {
-        try {
-          final viaBrowser =
-              await (browserFallback != null ? browserFallback() : fallback())
-                  .timeout(const Duration(seconds: 30));
-          if (!viaBrowser.error && (viaBrowser.data).isNotEmpty) {
-            Log.info('Jable', 'Page loaded via browser fallback after retries');
-            return viaBrowser;
-          }
-        } catch (_) {}
-      }
-    }
-    return result;
+    final uri = fallbackUri;
+    final fallback = browserFallback ??
+        (uri != null
+            ? () => _loadPageViaBrowser(uri, cancelToken)
+            : debugBrowserFallback);
+    return _coordinator.loadPageWithRetries(
+      load,
+      looksLikeAccessChallenge: _looksLikeAccessChallenge,
+      browserFallback: fallback == null
+          ? null
+          : () async {
+              final viaBrowser = await fallback().timeout(
+                const Duration(seconds: 30),
+                onTimeout: () => const Res.error('Jable 浏览器备用加载超时'),
+              );
+              if (!viaBrowser.error && (viaBrowser.data).isNotEmpty) {
+                Log.info('Jable',
+                    'Page loaded via browser fallback after retries');
+              }
+              return viaBrowser;
+            },
+      isCancelled: () => cancelToken?.isCancelled == true,
+      delay: delay,
+      sourceKey: jableKey,
+      operation: 'page',
+      sessionRevision: ComicSource.find(jableKey)?.requestEpoch.value ?? 0,
+    );
   }
 
   static bool _looksLikeAccessChallenge(Res<String> result) {
@@ -154,6 +151,70 @@ class JableNetwork implements VideoPlaybackSource {
   static Future<Res<String>> Function()? debugBrowserFallback;
 
   static Future<Res<String>> _loadPageViaBrowser(
+      Uri uri, CancelToken? cancelToken) async {
+    if (cancelToken?.isCancelled == true) return const Res.error('Cancelled');
+    final budget = SourceHeadlessBudget.shared;
+    final revision = ComicSource.find(jableKey)?.requestEpoch.value ?? 0;
+    // The budget is shared with `SourceRequestCoordinator.loadPageWithRetries`,
+    // which usually already owns it for this very fallback chain; `run` is
+    // re-entrant for the current holder, so this never queues behind itself.
+    // Direct callers still get serialized against other sources.
+    final scheduled = await budget.tryRun(
+      revision,
+      () => _loadPageViaBrowserGuarded(uri, cancelToken),
+      stillValid: () =>
+          cancelToken?.isCancelled != true &&
+          ComicSource.find(jableKey)?.requestEpoch.value == revision,
+    );
+    return scheduled ?? const Res.error('Jable 验证浏览器繁忙，请稍后重试');
+  }
+
+  static Future<Res<String>> _loadPageViaBrowserGuarded(
+      Uri uri, CancelToken? cancelToken) async {
+    final watch = Stopwatch()..start();
+    var outcome = SourceRequestOutcome.network;
+    try {
+      final result = await _loadPageViaBrowserOnce(uri, cancelToken).timeout(
+        const Duration(seconds: 30),
+        onTimeout: () {
+          outcome = SourceRequestOutcome.timeout;
+          return const Res.error('Jable 浏览器备用加载超时');
+        },
+      );
+      if (!result.error) {
+        outcome = SourceRequestOutcome.success;
+      } else {
+        final message = result.errorMessage ?? '';
+        if (message.contains('Cancelled')) {
+          outcome = SourceRequestOutcome.cancelled;
+        } else if (message.contains('Cloudflare') || message.contains('验证')) {
+          outcome = SourceRequestOutcome.challenge;
+        } else if (message.contains('超时') || message.contains('Timeout')) {
+          outcome = SourceRequestOutcome.timeout;
+        } else {
+          outcome = SourceRequestOutcome.network;
+        }
+      }
+      return result;
+    } catch (_) {
+      outcome = SourceRequestOutcome.network;
+      rethrow;
+    } finally {
+      SourceNetworkPolicy.instance.recordRequest(
+        sourceKey: jableKey,
+        category: inferSourceRequestCategory('GET', uri.path),
+        transport: SourceRequestTransport.headless,
+        fallbackChain: const [
+          SourceRequestTransport.dio,
+          SourceRequestTransport.headless,
+        ],
+        outcome: outcome,
+        duration: watch.elapsed,
+      );
+    }
+  }
+
+  static Future<Res<String>> _loadPageViaBrowserOnce(
       Uri uri, CancelToken? cancelToken) async {
     if (cancelToken?.isCancelled == true) return const Res.error('Cancelled');
     final completer = Completer<Res<String>>();
@@ -246,27 +307,12 @@ class JableNetwork implements VideoPlaybackSource {
     }
   }
 
-  static PageRetryDecision _retryDecisionFor(Res<String> result, int attempt) {
-    final sub = result.subData;
-    final message = result.errorMessage ?? '';
-    final isCfError = message.contains('CloudflareException');
-    return SourceNetworkPolicy.instance.classifyPageRetry(
-      challengeHeader: sub == SourceRetryHint.hardChallenge,
-      hint: sub is SourceRetryHint ? sub : null,
-      subKind: sub is SourceNetworkErrorKind ? sub : null,
-      statusCode: sub is SourceNetworkErrorKind
-          ? (sub == SourceNetworkErrorKind.authentication ? 403 : null)
-          : (isCfError ? 403 : null),
-      attempt: attempt,
-    );
-  }
-
   static Future<Res<String>> _loadPageOnce(
       Uri uri, CancelToken? cancelToken) async {
-    final dio = logDio(BaseOptions(
+    final dio = SourceDioFactory.create(SourceDioConfig(
+      sourceKey: jableKey,
       responseType: ResponseType.plain,
       extra: {
-        'sourceKey': jableKey,
         CookieManagerSql.responseGuardKey: () =>
             cancelToken?.isCancelled != true,
       },
@@ -278,11 +324,12 @@ class JableNetwork implements VideoPlaybackSource {
         'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8',
         'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
       },
+      challengeHosts: const {'jable.tv'},
+      // Jable retries Dio and falls back to headless on transient 403s. Only
+      // surface a global CF prompt if those fail, not on the first 403 that
+      // succeeds a second later.
+      enqueueChallenge: false,
     ));
-    final jar = SingleInstanceCookieJar.instance;
-    if (jar != null) dio.interceptors.add(CookieManagerSql(jar));
-    dio.interceptors
-        .add(CloudflareInterceptor(challengeHosts: const {'jable.tv'}));
     try {
       final response =
           await dio.get<String>(uri.toString(), cancelToken: cancelToken);
@@ -311,9 +358,10 @@ class JableNetwork implements VideoPlaybackSource {
       }
       return Res(null,
           errorMessage: 'Jable 网络请求失败',
-          subData: SourceNetworkPolicy.instance.classify(error));
+          subData: SourceNetworkPolicy.instance.classify(error),
+          errorCause: error);
     } catch (error) {
-      return Res.error(error.runtimeType.toString());
+      return Res.error(error.runtimeType.toString(), errorCause: error);
     } finally {
       dio.close(force: true);
     }
@@ -325,6 +373,16 @@ class JableNetwork implements VideoPlaybackSource {
     final result = await _loader(uri, token);
     if (!isAvailable) return const Res.error(unavailableMessage);
     if (token?.isCancelled == true) return const Res.error('Cancelled');
+    if (!result.error) {
+      // A successful page load (Dio retry or headless fallback) proves Jable is
+      // reachable; clear any stale global challenge entry so no CF verification
+      // button lingers while content is already displayed.
+      final origin = uri.origin;
+      if (CloudflareChallengeCenter.instance.pending
+          .any((item) => item.key == origin || item.sourceKey == jableKey)) {
+        CloudflareChallengeCenter.instance.complete(origin);
+      }
+    }
     return result;
   }
 
