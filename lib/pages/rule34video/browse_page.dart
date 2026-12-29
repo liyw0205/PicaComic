@@ -506,7 +506,7 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
       final items = (_items ?? [])
           .where((item) => widget.visible?.call(item) ?? true)
           .toList();
-      final columns = (constraints.maxWidth / 260).floor().clamp(2, 5);
+      final columns = videoListColumns();
       final tileWidth =
           (constraints.maxWidth - 32 - (columns - 1) * 16) / columns;
       final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;

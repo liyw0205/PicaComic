@@ -10,6 +10,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/cloudflare_session_persistence.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -285,8 +286,33 @@ class CloudflareChallengeCenter extends ChangeNotifier {
     final key = parsed == null
         ? origin
         : canonicalCloudflareChallengeUri(parsed).origin;
-    final challenge = _pending.remove(key);
+    var resolvedKey = key;
+    var challenge = _pending.remove(key);
+    // Verification callbacks can report a redirect host (e.g. www) while the
+    // queued challenge used the original host. Match by sourceKey or host too.
+    if (challenge == null && parsed != null && parsed.host.isNotEmpty) {
+      final wantedSource = sourceKeyForCloudflareHost(parsed.host);
+      for (final entry in _pending.entries.toList()) {
+        final entryHost = Uri.tryParse(entry.key)?.host ?? '';
+        if ((wantedSource != null && entry.value.sourceKey == wantedSource) ||
+            (entryHost.isNotEmpty &&
+                (entryHost == parsed.host ||
+                    parsed.host.endsWith('.$entryHost') ||
+                    entryHost.endsWith('.${parsed.host}')))) {
+          resolvedKey = entry.key;
+          challenge = _pending.remove(entry.key);
+          break;
+        }
+      }
+    }
     _resolvedAt[key] = DateTime.now();
+    // Invalidate per-origin verification-bound cooldowns (e.g. MissAV browser
+    // session cooldowns) on every successful completion path.
+    _verificationRevisions[key] = ++_verificationRevision;
+    if (resolvedKey != key) {
+      _resolvedAt[resolvedKey] = DateTime.now();
+      _verificationRevisions[resolvedKey] = _verificationRevision;
+    }
     if (challenge == null) return;
     notifyListeners();
     for (final retry in challenge._retries.values.toList()) {
@@ -298,14 +324,34 @@ class CloudflareChallengeCenter extends ChangeNotifier {
   }
 
   Future<void> open(String origin) async {
-    final challenge = _pending[origin];
+    final parsed = Uri.tryParse(origin);
+    final canonical = parsed == null
+        ? origin
+        : canonicalCloudflareChallengeUri(parsed).origin;
+    var key = _pending.containsKey(origin)
+        ? origin
+        : _pending.containsKey(canonical)
+            ? canonical
+            : null;
+    if (key == null && parsed != null) {
+      final wantedSource = sourceKeyForCloudflareHost(parsed.host);
+      for (final entry in _pending.entries) {
+        if ((wantedSource != null && entry.value.sourceKey == wantedSource) ||
+            Uri.tryParse(entry.key)?.host == parsed.host) {
+          key = entry.key;
+          break;
+        }
+      }
+    }
+    final challenge = key == null ? null : _pending[key];
     if (challenge == null || opening) return;
-    _opening = origin;
+    final targetKey = key!;
+    _opening = targetKey;
     notifyListeners();
     try {
       final verify = _verify;
       if (verify != null) {
-        if (await verify(challenge.exception)) complete(origin);
+        if (await verify(challenge.exception)) complete(targetKey);
       } else {
         await passCloudflare(challenge.exception, () {});
       }
@@ -598,6 +644,14 @@ Future<bool> _passCloudflareOnce(Uri uri, RequestOptions? original) async {
         }
         if (completionGate.completed || !isCurrent()) return;
         published = saveCookies(cookies);
+        if (published) {
+          unawaited(savePersistedCloudflareSession(
+                  verificationUri, cookies, verifiedUA)
+              .catchError((Object error) {
+            Log.warning('Cloudflare',
+                'Persist CF session failed: ${safeNetworkError(error)}');
+          }));
+        }
         if (!published) {
           Log.warning(
               'Cloudflare', 'Cookie jar is not ready; verification not saved');

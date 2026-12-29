@@ -6,7 +6,8 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/pages/settings/settings_page.dart'
-    show DownloadQueuePanel;
+    show showDownloadQueueSheet;
+import 'package:pica_comic/components/app_update_tasks_section.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/components/components.dart';
@@ -83,7 +84,7 @@ class _DownloadingPageState extends State<DownloadingPage> {
     }
 
     final body = ListView.builder(
-        itemCount: downloadManager.downloading.length + 1,
+        itemCount: downloadManager.downloading.length + 2,
         padding: EdgeInsets.zero,
         itemBuilder: (context, index) {
           if (index == 0) {
@@ -149,8 +150,10 @@ class _DownloadingPageState extends State<DownloadingPage> {
                     ),
                   ],
                 ));
+          } else if (index == 1) {
+            return const AppUpdateTasksSection();
           } else {
-            return widgets[index - 1];
+            return widgets[index - 2];
           }
         });
 
@@ -161,14 +164,7 @@ class _DownloadingPageState extends State<DownloadingPage> {
           key: const ValueKey('download-queue-entry'),
           tooltip: '下载与队列'.tl,
           icon: const Icon(Icons.download_outlined),
-          onPressed: () => showModalBottomSheet<void>(
-            context: context,
-            showDragHandle: true,
-            useSafeArea: true,
-            isScrollControlled: true,
-            builder: (_) => const SafeArea(
-                child: SingleChildScrollView(child: DownloadQueuePanel())),
-          ),
+          onPressed: () => unawaited(showDownloadQueueSheet(context)),
         ),
       ],
       body: body,

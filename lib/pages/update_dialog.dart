@@ -1,13 +1,12 @@
 import 'dart:async';
-import 'dart:io';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:pica_comic/foundation/app.dart';
-import 'package:pica_comic/foundation/log.dart';
-import 'package:pica_comic/network/http_client.dart';
+import 'package:pica_comic/foundation/def.dart';
+import 'package:pica_comic/network/app_update_downloads.dart';
+import 'package:pica_comic/pages/downloading_page.dart';
 import 'package:pica_comic/network/update.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -46,14 +45,18 @@ Future<void> cleanupOldUpdates() async {
 }
 
 Future<void> showReleaseUpdate(BuildContext context, AppRelease release,
-    {required VoidCallback onBackup, VoidCallback? disableCheck}) async {
+    {required VoidCallback onBackup,
+    VoidCallback? disableCheck,
+    bool barrierDismissible = true,
+    UpdateDownloaderFactory? downloaderFactory}) async {
   if (_showing) return;
   _showing = true;
   try {
     await showDialog<void>(
         context: context,
-        barrierDismissible: false,
-        builder: (_) => _UpdateDialog(release, disableCheck, onBackup));
+        barrierDismissible: barrierDismissible,
+        builder: (_) =>
+            _UpdateDialog(release, disableCheck, onBackup, downloaderFactory));
   } finally {
     _showing = false;
   }
@@ -71,10 +74,12 @@ Future<void> _openPage(BuildContext context, String url) async {
 }
 
 class _UpdateDialog extends StatefulWidget {
-  const _UpdateDialog(this.release, this.disableCheck, this.onBackup);
+  const _UpdateDialog(
+      this.release, this.disableCheck, this.onBackup, this.downloaderFactory);
   final AppRelease release;
   final VoidCallback? disableCheck;
   final VoidCallback onBackup;
+  final UpdateDownloaderFactory? downloaderFactory;
 
   @override
   State<_UpdateDialog> createState() => _UpdateDialogState();
@@ -82,15 +87,36 @@ class _UpdateDialog extends StatefulWidget {
 
 class _UpdateDialogState extends State<_UpdateDialog> {
   String? abi, device, message;
-  CancelToken? download;
-  VerifiedUpdate? verified;
   bool installing = false, permission = false, incompatible = false;
-  double? progress;
+
+  AppUpdateTask? get _myTask {
+    final selected = abi;
+    if (selected == null) return null;
+    final center = AppUpdateDownloadCenter.instance;
+    center.downloaderFactory =
+        widget.downloaderFactory ?? center.downloaderFactory;
+    return center.find(widget.release, selected);
+  }
 
   @override
   void initState() {
     super.initState();
+    AppUpdateDownloadCenter.instance.addListener(_onCenter);
+    if (widget.downloaderFactory != null) {
+      AppUpdateDownloadCenter.instance.downloaderFactory =
+          widget.downloaderFactory;
+    }
     if (App.isAndroid) _detect();
+  }
+
+  @override
+  void dispose() {
+    AppUpdateDownloadCenter.instance.removeListener(_onCenter);
+    super.dispose();
+  }
+
+  void _onCenter() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _detect() async {
@@ -102,68 +128,53 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     } on PlatformException {
       // Manual selection and the universal package are available.
     } on MissingPluginException {}
-    if (mounted)
+    if (mounted) {
       setState(() {
         device = detected;
         abi ??= widget.release.recommend(detected);
       });
+    }
   }
 
   Future<void> _download() async {
     final selected = abi;
-    if (selected == null || download != null) return;
-    final token = CancelToken();
+    if (selected == null || installing) return;
     setState(() {
-      download = token;
       message = null;
-      progress = null;
+      incompatible = false;
     });
-    final client = Dio(BaseOptions(
-        connectTimeout: const Duration(seconds: 20),
-        receiveTimeout: const Duration(seconds: 60)));
-    try {
-      await setNetworkProxy();
-      final result = await ReleaseDownloader(
-              client, Directory('${App.cachePath}/release-updates'))
-          .download(widget.release, selected, token, (received, total) {
-        if (mounted) setState(() => progress = received / total);
+    final center = AppUpdateDownloadCenter.instance;
+    if (widget.downloaderFactory != null) {
+      center.downloaderFactory = widget.downloaderFactory;
+    }
+    await center.start(widget.release, selected);
+    if (!mounted) return;
+    final task = _myTask;
+    if (task?.verified != null) {
+      setState(() {
+        message = '安装包已下载并校验通过';
       });
-      if (!mounted || token.isCancelled) {
-        await result.discard();
-      } else {
-        setState(() {
-          verified = result;
-          message = '安装包校验通过';
-        });
-      }
-    } catch (e) {
-      if (mounted)
-        setState(() {
-          message = e is FormatException
-              ? e.message
-              : token.isCancelled
-                  ? '已取消下载'
-                  : '下载失败，可重试或打开发行页';
-        });
-    } finally {
-      client.close(force: true);
-      if (mounted) setState(() => download = null);
+    } else if (task?.error != null) {
+      setState(() => message = task!.error);
     }
   }
 
   Future<void> _install() async {
-    final apk = verified;
+    final task = _myTask;
+    final apk = task?.verified;
     if (apk == null || installing) return;
     setState(() => installing = true);
     try {
-      final result = await _installer.invokeMethod<String>('install', {
-        'path': apk.file.path,
-        'signer': apk.signer,
-        'version': widget.release.version
-      });
+      final result = await installVerifiedUpdateFile(
+          path: apk.file.path,
+          signer: apk.signer,
+          version: widget.release.version);
       if (result == 'opened') {
-        verified =
-            null; // The installer owns the file until its activity returns.
+        if (task != null) {
+          AppUpdateDownloadCenter.instance.tasks.remove(task.id);
+          task.verified = null;
+          task.verifiedFile = false;
+        }
         if (mounted) Navigator.pop(context);
         return;
       }
@@ -175,45 +186,61 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           'permission' => '请在系统设置中允许安装此来源的应用，返回后点安装。',
           'signature' => '签名与已安装的应用不兼容，无法覆盖安装。可以先备份数据。',
           'downgrade' => '已安装的构建号更高，系统无法覆盖安装。',
+          final r when r.startsWith('error:') => '无法打开系统安装器（$r）',
           _ => '安装包的包名、版本或签名与发布记录不符。'
         };
       });
-      if (!permission) {
-        verified = null;
-        await apk.discard();
-      }
-    } catch (_) {
-      if (mounted) setState(() => message = '无法打开系统安装器，可重试或打开发行页');
     } finally {
       if (mounted) setState(() => installing = false);
     }
   }
 
   Future<void> _permission() async {
-    try {
-      await _installer.invokeMethod<void>('permission');
-    } catch (_) {
-      if (mounted) setState(() => message = '请在系统设置中为本应用开启安装权限');
-    }
+    await openInstallUnknownAppPermission();
   }
 
-  @override
-  void dispose() {
-    download?.cancel();
-    final apk = verified;
-    if (apk != null && !installing) {
-      unawaited(apk.discard().catchError((Object e) {
-        Log.warning('Update', 'APK cleanup failed: ${e.runtimeType}');
-      }));
-    }
-    super.dispose();
+  void _openDownloadManager() {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    Navigator.pop(context);
+    navigator
+        .push(MaterialPageRoute<void>(builder: (_) => const DownloadingPage()));
+  }
+
+  Widget _messageBanner(BuildContext context) {
+    final task = _myTask;
+    final text = task?.error ?? message;
+    if (text == null || text.isEmpty) return const SizedBox.shrink();
+    final colors = Theme.of(context).colorScheme;
+    final isError =
+        task?.error != null || (!text.contains('通过') && !text.contains('已加入'));
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: isError
+            ? colors.errorContainer.withOpacity(0.65)
+            : colors.primaryContainer.withOpacity(0.55),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(text,
+          key: const Key('update-dialog-message'),
+          style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: isError ? colors.onErrorContainer : colors.onSurface)),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final release = widget.release;
     final recommended = release.recommend(device);
-    final busy = download != null || installing;
+    final task = _myTask;
+    final downloading = task?.running == true;
+    final verified = task?.verified;
+    final hasVerified = verified != null;
+    final busy = downloading || installing;
     return PopScope(
         canPop: !installing,
         child: AlertDialog(
@@ -223,6 +250,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                _messageBanner(context),
                 SizedBox(width: 480, child: _ReleaseNotes(release)),
                 if (App.isAndroid && release.packages.isNotEmpty)
                   DropdownButton<String>(
@@ -238,22 +266,24 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                                   '${(item.value.size / 1048576).toStringAsFixed(1)} MiB'
                                   '${item.key == recommended ? "（推荐）" : ""}'))
                       ],
-                      onChanged: busy || verified != null
+                      onChanged: busy || hasVerified
                           ? null
                           : (value) => setState(() {
                                 abi = value;
                                 incompatible = false;
                                 message = null;
                               })),
-                if (download != null) ...[
-                  LinearProgressIndicator(value: progress),
-                  if (progress != null)
-                    Text('已下载 ${(progress! * 100).toStringAsFixed(0)}%'),
+                if (downloading) ...[
+                  const SizedBox(height: 6),
+                  LinearProgressIndicator(value: task?.progress),
+                  const SizedBox(height: 4),
+                  Text(task?.progress != null
+                      ? '下载中 ${(task!.progress! * 100).toStringAsFixed(0)}%（可后台下载，不会中断）'
+                      : '正在准备下载…'),
                 ],
-                if (message != null) Text(message!),
               ]),
           actions: [
-            if (widget.disableCheck != null && !busy && verified == null)
+            if (widget.disableCheck != null && !busy && !hasVerified)
               TextButton(
                   onPressed: () {
                     Navigator.pop(context);
@@ -272,27 +302,32 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                   child: const Text('备份数据')),
             if (permission)
               TextButton(
-                  onPressed: busy ? null : _permission,
+                  onPressed: installing ? null : _permission,
                   child: const Text('安装权限')),
-            TextButton(
-                onPressed: installing
-                    ? null
-                    : () {
-                        if (download != null) {
-                          download!.cancel();
-                        } else {
-                          Navigator.pop(context);
-                        }
-                      },
-                child: Text(download != null ? '取消下载' : '关闭'.tl)),
+            if (downloading) ...[
+              TextButton(
+                  onPressed: () =>
+                      AppUpdateDownloadCenter.instance.cancel(task!.id),
+                  child: Text('取消下载'.tl)),
+              FilledButton.tonal(
+                  onPressed: _openDownloadManager,
+                  child: const Text('后台下载 / 下载管理')),
+            ] else
+              TextButton(
+                  onPressed: installing ? null : () => Navigator.pop(context),
+                  child: Text('关闭'.tl)),
             if (App.isAndroid && abi != null && !incompatible)
               FilledButton(
                   onPressed: busy
                       ? null
-                      : verified == null
-                          ? _download
-                          : _install,
-                  child: Text(verified == null ? '下载'.tl : '安装')),
+                      : hasVerified
+                          ? _install
+                          : _download,
+                  child: Text(hasVerified
+                      ? '安装'
+                      : downloading
+                          ? '下载中'
+                          : '下载'.tl)),
           ],
         ));
   }
@@ -375,6 +410,32 @@ class _ReleaseHistoryPageState extends State<ReleaseHistoryPage> {
                 children: [
                   _ReleaseNotes(item,
                       key: PageStorageKey('release-notes-${item.tag}')),
+                  if (item.packages.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.tonalIcon(
+                            key: ValueKey('release-download-${item.tag}'),
+                            onPressed: () => showReleaseUpdate(
+                              context,
+                              item,
+                              onBackup: () {},
+                            ),
+                            icon: const Icon(Icons.download_outlined, size: 18),
+                            label: Text(item.version == appVersion
+                                ? '下载 / 重新安装'
+                                : '下载 / 安装'),
+                          ),
+                          OutlinedButton(
+                            onPressed: () => _openPage(context, item.page),
+                            child: const Text('发行页'),
+                          ),
+                        ],
+                      ),
+                    ),
                 ]);
           }));
 }

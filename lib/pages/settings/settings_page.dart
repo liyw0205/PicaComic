@@ -912,6 +912,17 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
+Future<void> showDownloadQueueSheet(BuildContext context) {
+  return showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    useSafeArea: true,
+    isScrollControlled: true,
+    builder: (_) => const SafeArea(
+        child: SingleChildScrollView(child: DownloadQueuePanel())),
+  );
+}
+
 class DownloadQueuePanel extends StatelessWidget {
   const DownloadQueuePanel({super.key});
 

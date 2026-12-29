@@ -82,6 +82,9 @@ class HanimeNetwork implements VideoPlaybackSource {
   String playbackIdentity(String id) => id;
 
   static Future<Res<String>> _loadPage(Uri uri, CancelToken token) async {
+    final ua = verifiedBrowserUserAgentInMemory(uri) ??
+        await savedCloudflareUserAgent(uri) ??
+        webUA;
     final dio = logDio(BaseOptions(
         extra: {
           'sourceKey': hanimeKey,
@@ -91,7 +94,7 @@ class HanimeNetwork implements VideoPlaybackSource {
         connectTimeout: const Duration(seconds: 15),
         receiveTimeout: const Duration(seconds: 25),
         headers: {
-          'User-Agent': webUA,
+          'User-Agent': ua,
           'Referer': '$hanimeBaseUrl/',
           'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8'
         }));

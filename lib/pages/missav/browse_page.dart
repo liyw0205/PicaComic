@@ -173,6 +173,7 @@ class MissAvBrowseBody extends StatefulWidget {
       this.initialVideos = const [],
       this.fallbackTags = const [],
       this.fallbackListLoader,
+      this.onStateChanged,
       super.key});
   final String path;
   final bool rendered;
@@ -189,6 +190,10 @@ class MissAvBrowseBody extends StatefulWidget {
   @visibleForTesting
   final Future<Res<List<MissAvVideoBrief>>> Function(String path, int page)?
       fallbackListLoader;
+
+  /// Reports (visible result count, current error, loading) to outer hosts such
+  /// as aggregated search tabs.
+  final void Function(int count, String? error, bool loading)? onStateChanged;
   @override
   State<MissAvBrowseBody> createState() => _MissAvBrowseBodyState();
 }
@@ -1012,9 +1017,31 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
                                 : const SizedBox())),
       ]);
 
+  int _lastReportedKey = -1;
+
+  int _reportedCount = -1;
+  String? _reportedError;
+  bool _reportedLoading = false;
+
   @override
   Widget build(BuildContext context) {
     final visibleVideos = _visibleVideos;
+    final reportKey = Object.hash(visibleVideos.length, _error, _loading);
+    if (widget.onStateChanged != null && reportKey != _lastReportedKey) {
+      _lastReportedKey = reportKey;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            (visibleVideos.length != _reportedCount ||
+                _error != _reportedError ||
+                _loading != _reportedLoading)) {
+          _reportedCount = visibleVideos.length;
+          _reportedError = _error;
+          _reportedLoading = _loading;
+          widget.onStateChanged
+              ?.call(_reportedCount, _reportedError, _reportedLoading);
+        }
+      });
+    }
     final browser = _browserView();
     if (widget.asSliver) return _recommendations(context, browser);
     return Stack(children: [

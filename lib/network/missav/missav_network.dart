@@ -405,8 +405,12 @@ class MissAvNetwork {
   Future<Res<List<MissAvVideoBrief>>> search(String keyword, int page) async {
     final value = keyword.trim();
     if (value.isEmpty) return const Res.error('Invalid search');
-    // Aggregated search has no mounted browser. Use the verified HTML search;
-    // the dedicated results view uses the first-party SDK in its WebView.
+    final browser = source == null ? null : browserSessions?.forSource(source!);
+    if (browser != null) {
+      // Inside a live first-party WebView session the normal search route works
+      // and matches what the dedicated search page renders.
+      return getList('/cn/search/${Uri.encodeComponent(value)}', page);
+    }
     return getList(sitePath('/cn/legacy'), page, query: {'keyword': value});
   }
 

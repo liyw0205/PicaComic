@@ -48,6 +48,7 @@ class SourceGroupSwitcher extends StatefulWidget {
     required this.bodyBuilder,
     this.switcherController,
     this.onSelectedKeyChanged,
+    this.labelBuilder,
     this.emptyMessage = '暂未启用本子或视频源',
     super.key,
   });
@@ -57,6 +58,8 @@ class SourceGroupSwitcher extends StatefulWidget {
   final Widget Function(BuildContext context, SourceGroupItem item) bodyBuilder;
   final SourceGroupSwitcherController? switcherController;
   final void Function(String? key)? onSelectedKeyChanged;
+  final Widget Function(
+      BuildContext context, SourceGroupItem item, bool selected)? labelBuilder;
   final String emptyMessage;
 
   @override
@@ -218,9 +221,11 @@ class SourceGroupSwitcherState extends State<SourceGroupSwitcher> {
     final nextIndex = _indexIn(group, nextSelected);
     if (nextSelected != null) _visitedKeys.add(nextSelected);
 
+    final selectionChanged = nextSelected != _selectedKey;
     setState(() {
       _selectedKey = nextSelected;
     });
+    if (selectionChanged) _notifySelected();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       for (final entry in [
@@ -303,17 +308,20 @@ class SourceGroupSwitcherState extends State<SourceGroupSwitcher> {
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 14),
                     child: Center(
-                      child: Text(
-                        item.title.tl,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight:
-                              selected ? FontWeight.w600 : FontWeight.w500,
-                          color: selected
-                              ? colors.onPrimaryContainer
-                              : colors.onSurfaceVariant,
-                        ),
-                      ),
+                      child:
+                          widget.labelBuilder?.call(context, item, selected) ??
+                              Text(
+                                item.title.tl,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: selected
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: selected
+                                      ? colors.onPrimaryContainer
+                                      : colors.onSurfaceVariant,
+                                ),
+                              ),
                     ),
                   ),
                 ),

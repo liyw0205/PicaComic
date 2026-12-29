@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:pica_comic/network/cloudflare_session_persistence.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 class CookieJarSql {
@@ -387,8 +388,21 @@ class CookieManagerSql extends Interceptor {
     final jarGuard = response.requestOptions.extra[_jarResponseGuardKey];
     if (_isCurrent(response.requestOptions) &&
         (jarGuard is! bool Function() || jarGuard())) {
+      final setCookies = response.headers["set-cookie"] ?? [];
       cookieJar.saveFromResponseCookieHeader(
-          response.requestOptions.uri, response.headers["set-cookie"] ?? []);
+          response.requestOptions.uri, setCookies);
+      if (setCookies.any((line) => line.startsWith('cf_clearance=')) &&
+          response.statusCode == 200) {
+        final saved =
+            setCookies.map((line) => Cookie.fromSetCookieValue(line)).toList();
+        final ua = response.requestOptions.headers.entries
+            .where((e) => e.key.toLowerCase() == 'user-agent')
+            .map((e) => e.value.toString())
+            .firstOrNull;
+        savePersistedCloudflareSession(
+                Uri.parse(response.requestOptions.uri.origin), saved, ua)
+            .catchError((Object _) {});
+      }
     }
     handler.next(response);
   }

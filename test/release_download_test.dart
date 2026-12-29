@@ -161,4 +161,180 @@ void main() {
       expect(await root.list().toList(), isEmpty);
     }
   });
+
+  test(
+      'real tool/android_apk_metadata.sh output matches ReleaseDownloader for raw and renamed names',
+      () async {
+    final pubspec = await File('pubspec.yaml').readAsString();
+    final versionLine = pubspec
+        .split('\n')
+        .firstWhere((line) => line.startsWith('version:'))
+        .substring(8)
+        .trim();
+    final versionName = versionLine.split('+').first;
+    const signerHex =
+        '1B313333B0E64FC5CF22A23371ADA37DDF1E1A3D0785308E9CB293F7D7BD030F';
+
+    final work = await Directory.systemTemp.createTemp('metadata-script-');
+    addTearDown(() => work.delete(recursive: true));
+    final fakeAndroidHome = Directory('${work.path}/sdk');
+    final buildTools = Directory('${fakeAndroidHome.path}/build-tools/35.0.0');
+    await buildTools.create(recursive: true);
+    final fakeApksigner = File('${buildTools.path}/apksigner');
+    await fakeApksigner.writeAsString(
+        '#!/bin/sh\necho "Signer #1 certificate SHA-256 digest: ${signerHex.toLowerCase()}"\n');
+    await Process.run('chmod', ['+x', fakeApksigner.path]);
+
+    final apkRoot = Directory('${work.path}/release');
+    await apkRoot.create(recursive: true);
+    final abis = ['arm64-v8a', 'armeabi-v7a', 'x86_64'];
+    final bytesByAsset = <String, List<int>>{};
+    final shaByAsset = <String, String>{};
+
+    for (final abi in abis) {
+      final apkName = 'app-$abi-release.apk';
+      final staging = Directory('${work.path}/stage-$abi');
+      await Directory('${staging.path}/lib/$abi').create(recursive: true);
+      await File('${staging.path}/lib/$abi/libpica_curl.so')
+          .writeAsBytes([1, 2, 3, abi.length]);
+      await File('${staging.path}/lib/$abi/libcurl.so')
+          .writeAsBytes([4, 5, 6, abi.length]);
+      final zip = await Process.run(
+          'zip', ['-qr', '${apkRoot.path}/$apkName', 'lib'],
+          workingDirectory: staging.path);
+      expect(zip.exitCode, 0);
+      final assetName = 'PicaComic-$versionName-$abi.apk';
+      final bytes = await File('${apkRoot.path}/$apkName').readAsBytes();
+      bytesByAsset[assetName] = bytes;
+      shaByAsset[assetName] = sha256.convert(bytes).toString();
+    }
+
+    final metadataFile = File('${work.path}/apk-metadata.json');
+    final env = Map<String, String>.of(Platform.environment)
+      ..['ANDROID_HOME'] = fakeAndroidHome.path
+      ..['FLUTTER_VERSION'] = '3.44.0';
+    final run = await Process.run(
+        'bash',
+        [
+          'tool/android_apk_metadata.sh',
+          '--apk-root',
+          apkRoot.path,
+          '--build-mode',
+          'release',
+          '--output',
+          metadataFile.path,
+        ],
+        environment: env);
+    expect(run.exitCode, 0, reason: '${run.stdout}\n${run.stderr}');
+    final rawJson = (jsonDecode(await metadataFile.readAsString()) as Map)
+        .cast<String, Object?>();
+    expect(rawJson['versionName'], versionName);
+    final apks = (rawJson['apks'] as List).cast<Map>();
+    expect(apks, hasLength(3));
+    for (final record in apks) {
+      final n = record['name'] as String;
+      expect(n, matches(RegExp(r'^app-[\w-]+-release\.apk$')));
+      expect(record['path'], endsWith('/$n'));
+      expect(record['signerSha256'], signerHex);
+    }
+
+    // Variant A: unmodified script output name app-<abi>-release.apk, uploaded
+    // asset renamed to PicaComic-<ver>-<abi>.apk.
+    final metaBytesA = await metadataFile.readAsBytes();
+    final adapterA = _ReleaseVariantAdapter(bytesByAsset, metaBytesA);
+    final releaseJsonA = _releaseJsonFor(versionName, bytesByAsset, metaBytesA);
+    final dioA = Dio()..httpClientAdapter = adapterA;
+    addTearDown(() => dioA.close(force: true));
+    final dlA = ReleaseDownloader(dioA, Directory('${work.path}/dlA'));
+    for (final abi in abis) {
+      final result = await dlA.download(
+          AppRelease.fromJson(releaseJsonA), abi, CancelToken(), (_, __) {});
+      expect(sha256.convert(await result.file.readAsBytes()).toString(),
+          shaByAsset['PicaComic-$versionName-$abi.apk']);
+      expect(result.signer, signerHex);
+      await result.discard();
+    }
+
+    // Variant B: metadata name field also rewritten to PicaComic-...apk
+    final renamedMeta = Map<String, Object?>.from(rawJson);
+    renamedMeta['apks'] = [
+      for (final record in apks)
+        {
+          ...Map<String, Object?>.from(record),
+          'name':
+              'PicaComic-$versionName-${record['name'].toString().replaceAll('app-', '').replaceAll('-release.apk', '')}.apk',
+        }
+    ];
+    final metaBytesB = utf8.encode(jsonEncode(renamedMeta));
+    final adapterB = _ReleaseVariantAdapter(bytesByAsset, metaBytesB);
+    final dioB = Dio()..httpClientAdapter = adapterB;
+    addTearDown(() => dioB.close(force: true));
+    final dlB = ReleaseDownloader(dioB, Directory('${work.path}/dlB'));
+    final releaseJsonB = _releaseJsonFor(versionName, bytesByAsset, metaBytesB);
+    for (final abi in abis) {
+      final result = await dlB.download(
+          AppRelease.fromJson(releaseJsonB), abi, CancelToken(), (_, __) {});
+      await result.discard();
+    }
+  });
+}
+
+Map<String, Object?> _releaseJsonFor(String versionName,
+    Map<String, List<int>> bytesByAsset, List<int> metadataBytes) {
+  final tag = 'v$versionName';
+  return {
+    'tag_name': tag,
+    'assets': [
+      for (final entry in bytesByAsset.entries)
+        {
+          'name': entry.key,
+          'size': entry.value.length,
+          'browser_download_url':
+              'https://github.com/liyw0205/PicaComic/releases/download/$tag/${entry.key}',
+          'digest': 'sha256:${sha256.convert(entry.value)}',
+        },
+      for (final entry in {
+        'apk-metadata.json': metadataBytes,
+        'SHA256SUMS': utf8.encode([
+          for (final e in bytesByAsset.entries)
+            '${sha256.convert(e.value)}  ${e.key}'
+        ].join('\n')),
+      }.entries)
+        {
+          'name': entry.key,
+          'size': entry.value.length,
+          'browser_download_url':
+              'https://github.com/liyw0205/PicaComic/releases/download/$tag/${entry.key}',
+          'digest': 'sha256:${sha256.convert(entry.value)}',
+        },
+    ]
+  };
+}
+
+class _ReleaseVariantAdapter implements HttpClientAdapter {
+  _ReleaseVariantAdapter(this.files, this.metaBytes);
+
+  final Map<String, List<int>> files;
+  final List<int> metaBytes;
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? stream,
+      Future<void>? cancelFuture) async {
+    final last = options.uri.pathSegments.last;
+    if (last == 'apk-metadata.json') {
+      return ResponseBody.fromBytes(metaBytes, 200);
+    }
+    if (last == 'SHA256SUMS') {
+      final text = [
+        for (final entry in files.entries)
+          '${sha256.convert(entry.value)}  ${entry.key}'
+      ].join('\n');
+      return ResponseBody.fromBytes(utf8.encode(text), 200);
+    }
+    final data = files[last]!;
+    return ResponseBody.fromBytes(data, 200);
+  }
+
+  @override
+  void close({bool force = false}) {}
 }

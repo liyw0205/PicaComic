@@ -95,7 +95,7 @@ class SliverGridDelegateWithComics extends SliverGridDelegate {
   @override
   SliverGridLayout getLayout(SliverConstraints constraints) {
     if (videoMode) {
-      final columns = (constraints.crossAxisExtent / 260).floor().clamp(2, 5);
+      final columns = videoListColumns();
       final width = math.max(
           0.0, (constraints.crossAxisExtent - 16 * (columns - 1)) / columns);
       final height = width * 9 / 16 + 84 * textScale;
@@ -169,6 +169,12 @@ class SliverGridDelegateWithComics extends SliverGridDelegate {
   bool shouldRelayout(covariant SliverGridDelegate oldDelegate) {
     return true;
   }
+}
+
+/// 视频卡片列表每行显示数量：0 一行一个，1 一行两个。
+int videoListColumns() {
+  if (videoListColumnsSettingIndex >= appdata.settings.length) return 2;
+  return appdata.settings[videoListColumnsSettingIndex] == '0' ? 1 : 2;
 }
 
 /// SliverGrid delegate where each row can report its own item height. Used for

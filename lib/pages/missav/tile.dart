@@ -228,8 +228,7 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
             ? widget.videos.where((video) => isBlocked(video) == null).toList()
             : widget.videos;
         final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-        final columns =
-            (constraints.crossAxisExtent / (180 * scale)).floor().clamp(2, 6);
+        final columns = videoListColumns();
         final width =
             (constraints.crossAxisExtent - 16 * (columns - 1)) / columns;
         return SliverGrid.builder(

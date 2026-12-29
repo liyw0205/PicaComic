@@ -56,6 +56,12 @@ Future<void> pump(WidgetTester tester) async {
   await tester.pump();
 }
 
+Future<void> pumpSwitch(WidgetTester tester) async {
+  for (var i = 0; i < 4; i++) {
+    await tester.pump(const Duration(milliseconds: 120));
+  }
+}
+
 void testSearchWidgets(
         String description, Future<void> Function(WidgetTester) body) =>
     testWidgets(description, (tester) async {
@@ -175,6 +181,9 @@ void main() {
     expect(find.text('a/2'), findsOneWidget);
     slow.complete(Res([comic('b', 'done')], subData: 1));
     await pump(tester);
+    expect(find.text('b/done'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('src-tab-b')));
+    await pumpSwitch(tester);
     expect(find.text('b/done'), findsOneWidget);
   });
 
@@ -325,7 +334,11 @@ void main() {
         await open(tester);
         expect(find.text('nhentai/read'), findsNothing);
         expect(find.text('nhentai/blocked'), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('src-tab-other')));
+        await pumpSwitch(tester);
         expect(find.text('other/read'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('src-tab-nhentai')));
+        await pumpSwitch(tester);
         await tester.tap(find.text('加载更多'));
         await pump(tester);
         expect(find.text('nhentai/next'), findsOneWidget);
@@ -409,16 +422,16 @@ void main() {
         find.byType(CustomScrollView).first, const Offset(0, -1100));
     await tester.pumpAndSettle();
     double offset() => tester
-        .widget<CustomScrollView>(find.byType(CustomScrollView).first)
-        .controller!
-        .offset;
+        .state<ScrollableState>(find
+            .descendant(
+                of: find.byType(CustomScrollView).first,
+                matching: find.byType(Scrollable))
+            .first)
+        .position
+        .pixels;
     final before = offset();
     expect(before, greaterThan(0));
-    final tile = find
-        .byType(InkWell)
-        .evaluate()
-        .firstWhere((element) => element.widget.key is ValueKey<String>);
-    await tester.tap(find.byWidget(tile.widget));
+    await tester.tap(find.widgetWithText(InkWell, 'a/15').hitTestable());
     await tester.pumpAndSettle();
     expect(find.textContaining('detail:a/'), findsOneWidget);
     await tester.pageBack();
@@ -453,32 +466,113 @@ void main() {
   });
 
   testSearchWidgets(
-      'empty keyword does not auto search and tapping source title collapses results',
+      'source switcher shows one or two rows by type, keeps state and pages one source at a time',
       (tester) async {
-    var calls = 0;
+    final calls = <String>[];
     ComicSource.sources = [
-      source('a', (_, __, ___) async {
-        calls++;
-        return Res([comic('a', 'result1')], subData: 1);
-      })
+      source('comicA', (_, __, ___) async {
+        calls.add('comicA');
+        return Res([comic('comicA', '1')], subData: 2);
+      }),
+      source('comicB', (_, __, ___) async {
+        calls.add('comicB');
+        return Res([comic('comicB', '1')], subData: 1);
+      }),
+      source('hanime', (_, __, ___) async {
+        calls.add('hanime');
+        return Res([comic('hanime', '1')], subData: 1);
+      }),
     ];
     await open(tester, home: const AggregatedSearchPage(keyword: ''));
-    expect(calls, 0);
-    expect(find.byType(TextField), findsOneWidget);
+    expect(calls, isEmpty);
 
     await tester.enterText(find.byType(TextField), 'hello');
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await pump(tester);
-    expect(calls, 1);
-    expect(find.text('a/result1'), findsOneWidget);
+    expect(calls.toSet(), {'comicA', 'comicB', 'hanime'});
 
-    // Tapping source title collapses and expands its results.
-    await tester.tap(find.text('a (1)'));
+    // "All" shows both comic and video horizontal rows.
+    expect(find.byKey(const ValueKey('src-tab-comicA')), findsOneWidget);
+    expect(find.byKey(const ValueKey('src-tab-hanime')), findsOneWidget);
+    expect(find.text('comicA/1'), findsOneWidget);
+    expect(find.text('comicB/1'), findsNothing);
+
+    // Switching tab shows that source and keeps the previous source alive.
+    await tester.tap(find.byKey(const ValueKey('src-tab-comicB')));
+    await pumpSwitch(tester);
+    expect(find.text('comicB/1'), findsOneWidget);
+    expect(calls.where((e) => e == 'comicB').length, 1);
+
+    // Selecting "comic" shows only comic tabs (no video tab).
+    final selector = find.byKey(const Key('aggregate-type-selector'));
+    await tester.tap(find.descendant(of: selector, matching: find.text('漫画')));
     await pump(tester);
-    expect(find.text('a/result1'), findsNothing);
-    await tester.tap(find.text('a (1)'));
+    expect(find.byKey(const ValueKey('src-tab-comicA')), findsOneWidget);
+    expect(find.byKey(const ValueKey('src-tab-hanime')), findsNothing);
+
+    await tester.tap(find.descendant(of: selector, matching: find.text('视频')));
     await pump(tester);
-    expect(find.text('a/result1'), findsOneWidget);
+    expect(find.byKey(const ValueKey('src-tab-comicA')), findsNothing);
+    expect(find.byKey(const ValueKey('src-tab-hanime')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testSearchWidgets(
+      'video source list follows the one/two column setting',
+      (tester) async {
+    ComicSource.sources = [
+      source('hanime', (_, __, ___) async {
+        return Res(
+            [comic('hanime', '1'), comic('hanime', '2')], subData: 1);
+      }),
+    ];
+    appdata.settings[113] = '1';
+    await open(tester);
+    final first = find.byKey(const ValueKey('hanime/1'));
+    final second = find.byKey(const ValueKey('hanime/2'));
+    expect(first, findsOneWidget);
+    expect(second, findsOneWidget);
+    expect(tester.getTopLeft(first).dy, tester.getTopLeft(second).dy);
+
+    await tester.pumpWidget(const SizedBox());
+    appdata.settings[113] = '0';
+    await open(tester);
+    final firstRow = find.byKey(const ValueKey(('video', 'hanime', '1')));
+    final secondRow = find.byKey(const ValueKey(('video', 'hanime', '2')));
+    expect(firstRow, findsOneWidget);
+    expect(secondRow, findsOneWidget);
+    expect(tester.getTopLeft(firstRow).dy,
+        lessThan(tester.getTopLeft(secondRow).dy));
+    expect(tester.takeException(), isNull);
+  });
+
+  testSearchWidgets(
+      'CF error card offers verify-and-retry and plain retry, non-CF keeps raw summary',
+      (tester) async {
+    ComicSource.sources = [
+      source('hanime', (_, __, ___) async {
+        return const Res.error(
+            'CloudflareException: https://hanime1.me/search?query=x');
+      }),
+      source(
+          'other',
+          (_, __, ___) async =>
+              const Res.error('Login expired: session cookie missing')),
+    ];
+    addTearDown(() {
+      CloudflareChallengeCenter.instance.complete('https://hanime1.me');
+    });
+    await open(tester);
+    expect(find.text('验证并重新搜索'), findsOneWidget);
+    expect(find.text('直接重试'), findsOneWidget);
+    expect(find.textContaining('CloudflareException'), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('src-tab-other')));
+    await pump(tester);
+    expect(find.textContaining('Login expired: session cookie missing'),
+        findsOneWidget);
+    expect(find.text('验证并重新搜索'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testSearchWidgets(

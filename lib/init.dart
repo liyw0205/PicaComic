@@ -38,6 +38,7 @@ import 'package:workmanager/workmanager.dart';
 import 'base.dart';
 import 'comic_source/built_in/ehentai.dart';
 import 'comic_source/built_in/ht_manga.dart';
+import 'network/cloudflare_session_persistence.dart';
 import 'comic_source/built_in/jm.dart';
 import 'comic_source/built_in/picacg.dart';
 import 'foundation/app.dart';
@@ -63,6 +64,10 @@ final _startup = StartupCoordinator([
   }, essential: false),
   StartupStep('cookies', () async {
     SingleInstanceCookieJar('${App.dataPath}/cookies.db');
+    // Restore the Dio jar only here; native WebView cookie writes can stall
+    // on some devices and must not delay the first frame.
+    await restorePersistedCloudflareSessions(syncWebView: false)
+        .timeout(const Duration(seconds: 3), onTimeout: () => 0);
   }),
   const StartupStep('download location', checkDownloadPath),
   const StartupStep('legacy migration', _checkOldData, essential: false),
@@ -108,6 +113,10 @@ final _startup = StartupCoordinator([
       essential: false, deferUntilReady: true),
   const StartupStep('MCP debug', McpDebugManager.initialize,
       essential: false, deferUntilReady: true),
+  StartupStep('Cloudflare webview cookies', () async {
+    await restorePersistedCloudflareSessions()
+        .timeout(const Duration(seconds: 10), onTimeout: () => 0);
+  }, essential: false, deferUntilReady: true),
 ], onStepFinished: (stage, elapsed, failure) {
   RuntimeMetrics.record(
     'startup.${stage.replaceAll(RegExp(r'[^A-Za-z0-9_.:-]'), '_')}',

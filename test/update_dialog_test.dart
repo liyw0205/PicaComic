@@ -1,8 +1,27 @@
 import 'package:flutter/material.dart';
+import 'dart:async';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/components/app_update_tasks_section.dart';
+import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/network/app_update_downloads.dart';
 import 'package:pica_comic/network/update.dart';
 import 'package:pica_comic/pages/update_dialog.dart';
+import 'package:pica_comic/pages/downloading_page.dart';
 import 'package:pica_comic/tools/translations.dart';
+
+class _FakeDownloader extends ReleaseDownloader {
+  _FakeDownloader(super.client, super.directory, this.handler);
+  final Future<VerifiedUpdate> Function(AppRelease release, String abi,
+      CancelToken token, void Function(int, int) progress) handler;
+
+  @override
+  Future<VerifiedUpdate> download(AppRelease release, String abi,
+          CancelToken token, void Function(int, int) progress) =>
+      handler(release, abi, token, progress);
+}
 
 void main() {
   setUpAll(() => AppTranslation.translations = {});
@@ -98,5 +117,134 @@ void main() {
     expect(find.text('更新记录 134', findRichText: true).hitTestable(),
         findsOneWidget);
     expect(loads, 1);
+  });
+
+  test(
+      'AppUpdateDownloadCenter tracks progress, survives caller dismissal and reports real errors',
+      () async {
+    final root = await Directory.systemTemp.createTemp('update-center-test-');
+    addTearDown(() => root.delete(recursive: true));
+    App.cachePath = root.path;
+    App.dataPath = root.path;
+    final center = AppUpdateDownloadCenter.instance;
+    center.downloaderFactory = (client) =>
+        _FakeDownloader(client, root, (release, abi, token, progress) async {
+          if (release.version == '9.9.9') {
+            throw DioException(
+                requestOptions:
+                    RequestOptions(path: 'https://example.org/a.apk'),
+                type: DioExceptionType.connectionTimeout);
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          progress(50, 100);
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          final dir = Directory('${root.path}/release-updates/download-test')
+            ..createSync(recursive: true);
+          final f = File('${dir.path}/update.apk')..writeAsStringSync('fake');
+          return VerifiedUpdate(f, 'A' * 64);
+        });
+
+    final release = AppRelease.fromJson({
+      'tag_name': 'v9.9.8',
+      'assets': [
+        {
+          'name': 'PicaComic-9.9.8-arm64-v8a.apk',
+          'size': 100,
+          'browser_download_url':
+              'https://github.com/liyw0205/PicaComic/releases/download/v9.9.8/PicaComic-9.9.8-arm64-v8a.apk'
+        }
+      ]
+    });
+    final future = center.start(release, 'arm64-v8a');
+    expect(center.visibleTasks.single.running, isTrue);
+    await future;
+    expect(center.visibleTasks.single.verified, isNotNull);
+    expect(center.visibleTasks.single.error, isNull);
+
+    final bad = AppRelease.fromJson({
+      'tag_name': 'v9.9.9',
+      'assets': [
+        {
+          'name': 'PicaComic-9.9.9-arm64-v8a.apk',
+          'size': 100,
+          'browser_download_url':
+              'https://github.com/liyw0205/PicaComic/releases/download/v9.9.9/PicaComic-9.9.9-arm64-v8a.apk'
+        }
+      ]
+    });
+    await center.start(bad, 'arm64-v8a');
+    expect(center.find(bad, 'arm64-v8a')!.error, contains('下载超时'));
+    expect(center.visibleTasks.length, 2);
+    center.downloaderFactory = null;
+  });
+
+  testWidgets(
+      'download manager pages expose queue entry and update APK section',
+      (tester) async {
+    await tester.runAsync(() async {
+      final root = await Directory.systemTemp.createTemp('dl-section-test-');
+      addTearDown(() => root.delete(recursive: true));
+      final release = AppRelease.fromJson({
+        'tag_name': 'v8.8.8',
+        'assets': [
+          {
+            'name': 'PicaComic-8.8.8-arm64-v8a.apk',
+            'size': 100,
+            'browser_download_url':
+                'https://github.com/liyw0205/PicaComic/releases/download/v8.8.8/PicaComic-8.8.8-arm64-v8a.apk'
+          }
+        ]
+      });
+      final center = AppUpdateDownloadCenter.instance;
+      center.tasks.clear();
+      final task = AppUpdateTask(release: release, abi: 'arm64-v8a')
+        ..verified = VerifiedUpdate(
+            File('${root.path}/update.apk')..writeAsStringSync('apk'),
+            'A' * 64);
+      center.tasks[task.id] = task;
+      addTearDown(() {
+        center.tasks.clear();
+      });
+
+      await tester.pumpWidget(const MaterialApp(home: DownloadingPage()));
+      await tester.pump();
+      expect(
+          find.byKey(const ValueKey('download-queue-entry')), findsOneWidget);
+      await tester.pumpWidget(
+          const MaterialApp(home: Scaffold(body: AppUpdateTasksSection())));
+      await tester.pump();
+      expect(find.text('应用安装包'), findsOneWidget);
+      expect(find.textContaining('PicaComic 8.8.8'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, '安装'), findsOneWidget);
+    });
+  });
+
+  testWidgets('release history items provide in-app download entry',
+      (tester) async {
+    final release = AppRelease.fromJson({
+      'tag_name': 'v4.3.99',
+      'body': 'notes',
+      'assets': [
+        {
+          'name': 'PicaComic-4.3.99-arm64-v8a.apk',
+          'size': 100,
+          'browser_download_url':
+              'https://github.com/liyw0205/PicaComic/releases/download/v4.3.99/PicaComic-4.3.99-arm64-v8a.apk'
+        }
+      ]
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: ReleaseHistoryPage(
+          loadPage: (_) async => (releases: [release], more: false)),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('v4.3.99'));
+    await tester.pumpAndSettle();
+    final button = find.byKey(const ValueKey('release-download-v4.3.99'));
+    expect(button, findsOneWidget);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.text('有可用更新 4.3.99'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

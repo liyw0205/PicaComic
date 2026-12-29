@@ -89,6 +89,11 @@ final _settingsSearchIndex = <SettingsSearchEntry>[
   const SettingsSearchEntry(title: "显示收藏状态", category: 0, section: '漫画块'),
   const SettingsSearchEntry(title: "显示阅读位置", category: 0, section: '漫画块'),
   const SettingsSearchEntry(title: "图片收藏大小", category: 0, section: '漫画块'),
+  const SettingsSearchEntry(
+      title: "视频列表每行数量",
+      category: 0,
+      section: '视频列表',
+      keywords: ["视频", "一行一个", "一行两个", "双列", "单列"]),
 
   // Source enable switches are always visible; detailed controls follow the
   // source page's own enable conditions.

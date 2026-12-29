@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:pica_comic/foundation/data_maintenance.dart';
 import 'package:pica_comic/foundation/follow_updates/checker.dart';
 import 'package:pica_comic/foundation/reader_settings.dart';
@@ -379,6 +380,14 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
             includes(BackupCategory.cookies)) {
           snapshotDatabase(
               '${App.dataPath}/cookies.db', '${stage.path}/cookies.db');
+          // Keep Cloudflare clearance out of backups; CF sessions live in
+          // per-device SharedPreferences and are never exported/restored.
+          try {
+            final stagedDb = sqlite3.open('${stage.path}/cookies.db');
+            stagedDb.execute(
+                "DELETE FROM cookies WHERE name IN ('cf_clearance', '__cf_bm', '_cfuvid')");
+            stagedDb.dispose();
+          } catch (_) {}
         }
         if ((includeSensitive || categories != null) &&
             includes(BackupCategory.sources)) {

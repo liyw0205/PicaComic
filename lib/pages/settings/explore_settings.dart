@@ -266,6 +266,20 @@ Widget buildExploreSettings(BuildContext context, bool popUp) {
           }),
         ],
       ),
+      _SettingsGroup(
+        '视频列表',
+        [
+          SelectSettingWithAppdata(
+            title: "视频列表每行数量".tl,
+            settingsIndex: videoListColumnsSettingIndex,
+            options: ["一行一个".tl, "一行两个".tl],
+            icon: const Icon(Icons.video_library_outlined),
+            onChanged: () {
+              MyApp.updater?.call();
+            },
+          ),
+        ],
+      ),
     ],
   );
 }

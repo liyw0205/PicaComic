@@ -321,7 +321,7 @@ class _JableDetail extends BaseComicPage<JableVideo> {
               child: Text('相关推荐'.tl,
                   style: Theme.of(context).textTheme.titleMedium))),
       SliverLayoutBuilder(builder: (context, constraints) {
-        final columns = (constraints.crossAxisExtent / 260).floor().clamp(2, 5);
+        final columns = videoListColumns();
         final width =
             (constraints.crossAxisExtent - 32 - (columns - 1) * 16) / columns;
         return SliverPadding(

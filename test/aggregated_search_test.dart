@@ -371,6 +371,56 @@ void main() {
         throwsArgumentError);
   });
 
+  test(
+      'CF complete retries failed source even after stop() and with www origin',
+      () async {
+    final center = CloudflareChallengeCenter.instance;
+    const challenge = CloudflareException('https://hanime1.me/search?query=a');
+    center.complete(challenge.urlOrigin);
+    final controller = AggregatedSearchController(challengeCenter: center);
+    addTearDown(() {
+      center.complete('https://hanime1.me');
+      controller.dispose();
+    });
+    var calls = 0;
+    var otherCalls = 0;
+    controller.search([
+      query('hanime', (_, __, ___) async {
+        calls++;
+        if (calls == 1) return Res.error(challenge.toString());
+        return Res([comic('ok')], subData: 1);
+      }),
+      query('other', (_, __, ___) async {
+        otherCalls++;
+        return Res([comic('other')], subData: 1);
+      }),
+    ]);
+    await settle(controller);
+    expect(calls, 1);
+    controller.stop();
+    // Simulate verification callback reporting www host instead of bare host.
+    center.complete('https://www.hanime1.me/');
+    await settle(controller);
+    expect(calls, 2);
+    expect(otherCalls, 1);
+    expect(controller.sources.first.error, isNull);
+    expect(controller.sources.first.comics.single.id, 'ok');
+  });
+
+  test('non-CF error summaries are preserved instead of generic text',
+      () async {
+    final controller = AggregatedSearchController();
+    addTearDown(controller.dispose);
+    controller.search([
+      query('login',
+          (_, __, ___) => throw StateError('Login expired: bad cookie')),
+      query('api', (_, __, ___) async => const Res.error('请先登录后再搜索')),
+    ]);
+    await settle(controller);
+    expect(controller.sources[0].error, contains('Login expired: bad cookie'));
+    expect(controller.sources[1].error, '请先登录后再搜索');
+  });
+
   group('built-in EH pagination sessions', () {
     late Directory directory;
     late SingleInstanceCookieJar? oldJar;

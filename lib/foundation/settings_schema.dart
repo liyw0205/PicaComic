@@ -81,6 +81,7 @@ class SettingsSchema {
       iwaraEnabledSettingIndex,
       mcpDebugSettingIndex,
       mcpDebugLanSettingIndex,
+      videoListColumnsSettingIndex,
       ReaderSettingsData.statusIndex,
     ]) {
       range(i, 0, 1);

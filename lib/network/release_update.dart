@@ -74,9 +74,11 @@ class VerifiedUpdate {
 }
 
 class ReleaseDownloader {
-  ReleaseDownloader(this.client, this.directory);
+  ReleaseDownloader(this.client, this.directory,
+      {this.allowPackageNamedRecords = true});
   final Dio client;
   final Directory directory;
+  final bool allowPackageNamedRecords;
 
   Future<VerifiedUpdate> download(AppRelease release, String abi,
       CancelToken token, void Function(int, int) progress) async {
@@ -90,9 +92,36 @@ class ReleaseDownloader {
         metadata['apks'] is! List) {
       throw const FormatException('版本与打包记录不符');
     }
-    final records = (metadata['apks'] as List)
-        .whereType<Map>()
-        .where((item) => item['name'] == 'app-$abi-release.apk');
+    final allRecords = (metadata['apks'] as List).whereType<Map>().toList();
+    final standardName = 'app-$abi-release.apk';
+    final packageName =
+        'PicaComic-${release.version}${abi == 'universal' ? '' : '-$abi'}.apk';
+    var records = allRecords
+        .where((item) =>
+            item['name'] == standardName ||
+            item['path'] == 'build/app/outputs/apk/release/$standardName' ||
+            item['name'] == packageName ||
+            (item['name'] is String &&
+                (item['name'] as String).endsWith('-$abi-release.apk') &&
+                (item['name'] as String).contains('app')))
+        .toList();
+    if (records.isEmpty && allowPackageNamedRecords) {
+      // Some release pipelines rename APKs after building. Fallback to ABI
+      // membership and exact byte size; sha256 / SHA256SUMS are still strict.
+      records = allRecords.where((item) {
+        final abis = item['abis'];
+        if (abi == 'universal') {
+          return item['name'] == 'app-universal-release.apk' ||
+              (abis is List && abis.length > 1) ||
+              item['name'] == packageName;
+        }
+        final abiMatch = abis is List
+            ? abis.contains(abi) &&
+                (abis.length == 1 || item['name'] == standardName)
+            : false;
+        return abiMatch && item['sizeBytes'] == apk.size;
+      }).toList();
+    }
     if (records.length != 1) throw const FormatException('缺少安装包的打包记录');
     final record = records.single;
     final expected = record['sha256'], signer = record['signerSha256'];

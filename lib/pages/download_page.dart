@@ -37,6 +37,9 @@ import 'package:pica_comic/tools/cbz.dart';
 import 'package:pica_comic/tools/cbz_export.dart';
 import 'package:pica_comic/tools/tags_translation.dart';
 import 'package:pica_comic/pages/downloading_page.dart';
+import 'package:pica_comic/pages/settings/settings_page.dart'
+    show showDownloadQueueSheet;
+import 'package:pica_comic/components/app_update_tasks_section.dart';
 import 'package:pica_comic/pages/ehentai/eh_gallery_page.dart';
 import 'package:pica_comic/pages/hitomi/hitomi_comic_page.dart';
 import 'package:pica_comic/pages/jm/jm_comic_page.dart';
@@ -320,16 +323,19 @@ class DownloadPage extends StatelessWidget {
   Widget buildComics(BuildContext context, DownloadPageLogic logic) {
     logic.find();
     final comics = logic.comics;
-    return SliverGrid(
-      delegate: SliverChildBuilderDelegate(childCount: comics.length,
-          (context, index) {
-        return buildItem(context, logic, index);
-      }),
-      gridDelegate: SliverGridDelegateWithItemHeight(
-        itemCount: comics.length,
-        heightForIndex: (index, _) => comics[index].type.isVideo ? 104 : 164,
+    return SliverMainAxisGroup(slivers: [
+      const SliverToBoxAdapter(child: AppUpdateTasksSection()),
+      SliverGrid(
+        delegate: SliverChildBuilderDelegate(childCount: comics.length,
+            (context, index) {
+          return buildItem(context, logic, index);
+        }),
+        gridDelegate: SliverGridDelegateWithItemHeight(
+          itemCount: comics.length,
+          heightForIndex: (index, _) => comics[index].type.isVideo ? 104 : 164,
+        ),
       ),
-    );
+    ]);
   }
 
   Future<void> getComics(DownloadPageLogic logic) async {
@@ -832,6 +838,13 @@ class DownloadPage extends StatelessWidget {
 
   List<Widget> buildActions(BuildContext context, DownloadPageLogic logic) {
     return [
+      if (!logic.selecting && !logic.searchMode)
+        IconButton(
+          key: const ValueKey('download-queue-entry'),
+          tooltip: '下载与队列'.tl,
+          icon: const Icon(Icons.download_outlined),
+          onPressed: () => unawaited(showDownloadQueueSheet(context)),
+        ),
       if (!logic.selecting && !logic.searchMode)
         Tooltip(
           message: "排序".tl,

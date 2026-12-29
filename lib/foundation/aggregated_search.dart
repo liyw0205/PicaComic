@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../comic_source/comic_source.dart';
@@ -64,7 +65,10 @@ class AggregatedSearchSource {
   int? _totalPages;
   int _emptyPages = 0;
   String? _error;
+  DateTime? _errorAt;
   Uri? _challenge;
+  int _cfAutoRetries = 0;
+  bool _forceRunning = false;
   bool _loading = false;
   Completer<void>? _pending;
 
@@ -72,7 +76,7 @@ class AggregatedSearchSource {
   int get page => _page;
   int? get totalPages => _totalPages;
   String? get error => _error;
-  bool get loading => _loading;
+  bool get loading => _loading || _forceRunning;
   bool get queued => _pending != null && !_loading;
   bool get hasMore => _totalPages == null || _page < _totalPages!;
 
@@ -84,13 +88,18 @@ class AggregatedSearchSource {
 /// Owns one query across both result views. Old requests retain their physical
 /// slots until completion, even after the user changes the keyword or stops.
 class AggregatedSearchController extends ChangeNotifier {
-  AggregatedSearchController({this.maxConcurrentRequests = 3}) {
+  AggregatedSearchController(
+      {this.maxConcurrentRequests = 3,
+      CloudflareChallengeCenter? challengeCenter})
+      : _center = challengeCenter ?? CloudflareChallengeCenter.instance {
     if (maxConcurrentRequests < 1) {
       throw ArgumentError.value(maxConcurrentRequests, 'maxConcurrentRequests');
     }
+    _center.addListener(_onCenterChanged);
   }
 
   final int maxConcurrentRequests;
+  final CloudflareChallengeCenter _center;
   final _queue = Queue<AggregatedSearchSource>();
   final _sources = <String, AggregatedSearchSource>{};
   int _active = 0;
@@ -153,9 +162,40 @@ class AggregatedSearchController extends ChangeNotifier {
     if (_disposed || _stopped || source == null || source.error == null) {
       return Future.value();
     }
+    return _retrySource(source, force: false);
+  }
+
+  /// Retries a single source even when the rest of the queue was stopped
+  /// (e.g. right after completing a Cloudflare verification).
+  Future<void> retryAfterVerification(String sourceKey) {
+    final source = _sources[sourceKey];
+    if (_disposed || source == null || source.error == null) {
+      return Future.value();
+    }
+    source._cfAutoRetries = 0;
+    return _retrySource(source, force: true);
+  }
+
+  Future<void> _retrySource(AggregatedSearchSource source,
+      {required bool force}) {
+    if (_disposed || !_current(source)) return Future.value();
+    if (!force && (_stopped || source.error == null)) return Future.value();
     _releaseRetry(source);
     source._error = null;
-    return loadMore(sourceKey);
+    source._errorAt = null;
+    if (source._loading || source._forceRunning) return Future.value();
+    if (!force && _stopped) return Future.value();
+    source._pending = Completer<void>();
+    if (force) {
+      source._forceRunning = true;
+      _active++;
+      unawaited(_load(source));
+      return source._pending!.future;
+    }
+    _queue.add(source);
+    _drain();
+    notifyListeners();
+    return source._pending!.future;
   }
 
   Future<void> _enqueue(AggregatedSearchSource source) {
@@ -184,26 +224,71 @@ class AggregatedSearchController extends ChangeNotifier {
   void _releaseRetry(AggregatedSearchSource source) {
     final uri = source._challenge;
     if (uri == null) return;
-    CloudflareChallengeCenter.instance.releaseRetry(uri, source);
+    _center.releaseRetry(uri, source);
     source._challenge = null;
+  }
+
+  void _onCenterChanged() {
+    if (_disposed) return;
+    final pendingOrigins = {for (final c in _center.pending) c.key};
+    for (final source in _sources.values) {
+      final challengeUri = source._challenge;
+      if (challengeUri == null ||
+          source._loading ||
+          source._forceRunning ||
+          source._pending != null ||
+          source.error == null) {
+        continue;
+      }
+      final canonical = canonicalCloudflareChallengeUri(challengeUri).origin;
+      if (pendingOrigins.contains(canonical)) continue;
+      // Challenge disappeared from pending (completed). Guard against loops:
+      // only auto-retry once per error cycle, unless a new challenge is queued.
+      if (source._cfAutoRetries >= 2) continue;
+      source._cfAutoRetries++;
+      unawaited(_retrySource(source, force: true));
+    }
   }
 
   void _recordError(AggregatedSearchSource source, String message) {
     source._error = message;
+    source._errorAt = DateTime.now();
     final challenge = CloudflareException.fromString(message);
     if (challenge == null) return;
     final uri = Uri.tryParse(challenge.url);
     if (uri == null ||
         uri.host.isEmpty ||
         !{'http', 'https'}.contains(uri.scheme)) return;
-    final center = CloudflareChallengeCenter.instance;
-    center.enqueue(challenge);
+    _center.enqueue(challenge, pageErrorSince: source._errorAt);
     if (!_current(source)) return;
     source._challenge = uri;
-    center.bindRetry(uri, source, () async {
+    source._cfAutoRetries = 0;
+    _center.bindRetry(uri, source, () async {
       if (!_current(source) || source._challenge != uri) return;
-      await retry(source.query.sourceKey);
+      await _retrySource(source, force: true);
     });
+  }
+
+  String _describeError(Object error) {
+    if (error is TimeoutException) return '请求超时';
+    if (error is DioException) {
+      if (error.type == DioExceptionType.connectionTimeout ||
+          error.type == DioExceptionType.receiveTimeout ||
+          error.type == DioExceptionType.sendTimeout) {
+        return '请求超时';
+      }
+      final status = error.response?.statusCode;
+      if (status != null) return 'HTTP $status 请求失败';
+      final message = error.message?.trim();
+      if (message != null && message.isNotEmpty) {
+        return message.length > 160 ? message.substring(0, 160) : message;
+      }
+      return '网络请求失败 (${error.type.name})';
+    }
+    final text = error.toString().trim();
+    if (text.isEmpty) return '加载失败 (${error.runtimeType})';
+    final cleaned = text.replaceFirst(RegExp(r'^\w*Exception:\s*'), '');
+    return cleaned.length > 200 ? cleaned.substring(0, 200) : cleaned;
   }
 
   Future<void> _load(AggregatedSearchSource source) async {
@@ -231,15 +316,17 @@ class AggregatedSearchController extends ChangeNotifier {
         if (error is CloudflareException) {
           _recordError(source, error.toString());
         } else {
-          source._error = error is TimeoutException ? '请求超时' : '加载失败';
+          source._error = _describeError(error);
+          source._errorAt = DateTime.now();
         }
       }
     } finally {
       _active--;
       source._loading = false;
+      source._forceRunning = false;
       source._pending?.complete();
       source._pending = null;
-      _drain();
+      if (!_stopped) _drain();
       if (!_disposed) notifyListeners();
     }
   }
@@ -258,6 +345,7 @@ class AggregatedSearchController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _center.removeListener(_onCenterChanged);
     _releaseQueue();
     _sources.clear();
     super.dispose();
