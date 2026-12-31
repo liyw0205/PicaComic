@@ -136,6 +136,10 @@ class JableNetwork implements VideoPlaybackSource {
       sourceKey: jableKey,
       operation: 'page',
       sessionRevision: ComicSource.find(jableKey)?.requestEpoch.value ?? 0,
+      // Jable's edge returns transient 403/CF challenges often. Start the
+      // budgeted recovery browser as soon as the first attempt looks like a
+      // challenge instead of waiting through all Dio backoff retries.
+      earlyFallback: true,
     );
   }
 

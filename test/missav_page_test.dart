@@ -21,6 +21,8 @@ import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/network/missav/list_filter.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/missav/browse_page.dart';
+import 'package:pica_comic/pages/video_browse_shell.dart';
+import 'package:pica_comic/pages/video_detail_shell.dart';
 import 'package:pica_comic/pages/missav/video_page.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/favorites/network_favorite_page.dart';
@@ -336,6 +338,9 @@ void main() {
         find.byWidgetPredicate(
             (widget) => widget is BaseComicPage<MissAvVideo>),
         findsOneWidget);
+    expect(
+        find.byWidgetPredicate((widget) => widget is VideoDetailShellPage),
+        findsOneWidget);
     expect(favoriteStateRequests, 0);
     await tester.ensureVisible(find.byKey(const Key('missav-favorite')));
     await tester.pumpAndSettle();
@@ -647,6 +652,7 @@ void main() {
         MaterialApp(home: MissAvBrowsePage(path: '/cn/new', network: network)));
     await tester.pumpAndSettle();
     expect(find.text('MissAV'), findsNothing);
+    expect(find.byType(VideoBrowseShell<MissAvVideoBrief>), findsOneWidget);
     expect(find.byKey(const Key('missav-sort')).hitTestable(), findsOneWidget);
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -650));
     await tester.pumpAndSettle();

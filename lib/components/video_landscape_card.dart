@@ -2,6 +2,13 @@ part of components;
 
 /// Decode to the frame width and crop to fill with [BoxFit.cover] without
 /// stretching the cover's natural aspect ratio.
+/// Target decode width for video covers at [slotWidth] logical pixels, rounded
+/// up to 64px steps so nearby grid slots share decoded images in imageCache.
+int? videoCoverDecodeWidth(double slotWidth, double devicePixelRatio) {
+  final raw = thumbnailCacheDimension(null, slotWidth, devicePixelRatio);
+  return raw == null ? null : ((raw + 63) ~/ 64) * 64;
+}
+
 class VideoCover extends StatelessWidget {
   const VideoCover({
     super.key,
@@ -17,19 +24,30 @@ class VideoCover extends StatelessWidget {
     Widget render(ImageProvider<Object> provider) => Image(
           image: provider,
           fit: BoxFit.cover,
+          filterQuality: FilterQuality.low,
           gaplessPlayback: true,
           errorBuilder: (context, error, stackTrace) => Center(
             child: Icon(Icons.movie_outlined,
                 color: Theme.of(context).colorScheme.outline),
           ),
         );
-    if (!shrinkToFit) return render(image);
+    // Always decode at the display slot width. Decoding full-resolution covers
+    // (e.g. 1920x1080 = ~8MB each) thrashes the bounded imageCache during
+    // scrolling, causing covers to reload and frames to drop.
+    // [shrinkToFit] is kept for API compatibility; BoxFit.cover above still
+    // handles cropping to fill the frame.
     return LayoutBuilder(builder: (context, constraints) {
-      final width = thumbnailCacheDimension(
-          null, constraints.maxWidth, MediaQuery.devicePixelRatioOf(context));
-      return render(width == null
-          ? image
-          : ResizeImage(image, width: width, policy: ResizeImagePolicy.fit));
+      final maxW = constraints.maxWidth.isFinite && constraints.maxWidth > 0
+          ? constraints.maxWidth
+          : MediaQuery.sizeOf(context).width;
+      final width =
+          videoCoverDecodeWidth(maxW, MediaQuery.devicePixelRatioOf(context));
+      if (width == null) return render(image);
+      // ResizeImage now actually reaches the codec (BaseImageProvider forwards
+      // getTargetSize), so covers decode at the slot width instead of the full
+      // original resolution and the bounded imageCache holds far more covers.
+      return render(
+          ResizeImage(image, width: width, policy: ResizeImagePolicy.fit));
     });
   }
 }

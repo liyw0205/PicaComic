@@ -22,6 +22,7 @@ import 'package:pica_comic/network/hitomi_network/hitomi_main_network.dart';
 import 'package:pica_comic/network/hitomi_network/hitomi_models.dart';
 import 'package:pica_comic/network/htmanga_network/htmanga_main_network.dart';
 import 'package:pica_comic/network/htmanga_network/models.dart';
+import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/network/htmanga_network/ht_download_model.dart';
 import 'package:pica_comic/network/custom_download_model.dart';
 import 'package:pica_comic/network/http_client.dart';
@@ -174,6 +175,7 @@ void main() {
   late Directory htmangaTestRoot;
 
   setUpAll(() async {
+    AppTranslation.translations = const {};
     htmangaTestRoot =
         await Directory.systemTemp.createTemp('pica-htmanga-contract-');
     App.cachePath = htmangaTestRoot.path;
@@ -513,6 +515,27 @@ void main() {
       isTrue,
     );
     expect(HtmangaNetwork.isDetailPage('<div>fixture error</div>'), isFalse);
+    // The favorites selector was switched from <option> to a custom dropdown.
+    expect(
+      HtmangaNetwork.parseFavoriteFolders('''
+        <div class="af-cs-list" id="afCsList">
+          <div class="af-cs-item af-placeholder" data-val="">
+            請選擇收藏分類
+          </div>
+          <div class="af-cs-item" data-val="2402524">测试夹2</div>
+          <div class="af-cs-item" data-val="2400999">My Shelf</div>
+        </div>
+      '''),
+      {'2402524': '测试夹2', '2400999': 'My Shelf'},
+    );
+    expect(
+      HtmangaNetwork.parseFavoriteFolders('''
+        <select><option value="">请选择</option>
+        <option value="7">Legacy</option></select>
+      '''),
+      {'7': 'Legacy'},
+    );
+    expect(HtmangaNetwork.parseFavoriteFolders(''), isEmpty);
     for (final info in [
       '2026-01-01, 12頁',
       '12页，2026-01-01',
@@ -539,6 +562,141 @@ void main() {
     });
     expect(
         HtmangaNetwork.parseChapterLinks('<div>single gallery</div>'), isNull);
+
+    // Favorites folder page: the current mobile markup uses div.itemBox.
+    const favoriteFolderHtml = '''
+      <div id="subscribeBox">
+        <div class="itemBox">
+          <div class="itemImg">
+            <a href="/photos-index-aid-421682.html" title="Mobile fixture"><img
+              src="//t4.qy0.ru/data/t/x.webp"></a>
+          </div>
+          <div class="itemTxt">
+            <div class="title">
+              <p class="subname"><a href="/photos-index-aid-421682.html"
+                title="Mobile fixture">Mobile fixture</a></p>
+            </div>
+            <p class="To_p">書架分類：<a href="/users-users_fav-c-1.html">测试夹2</a></p>
+            <p class="To_p">創建時間：<span class="fred">2026-12-31 16:26:42</span></p>
+            <a class="PubBtn can" href="javascript:void(0)"
+              onclick="Mui.box.show('/users-fav_del-id-86651692.html')">取消收藏</a>
+          </div>
+        </div>
+      </div>
+      <div class="block-pagination"><div class="page">
+        <span class="thispage">1</span> <a href="?page=2">2</a>
+      </div></div>
+    ''';
+    // Mobile list markup: ul.col_2 > li cards with 張圖片 page label.
+    const mobileListHtml = '''
+      <ul class="col_2" id="classify_container">
+        <li class="cate-12">
+          <a class="ImgA" href="/photos-index-aid-421689.html">
+            <img src="//t4.qy0.ru/data/t/x.webp'"></a>
+          <a class="txtA">[作者] 移动版fixture</a>
+          <span class="info">16張圖片， 創建於2026-12-31</span>
+        </li>
+        <li class="cate-12">
+          <a class="ImgA" href="/photos-index-aid-421687.html">
+            <img src="//t4.qy0.ru/data/t/y.webp"></a>
+          <a class="txtA">[作者] 另一部</a>
+          <span class="info">26張圖片， 創建於2026-12-30</span>
+        </li>
+      </ul>
+      <div class="block-pagination"><div class="page">
+        <span class="thispage">1</span>
+        <a href="/albums-index-page-2.html">2</a>
+        <a href="/albums-index-page-15793.html">15793</a>
+      </div></div>
+    ''';
+    expect(HtmangaNetwork.parseCardInfo('16張圖片， 創建於2026-12-31'),
+        (pages: 16, time: '2026-12-31'));
+    expect(HtmangaNetwork.parseCardInfo('2026-01-01, 12頁'),
+        (pages: 12, time: '2026-01-01'));
+    expect(HtmangaNetwork.favoriteFolderPages(mobileListHtml, 1), 15793);
+
+    final folderComics =
+        HtmangaNetwork.parseFavoriteFolderComics(favoriteFolderHtml);
+    expect(folderComics, hasLength(1));
+    expect(folderComics.single.id, '421682');
+    expect(folderComics.single.title, 'Mobile fixture');
+    expect(folderComics.single.cover, 'https://t4.qy0.ru/data/t/x.webp');
+    expect(folderComics.single.time, '2026-12-31 16:26:42');
+    expect(folderComics.single.favoriteId, '86651692');
+    expect(HtmangaNetwork.favoriteFolderPages(favoriteFolderHtml, 1), 2);
+    // Desktop UA markup with renamed wrapper classes still parses by link.
+    const redesignedFolderHtml = '''
+      <section class="fav-item">
+        <div class="fav-cover">
+          <a href="/photos-index-page-1-aid-421690.html">
+            <img data-original="//t4.qy0.ru/data/t/z.webp"></a>
+        </div>
+        <div class="fav-body">
+          <a class="fav-name" href="/photos-index-page-1-aid-421690.html"
+            title="Desktop fixture">Desktop fixture</a>
+          <p>創建時間：2026-12-30 10:11:12</p>
+          <p>頁數：28</p>
+          <a href="javascript:void(0)"
+            onclick="Mui.box.show('/users-fav_del-id-999.html')">取消收藏</a>
+        </div>
+      </section>
+      <div class="fav-item">
+        <a href="/photos-index-page-1-aid-421690.html">
+          <img src="//t4.qy0.ru/data/t/dup.webp"></a>
+      </div>
+      <aside class="sidebar">
+        <a href="/photos-index-aid-777777.html">推荐</a>
+      </aside>
+    ''';
+    final redesigned =
+        HtmangaNetwork.parseFavoriteFolderComics(redesignedFolderHtml);
+    expect(redesigned, hasLength(1));
+    expect(redesigned.single.id, '421690');
+    expect(redesigned.single.title, 'Desktop fixture');
+    expect(redesigned.single.cover, 'https://t4.qy0.ru/data/t/z.webp');
+    expect(redesigned.single.pages, 28);
+    expect(redesigned.single.favoriteId, '999');
+
+    // Wrapper without classes and with nested markup keeps the title anchor.
+    final unclassed = HtmangaNetwork.parseFavoriteFolderComics('''
+      <div>
+        <a href="/photos-index-aid-555001.html"><img
+          src="//t4.qy0.ru/data/t/u.webp"></a>
+        <div><a href="/photos-index-aid-555001.html">Unclassed fixture</a>
+          <span>2026-12-29</span></div>
+        <a href="javascript:void(0)"
+          onclick="Mui.box.show('/users-fav_del-id-4242.html')">取消收藏</a>
+      </div>
+    ''');
+    expect(unclassed, hasLength(1));
+    expect(unclassed.single.title, 'Unclassed fixture');
+    expect(unclassed.single.favoriteId, '4242');
+
+    expect(
+      HtmangaNetwork.parseFavoriteFolderComics(
+          '<div class="subscribeBox"><div class="no_conten_txt1">'
+          '親，你還沒有收藏哦</div></div>'),
+      isEmpty,
+    );
+    // When the page exposes remove markers, cards without one (sidebar
+    // recommendations) are not treated as favorites.
+    final mixed = HtmangaNetwork.parseFavoriteFolderComics('''
+      <div class="fav-item">
+        <a href="/photos-index-aid-900001.html">
+          <img src="//t4.qy0.ru/data/t/a.webp"></a>
+        <a href="/photos-index-aid-900001.html">Real</a>
+        <span>2026-12-28</span>
+        <a href="javascript:void(0)"
+          onclick="Mui.box.show('/users-fav_del-id-11.html')">取消收藏</a>
+      </div>
+      <div class="recommend">
+        <a href="/photos-index-aid-900002.html">
+          <img src="//t4.qy0.ru/data/t/b.webp"></a>
+        <a href="/photos-index-aid-900002.html">Recommend</a>
+        <span>2026-12-27</span>
+      </div>
+    ''');
+    expect(mixed.map((comic) => comic.id), ['900001']);
 
     final series = HtComicInfo(
       '405320',
@@ -773,6 +931,97 @@ void main() {
     expect(result.data.title, 'Fixture detail');
     expect(result.data.pages, 2);
     expect(result.data.cover, 'http://fixture.test/cover.jpg');
+  });
+
+  test('WNACG folder page requests mobile UA and falls back when empty',
+      () async {
+    final oldSettings = List<String>.from(appdata.settings);
+    final oldOverrides = HttpOverrides.current;
+    final oldProxyOverrides = proxyHttpOverrides;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final agents = <String>[];
+    const mobileHtml = """
+      <div class="itemBox">
+        <div class="itemImg">
+          <a href="/photos-index-aid-410001.html"><img
+            src="//t4.qy0.ru/data/t/m.webp"></a>
+        </div>
+        <div class="itemTxt">
+          <div class="title"><p class="subname"><a
+            href="/photos-index-aid-410001.html">Mobile</a></p></div>
+          <p class="To_p">創建時間：<span class="fred">2026-12-30 10:00:00</span></p>
+          <a class="PubBtn can" href="javascript:void(0)"
+            onclick="Mui.box.show('/users-fav_del-id-7001.html')">取消收藏</a>
+        </div>
+      </div>
+    """;
+    const desktopHtml = """
+      <div class="asTB">
+        <div class="asTBcell thumb"><div><img
+          src="//t4.qy0.ru/data/t/d.webp"></div></div>
+        <div class="box_cel u_listcon">
+          <p class="l_catg"><a href="/users-users_fav-c-1.html">1</a>
+            <span>創建時間：2026-12-29 09:00:00</span></p>
+          <p class="l_title"><a href="/photos-index-aid-410002.html">Desktop</a></p>
+          <p class="l_detla">頁數：22</p>
+          <p class="alopt">操作：<a href="javascript:void(0)"
+            onclick="Mui.box.show('/users-fav_del-id-7002.html')">[刪除]</a></p>
+        </div>
+      </div>
+    """;
+    final subscription = server.listen((request) async {
+      final agent = request.headers.value('user-agent') ?? '';
+      agents.add(agent);
+      request.response.statusCode = HttpStatus.ok;
+      request.response.headers.contentType = ContentType.html;
+      final folder = RegExp(r'-c-(\d+)\.html').firstMatch(request.uri.path);
+      final id = folder?.group(1) ?? '';
+      final isMobile = agent.contains('Mobile');
+      request.response.write(id == '8'
+          ? '<div class="no_conten_txt1">親，你還沒有收藏哦</div>'
+          : id == '10'
+              ? '<div>您沒有權限，需要登錄！</div>'
+              : isMobile
+                  ? (id == '9' ? '<div>no cards here</div>' : mobileHtml)
+                  : desktopHtml);
+      await request.response.close();
+    });
+    addTearDown(() async {
+      await subscription.cancel();
+      await server.close(force: true);
+      appdata.settings = oldSettings;
+      proxyHttpOverrides = oldProxyOverrides;
+      HttpOverrides.global = oldOverrides;
+    });
+
+    appdata.settings[31] = 'http://127.0.0.1:${server.port}';
+    appdata.settings[8] = '';
+    appdata.settings[58] = '0';
+    proxyHttpOverrides = null;
+
+    final mobile = await HtmangaNetwork().getFavoriteFolderComics('7', 1);
+    expect(mobile.error, isFalse, reason: mobile.errorMessage);
+    expect(mobile.data.map((comic) => comic.id), ['410001']);
+    expect(agents.single, HtmangaNetwork.mobileUserAgent);
+    expect(agents.single, contains('Mobile'));
+
+    // Empty folder answer is not retried with the desktop UA.
+    final empty = await HtmangaNetwork().getFavoriteFolderComics('8', 1);
+    expect(empty.error, isFalse, reason: empty.errorMessage);
+    expect(empty.data, isEmpty);
+    expect(agents.length, 2);
+
+    // A mobile page that yields no cards falls back to the default UA once.
+    final desktop = await HtmangaNetwork().getFavoriteFolderComics('9', 1);
+    expect(desktop.data.map((comic) => comic.id), ['410002']);
+    expect(agents.last, contains('Windows'));
+
+    // A login prompt is reported as an expired session and never retried.
+    final beforeLogin = agents.length;
+    final login = await HtmangaNetwork().getFavoriteFolderComics('10', 1);
+    expect(login.error, isTrue);
+    expect(login.errorMessage, contains('未登录'));
+    expect(agents.length, beforeLogin + 1);
   });
 
   test('WNACG empty gallery image lists fail explicitly', () async {

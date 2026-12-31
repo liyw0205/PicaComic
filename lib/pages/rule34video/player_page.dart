@@ -1,14 +1,23 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/page_translation/translation_provider.dart';
 import 'package:pica_comic/foundation/video_player_preferences.dart';
 import 'package:pica_comic/network/cloudflare.dart';
+import 'package:pica_comic/network/missav/subtitle.dart';
+import 'package:pica_comic/network/missav/subtitle_cache.dart';
+import 'package:pica_comic/network/missav/subtitle_source.dart';
+import 'package:pica_comic/network/missav/subtitle_sites.dart';
+import 'package:pica_comic/network/missav/subtitle_sites_ui.dart';
+import 'package:pica_comic/network/missav/subtitle_translation.dart';
 import 'package:pica_comic/network/video/playback_source.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:share_plus/share_plus.dart';
@@ -71,6 +80,11 @@ class R34PlayerPageState extends State<R34PlayerPage>
   final _transform = TransformationController();
   bool _controlsVisible = true;
   bool _holdingSpeed = false;
+  Duration? _holdSpeedBase;
+  bool _holdSpeedMoved = false;
+  double _holdSpeedWidth = 1;
+  Duration? _longPressSeekBase;
+  bool _longPressSeekMoved = false;
   VideoPlayerPreferences? _preferences;
   Timer? _hideControls;
   Timer? _fullscreenUiRetry;
@@ -80,6 +94,22 @@ class R34PlayerPageState extends State<R34PlayerPage>
   bool _handledCompletion = false;
   final _episodesAnchor = GlobalKey();
   Future<void> _systemUi = Future<void>.value();
+  MissAvSubtitle? _subtitle;
+  MissAvSubtitleCache? _subtitleCache;
+  final MissAvSubtitleSource _subtitleSource = MissAvSubtitleSource();
+  final SubtitleSiteSearchService _subtitleSites = SubtitleSiteSearchService();
+  bool _subtitleAutoAttempted = false;
+  bool _subtitleFetching = false;
+  bool _subtitleTranslated = false;
+  bool _subtitleTranslating = false;
+  bool _subtitleTranslationFailed = false;
+  String? _subtitleLanguage;
+  List<MissAvSubtitleCue>? _subtitleOriginal;
+  String? _subtitleTranslationDigest;
+  String? _subtitleTranslationTarget;
+  CancelToken? _subtitleRequests;
+  Future<void> _subtitleSave = Future<void>.value();
+  int _subtitleJob = 0;
 
   @override
   void initState() {
@@ -89,6 +119,8 @@ class R34PlayerPageState extends State<R34PlayerPage>
     _lifecycle = WidgetsBinding.instance.lifecycleState;
     _playback.addListener(_changed);
     _scheduleControlsHide();
+    _subtitleCache = MissAvSubtitleCache.forAppData();
+    unawaited(_restoreCachedSubtitle());
     _loadPlayback();
   }
 
@@ -133,6 +165,16 @@ class R34PlayerPageState extends State<R34PlayerPage>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.video.id != widget.video.id) {
       _transform.value = Matrix4.identity();
+      _cancelSubtitleWork();
+      _subtitle = null;
+      _subtitleOriginal = null;
+      _subtitleLanguage = null;
+      _subtitleTranslated = false;
+      _subtitleTranslationFailed = false;
+      _subtitleTranslationDigest = null;
+      _subtitleTranslationTarget = null;
+      _subtitleAutoAttempted = false;
+      unawaited(_restoreCachedSubtitle());
     }
     if (!identical(oldWidget.playback, widget.playback)) {
       oldWidget.playback.removeListener(_changed);
@@ -304,6 +346,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
         MediaQuery.orientationOf(context) == Orientation.landscape;
     final chosen = await showModalBottomSheet<VideoEpisode>(
       context: context,
+      useRootNavigator: true,
       backgroundColor: Colors.transparent,
       barrierColor: Colors.black54,
       isScrollControlled: isLandscape,
@@ -478,6 +521,8 @@ class R34PlayerPageState extends State<R34PlayerPage>
           unawaited(_pickSpeed());
         } else if (option == 'quality') {
           unawaited(_pickQuality());
+        } else if (option == 'subtitle') {
+          unawaited(_showSubtitleOptions());
         } else if (option == 'mute') {
           _toggleMute();
         } else if (option == 'external') {
@@ -498,6 +543,10 @@ class R34PlayerPageState extends State<R34PlayerPage>
                 value: 'quality',
                 child: _menuRow(Icons.high_quality_outlined, '视频清晰度'.tl,
                     trailing: _playback.quality)),
+          PopupMenuItem<String>(
+              value: 'subtitle',
+              child: _menuRow(Icons.closed_caption_outlined, '字幕'.tl,
+                  trailing: _subtitle?.name ?? '未加载'.tl)),
           PopupMenuItem<String>(
               value: 'mute',
               child: _menuRow(
@@ -528,6 +577,471 @@ class R34PlayerPageState extends State<R34PlayerPage>
                     color: Theme.of(context).colorScheme.primary)),
         ],
       );
+
+  String get _subtitleCacheKey =>
+      '${widget.video.sourceKey}:${widget.video.id}';
+
+  void _cancelSubtitleWork() {
+    _subtitleJob++;
+    _subtitleRequests?.cancel('subtitle changed');
+    _subtitleRequests = null;
+    _subtitleTranslating = false;
+  }
+
+  void _applySubtitle(MissAvSubtitle subtitle, {String? language}) {
+    _cancelSubtitleWork();
+    _subtitle = subtitle;
+    _subtitleLanguage = language;
+    _subtitleOriginal = List<MissAvSubtitleCue>.of(subtitle.cues);
+    _subtitleTranslated = false;
+    _subtitleTranslationFailed = false;
+    _subtitleTranslationDigest = null;
+    _subtitleTranslationTarget = null;
+    setState(() {});
+    _persistSubtitle();
+    unawaited(_startSubtitleTranslation());
+  }
+
+  void _deleteSubtitleCache() {
+    final cache = _subtitleCache;
+    if (cache == null) return;
+    final key = _subtitleCacheKey;
+    _subtitleSave = _subtitleSave.then((_) async {
+      try {
+        await cache.delete(key);
+      } catch (_) {}
+    });
+  }
+
+  void _persistSubtitle() {
+    final cache = _subtitleCache;
+    final subtitle = _subtitle;
+    final original = _subtitleOriginal;
+    if (cache == null || subtitle == null || original == null) return;
+    final record = MissAvSubtitleCacheRecord(
+      name: subtitle.name,
+      language: _subtitleLanguage,
+      original: original,
+      translated: _subtitleTranslated ? subtitle.cues : null,
+      translationDigest:
+          _subtitleTranslated ? _subtitleTranslationDigest : null,
+      translationTarget:
+          _subtitleTranslated ? _subtitleTranslationTarget : null,
+      updatedAt: DateTime.now(),
+    );
+    final key = _subtitleCacheKey;
+    _subtitleSave = _subtitleSave.then((_) async {
+      try {
+        await cache.save(key, record);
+      } catch (_) {
+        // Caching is best-effort; playback still has the subtitle in memory.
+      }
+    });
+  }
+
+  void _restoreSubtitleRecord(
+      MissAvSubtitleCacheRecord record, TranslationConfig? config) {
+    _cancelSubtitleWork();
+    var cues = record.original;
+    var translated = false;
+    String? digest;
+    String? target;
+    if (config != null && config.valid && record.translated != null) {
+      final currentDigest = subtitleTranslationDigest(config);
+      if (record.matchesTranslation(currentDigest, config.target)) {
+        cues = record.translated!;
+        translated = true;
+        digest = currentDigest;
+        target = config.target;
+      }
+    }
+    _subtitle = MissAvSubtitle(record.name, List.unmodifiable(cues));
+    _subtitleLanguage = record.language;
+    _subtitleOriginal = record.original;
+    _subtitleTranslated = translated;
+    _subtitleTranslationFailed = false;
+    _subtitleTranslationDigest = digest;
+    _subtitleTranslationTarget = target;
+    if (mounted && !_departed) setState(() {});
+  }
+
+  Future<void> _restoreCachedSubtitle() async {
+    if (_subtitleAutoAttempted || _departed) return;
+    _subtitleAutoAttempted = true;
+    final cache = _subtitleCache;
+    if (cache == null) return;
+    final key = _subtitleCacheKey;
+    final job = _subtitleJob;
+    TranslationConfig? config;
+    try {
+      config = await TranslationConfig.load();
+    } catch (_) {
+      config = null;
+    }
+    if (!mounted ||
+        _departed ||
+        key != _subtitleCacheKey ||
+        job != _subtitleJob) {
+      return;
+    }
+    MissAvSubtitleCacheRecord? record;
+    try {
+      record = await cache.load(key);
+    } catch (_) {
+      record = null;
+    }
+    if (!mounted ||
+        _departed ||
+        key != _subtitleCacheKey ||
+        job != _subtitleJob ||
+        _subtitle != null) {
+      return;
+    }
+    if (record != null) {
+      _restoreSubtitleRecord(record, config);
+      unawaited(_startSubtitleTranslation(config: config));
+      return;
+    }
+    final code = _onlineSubtitleCode();
+    if (code == null) return;
+    final token = CancelToken();
+    _subtitleRequests = token;
+    final fetched = await _subtitleSource.fetchFromGetav(code,
+        target: config?.target, cancelToken: token);
+    if (!mounted ||
+        _departed ||
+        key != _subtitleCacheKey ||
+        job != _subtitleJob ||
+        _subtitle != null ||
+        token.isCancelled) {
+      return;
+    }
+    if (fetched != null) {
+      _applySubtitle(fetched.subtitle, language: fetched.language);
+      return;
+    }
+    if (!SubtitleSiteSettings.fromAppData().anySiteEnabled) return;
+    final siteFetched = await _subtitleSites.fetchBest(code,
+        title: widget.video.title, target: config?.target, cancelToken: token);
+    if (!mounted ||
+        _departed ||
+        key != _subtitleCacheKey ||
+        job != _subtitleJob ||
+        _subtitle != null ||
+        token.isCancelled) {
+      return;
+    }
+    if (siteFetched != null) {
+      _applySubtitle(siteFetched.subtitle, language: siteFetched.language);
+    }
+  }
+
+  String? _onlineSubtitleCode() {
+    final id = widget.video.id.split('/').last.trim();
+    if (RegExp(r'^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+$')
+        .hasMatch(id)) {
+      return id;
+    }
+    final title = widget.video.title;
+    final match = RegExp(r'(FC2[-_ ]?PPV[-_ ]?\d+|[A-Za-z]{2,10}[-_]\d{2,6})',
+            caseSensitive: false)
+        .firstMatch(title);
+    if (match == null) return null;
+    return match.group(0)!.replaceAll(RegExp(r'[ _]'), '-');
+  }
+
+  Future<void> _loadOnlineSubtitle() async {
+    if (_subtitleFetching || _departed) return;
+    final code = _onlineSubtitleCode();
+    if (code == null) {
+      showToast(message: '当前视频没有可用的番号查询在线字幕'.tl);
+      return;
+    }
+    _cancelSubtitleWork();
+    final job = _subtitleJob;
+    final runKey = _subtitleCacheKey;
+    TranslationConfig? config;
+    try {
+      config = await TranslationConfig.load();
+    } catch (_) {
+      config = null;
+    }
+    if (!mounted || _departed) return;
+    setState(() => _subtitleFetching = true);
+    final token = CancelToken();
+    _subtitleRequests = token;
+    try {
+      var fetched = await _subtitleSource.fetchFromGetav(code,
+          target: config?.target, cancelToken: token);
+      if (fetched == null &&
+          SubtitleSiteSettings.fromAppData().anySiteEnabled &&
+          !token.isCancelled) {
+        fetched = await _subtitleSites.fetchBest(code,
+            title: widget.video.title,
+            target: config?.target,
+            cancelToken: token);
+      }
+      if (!mounted ||
+          _departed ||
+          _subtitleCacheKey != runKey ||
+          job != _subtitleJob) {
+        return;
+      }
+      if (fetched == null) {
+        showToast(message: '未找到在线字幕'.tl);
+        return;
+      }
+      _applySubtitle(fetched.subtitle, language: fetched.language);
+    } finally {
+      if (mounted && !_departed) {
+        setState(() => _subtitleFetching = false);
+      }
+    }
+  }
+
+  Future<void> _pickFromSubtitleSites() async {
+    if (_departed) return;
+    final runKey = _subtitleCacheKey;
+    final job = _subtitleJob;
+    String? target;
+    try {
+      target = (await TranslationConfig.load())?.target;
+    } catch (_) {}
+    if (!mounted || _departed) return;
+    final fetched = await showSubtitleSitePicker(context,
+        code: _onlineSubtitleCode() ?? widget.video.id,
+        title: widget.video.title,
+        target: target);
+    if (!mounted ||
+        _departed ||
+        _subtitleCacheKey != runKey ||
+        job != _subtitleJob ||
+        fetched == null) {
+      return;
+    }
+    _applySubtitle(fetched.subtitle, language: fetched.language);
+  }
+
+  Future<void> _startSubtitleTranslation({TranslationConfig? config}) async {
+    if (_subtitle == null ||
+        _subtitleOriginal == null ||
+        _subtitleTranslated ||
+        _subtitleTranslating ||
+        _subtitleCache == null ||
+        _departed) {
+      return;
+    }
+    final job = ++_subtitleJob;
+    _subtitleRequests?.cancel('subtitle translation replaced');
+    final token = CancelToken();
+    _subtitleRequests = token;
+    final subtitle = _subtitle!;
+    final original = _subtitleOriginal!;
+    final language = _subtitleLanguage;
+    TranslationConfig? resolved = config;
+    if (resolved == null) {
+      try {
+        resolved = await TranslationConfig.load();
+      } catch (_) {
+        resolved = null;
+      }
+    }
+    if (!mounted || _departed || job != _subtitleJob || token.isCancelled) {
+      return;
+    }
+    if (resolved == null || !resolved.valid) return;
+    if (subtitleLanguageMatchesTarget(
+        language, subtitle.name, resolved.target)) {
+      return;
+    }
+    final digest = subtitleTranslationDigest(resolved);
+    setState(() {
+      _subtitleTranslating = true;
+      _subtitleTranslationFailed = false;
+    });
+    try {
+      final cues = await translateMissAvSubtitle(
+          cues: original, config: resolved, cancelToken: token);
+      if (!mounted || _departed || job != _subtitleJob || token.isCancelled) {
+        return;
+      }
+      setState(() {
+        _subtitle = MissAvSubtitle(subtitle.name, List.unmodifiable(cues));
+        _subtitleTranslated = true;
+        _subtitleTranslating = false;
+        _subtitleTranslationDigest = digest;
+        _subtitleTranslationTarget = resolved!.target;
+      });
+      _persistSubtitle();
+      Log.info('Video', 'Subtitle translated: ${original.length} cues');
+    } on TranslationError {
+      if (!mounted || _departed || job != _subtitleJob || token.isCancelled) {
+        return;
+      }
+      setState(() {
+        _subtitleTranslating = false;
+        _subtitleTranslationFailed = true;
+      });
+      Log.warning('Video', 'Subtitle translation failed');
+    } catch (_) {
+      if (!mounted || _departed || job != _subtitleJob || token.isCancelled) {
+        return;
+      }
+      setState(() {
+        _subtitleTranslating = false;
+        _subtitleTranslationFailed = true;
+      });
+      Log.warning('Video', 'Subtitle translation failed');
+    }
+  }
+
+  Future<void> _pickSubtitle() async {
+    if (_departed) return;
+    try {
+      final file = await openFile(acceptedTypeGroups: const [
+        XTypeGroup(
+            label: 'SRT / WebVTT / ASS',
+            extensions: ['srt', 'vtt', 'ass', 'ssa'],
+            uniformTypeIdentifiers: ['public.text'])
+      ]);
+      if (file == null || !mounted || _departed) return;
+      if (await file.length() > MissAvSubtitle.maxBytes) {
+        if (mounted) showToast(message: '字幕文件超过 2 MiB'.tl);
+        return;
+      }
+      final subtitle =
+          MissAvSubtitle.parse(await file.readAsBytes(), file.name);
+      if (!mounted || _departed) return;
+      _applySubtitle(subtitle);
+    } on FormatException catch (error) {
+      if (mounted) showToast(message: error.message);
+    } catch (_) {
+      if (mounted) showToast(message: '字幕读取失败'.tl);
+    }
+  }
+
+  Future<void> _showSubtitleOptions() async {
+    if (_departed || !mounted) return;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      useRootNavigator: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.folder_open),
+            title: Text('加载本地字幕'.tl),
+            onTap: () => Navigator.of(sheetContext).pop('load'),
+          ),
+          if (_onlineSubtitleCode() != null)
+            ListTile(
+              leading: const Icon(Icons.cloud_download_outlined),
+              enabled: !_subtitleFetching,
+              title: Text(_subtitleFetching ? '正在加载在线字幕…'.tl : '加载在线字幕'.tl),
+              onTap: () => Navigator.of(sheetContext).pop('online'),
+            ),
+          ListTile(
+            leading: const Icon(Icons.manage_search_outlined),
+            enabled: !_subtitleFetching,
+            title: Text('从字幕站选择字幕'.tl),
+            onTap: () => Navigator.of(sheetContext).pop('sites'),
+          ),
+          if (_subtitle != null)
+            ListTile(
+              leading: const Icon(Icons.translate),
+              enabled: !_subtitleTranslating && !_subtitleTranslated,
+              title: Text(_subtitleTranslating
+                  ? '正在 AI 翻译字幕…'.tl
+                  : _subtitleTranslated
+                      ? '字幕已由 AI 翻译'.tl
+                      : _subtitleTranslationFailed
+                          ? 'AI 翻译失败，重试'.tl
+                          : 'AI 翻译字幕'.tl),
+              onTap: () => Navigator.of(sheetContext).pop('translate'),
+            ),
+          if (_subtitle != null)
+            ListTile(
+              leading: const Icon(Icons.closed_caption_disabled),
+              title: Text('移除字幕'.tl),
+              onTap: () => Navigator.of(sheetContext).pop('clear'),
+            ),
+        ]),
+      ),
+    );
+    if (!mounted || _departed) return;
+    switch (action) {
+      case 'load':
+        await _pickSubtitle();
+        break;
+      case 'online':
+        unawaited(_loadOnlineSubtitle());
+        break;
+      case 'sites':
+        unawaited(_pickFromSubtitleSites());
+        break;
+      case 'translate':
+        unawaited(_startSubtitleTranslation());
+        break;
+      case 'clear':
+        _cancelSubtitleWork();
+        _subtitle = null;
+        _subtitleOriginal = null;
+        _subtitleLanguage = null;
+        _subtitleTranslated = false;
+        _subtitleTranslationFailed = false;
+        _subtitleTranslationDigest = null;
+        _subtitleTranslationTarget = null;
+        _deleteSubtitleCache();
+        if (mounted) setState(() {});
+        break;
+    }
+  }
+
+  String? get _activeSubtitleText {
+    final subtitle = _subtitle;
+    if (subtitle == null) return null;
+    final position = _playback.value.position.inMilliseconds;
+    final active = subtitle.cues
+        .where((cue) => cue.startMs <= position && position < cue.endMs)
+        .toList();
+    if (active.isEmpty) return null;
+    return active
+        .skip(active.length > 3 ? active.length - 3 : 0)
+        .map((cue) => cue.text)
+        .join('\n');
+  }
+
+  Widget? get _visibleSubtitleOverlay {
+    if (!_enabled || _subtitle == null) return null;
+    final text = _activeSubtitleText;
+    if (text == null) return null;
+    return Positioned(
+        left: 16,
+        right: 16,
+        bottom: _controlsVisible ? 96 : 24,
+        child: IgnorePointer(
+            child: Align(
+                alignment: Alignment.bottomCenter,
+                child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 900),
+                    child: DecoratedBox(
+                        decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.68),
+                            borderRadius: BorderRadius.circular(4)),
+                        child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 6),
+                            child: Text(text,
+                                textAlign: TextAlign.center,
+                                maxLines: 4,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 24,
+                                    height: 1.2,
+                                    shadows: [
+                                      Shadow(color: Colors.black, blurRadius: 4)
+                                    ]))))))));
+  }
 
   Future<void> _pickSpeed() async {
     final selected = await _showOptionSheet<double>(
@@ -567,6 +1081,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
   }) {
     return showModalBottomSheet<T>(
       context: context,
+      useRootNavigator: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
@@ -601,14 +1116,155 @@ class R34PlayerPageState extends State<R34PlayerPage>
   }
 
   void _holdSpeed(bool holding) {
-    if (holding && !_holdingSpeed && _enabled) {
-      setState(() => _holdingSpeed = true);
-      unawaited(_playback.setSpeed(2, temporary: true));
+    if (holding) {
+      if (!_holdingSpeed && _enabled) {
+        _hideControls?.cancel();
+        setState(() {
+          _holdingSpeed = true;
+          _holdSpeedBase = _clampSeek(_playback.value.position);
+          _holdSpeedMoved = false;
+          _preview = null;
+        });
+        unawaited(_playback.setSpeed(2, temporary: true));
+      }
     } else if (!holding && _holdingSpeed) {
       setState(() => _holdingSpeed = false);
       unawaited(_playback.setSpeed(_playback.speed));
       _showControls();
     }
+  }
+
+  Duration _clampSeek(Duration target) {
+    final duration = _playback.value.duration;
+    if (target < Duration.zero) return Duration.zero;
+    if (duration > Duration.zero && target > duration) return duration;
+    return target;
+  }
+
+  Duration _fractionToDuration(double fraction, Duration duration) {
+    final total = duration.inMilliseconds;
+    if (total <= 0) return Duration.zero;
+    final ms = (total * fraction.clamp(0.0, 1.0)).round();
+    return Duration(milliseconds: ms.clamp(0, total));
+  }
+
+  void _seekToFraction(double fraction, Duration duration) {
+    if (!_enabled) return;
+    final target = _fractionToDuration(fraction, duration);
+    _showControls();
+    setState(() => _preview = target);
+    unawaited(_commitSeek(target));
+  }
+
+  void _beginProgressDrag(double fraction, Duration duration) {
+    if (!_enabled) return;
+    _hideControls?.cancel();
+    ++_seekGeneration;
+    setState(() => _preview = _fractionToDuration(fraction, duration));
+  }
+
+  void _updateProgressDrag(double fraction, Duration duration) {
+    if (!_enabled) return;
+    final target = _fractionToDuration(fraction, duration);
+    if (_preview != target) setState(() => _preview = target);
+  }
+
+  void _endProgressDrag() {
+    final target = _preview;
+    _showControls();
+    if (target != null) unawaited(_commitSeek(target));
+  }
+
+  void _cancelProgressDrag() {
+    if (mounted) setState(() => _preview = null);
+  }
+
+  void _beginLongPressSeek() {
+    if (!_enabled) return;
+    _hideControls?.cancel();
+    _longPressSeekBase = _clampSeek(_preview ?? _playback.value.position);
+    _longPressSeekMoved = false;
+  }
+
+  void _updateLongPressSeek(double dx, Duration duration, double width) {
+    final base = _longPressSeekBase;
+    if (base == null || width <= 0 || duration <= Duration.zero) return;
+    final deltaMs = (dx / width * duration.inMilliseconds).round();
+    final target =
+        _clampSeek(Duration(milliseconds: base.inMilliseconds + deltaMs));
+    final moved = target != base;
+    if (_preview != target) {
+      setState(() {
+        _preview = target;
+        _longPressSeekMoved = moved;
+      });
+    } else {
+      _longPressSeekMoved = moved;
+    }
+  }
+
+  void _endLongPressSeek() {
+    final target = _longPressSeekMoved ? _preview : null;
+    _longPressSeekBase = null;
+    _longPressSeekMoved = false;
+    _showControls();
+    if (target != null) {
+      unawaited(_commitSeek(target));
+    } else if (mounted) {
+      setState(() => _preview = null);
+    }
+  }
+
+  void _cancelLongPressSeek() {
+    _longPressSeekBase = null;
+    _longPressSeekMoved = false;
+    if (mounted) setState(() => _preview = null);
+  }
+
+  void _updateHoldSpeedSeek(double dx) {
+    if (!_holdingSpeed) return;
+    final base = _holdSpeedBase;
+    final duration = _playback.value.duration;
+    final width = _holdSpeedWidth;
+    if (base == null || width <= 0 || duration <= Duration.zero) return;
+    final deltaMs = (dx / width * duration.inMilliseconds).round();
+    final target =
+        _clampSeek(Duration(milliseconds: base.inMilliseconds + deltaMs));
+    final moved = target != base;
+    if (_preview != target) {
+      setState(() {
+        _preview = target;
+        _holdSpeedMoved = moved;
+      });
+    } else {
+      _holdSpeedMoved = moved;
+    }
+  }
+
+  void _finishHoldSpeed({bool cancel = false}) {
+    if (_holdSpeedBase == null && !_holdingSpeed) return;
+    final target = !cancel && _holdSpeedMoved ? _preview : null;
+    _holdSpeedBase = null;
+    _holdSpeedMoved = false;
+    _holdSpeed(false);
+    if (target != null) {
+      unawaited(_commitSeek(target));
+    } else if (mounted) {
+      setState(() => _preview = null);
+    }
+  }
+
+  Widget _holdSpeedIndicator() {
+    final preview = _preview;
+    final text = _holdSpeedMoved && preview != null
+        ? '2.0x · ${_time(preview)}'
+        : '2.0x';
+    return Positioned(
+        top: 64,
+        left: 0,
+        right: 0,
+        child: Center(
+            child: Text(text, style: const TextStyle(color: Colors.white))));
   }
 
   Widget _gestures(Widget child) => LayoutBuilder(
@@ -646,10 +1302,15 @@ class R34PlayerPageState extends State<R34PlayerPage>
           onDoubleTap: () {},
           onLongPressStart: (details) {
             final zone = details.localPosition.dx / constraints.maxWidth;
-            if (zone < 1 / 3 || zone > 2 / 3) _holdSpeed(true);
+            if (zone < 1 / 3 || zone > 2 / 3) {
+              _holdSpeedWidth = constraints.maxWidth;
+              _holdSpeed(true);
+            }
           },
-          onLongPressEnd: (_) => _holdSpeed(false),
-          onLongPressCancel: () => _holdSpeed(false),
+          onLongPressMoveUpdate: (details) =>
+              _updateHoldSpeedSeek(details.offsetFromOrigin.dx),
+          onLongPressEnd: (_) => _finishHoldSpeed(),
+          onLongPressCancel: () => _finishHoldSpeed(cancel: true),
           child: InteractiveViewer(
               transformationController: _transform,
               minScale: 1,
@@ -721,6 +1382,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
   @override
   void dispose() {
     _departed = true;
+    _cancelSubtitleWork();
     _hideControls?.cancel();
     _fullscreenUiRetry?.cancel();
     _transform.dispose();
@@ -797,6 +1459,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
             _playback.loading ||
             (value.isBuffering && !value.hasError))
           const Center(child: CircularProgressIndicator()),
+        if (_visibleSubtitleOverlay case final overlay?) overlay,
         if (_playback.canLoadRemoteImages &&
             preview != null &&
             constraints.maxHeight >= 100)
@@ -847,6 +1510,67 @@ class R34PlayerPageState extends State<R34PlayerPage>
     );
   }
 
+  Widget _buildSeekBar(bool enabled, Duration duration) {
+    final value = _playback.value;
+    final total = duration.inMilliseconds
+        .toDouble()
+        .clamp(1.0, double.infinity)
+        .toDouble();
+    final current = (_preview ?? value.position)
+        .inMilliseconds
+        .toDouble()
+        .clamp(0.0, total)
+        .toDouble();
+    final slider = Slider(
+        key: const Key('r34-seek'),
+        min: 0,
+        max: total,
+        value: current,
+        onChangeStart: enabled
+            ? (position) => setState(() {
+                  _hideControls?.cancel();
+                  ++_seekGeneration;
+                  _preview = Duration(milliseconds: position.round());
+                })
+            : null,
+        onChanged: enabled
+            ? (position) => setState(
+                () => _preview = Duration(milliseconds: position.round()))
+            : null,
+        onChangeEnd: enabled
+            ? (position) {
+                _showControls();
+                unawaited(
+                    _commitSeek(Duration(milliseconds: position.round())));
+              }
+            : null);
+    if (!enabled) return slider;
+    return LayoutBuilder(builder: (context, constraints) {
+      final width = constraints.maxWidth;
+      if (width <= 0) return slider;
+      return Stack(alignment: Alignment.center, children: [
+        IgnorePointer(child: slider),
+        Positioned.fill(
+            child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (details) =>
+              _seekToFraction(details.localPosition.dx / width, duration),
+          onHorizontalDragStart: (details) =>
+              _beginProgressDrag(details.localPosition.dx / width, duration),
+          onHorizontalDragUpdate: (details) =>
+              _updateProgressDrag(details.localPosition.dx / width, duration),
+          onHorizontalDragEnd: (_) => _endProgressDrag(),
+          onHorizontalDragCancel: _cancelProgressDrag,
+          onLongPressStart: (_) => _beginLongPressSeek(),
+          onLongPressMoveUpdate: (details) => _updateLongPressSeek(
+              details.offsetFromOrigin.dx, duration, width),
+          onLongPressEnd: (_) => _endLongPressSeek(),
+          onLongPressCancel: _cancelLongPressSeek,
+        )),
+      ]);
+    });
+  }
+
   Widget _controls() {
     final value = _playback.value;
     final enabled = value.isInitialized &&
@@ -855,15 +1579,6 @@ class R34PlayerPageState extends State<R34PlayerPage>
         !_selectingEpisode;
     final previous = _adjacentEpisode(-1);
     final next = _adjacentEpisode(1);
-    final duration = value.duration.inMilliseconds
-        .toDouble()
-        .clamp(1.0, double.infinity)
-        .toDouble();
-    final current = (_preview ?? value.position)
-        .inMilliseconds
-        .toDouble()
-        .clamp(0.0, duration)
-        .toDouble();
     return Material(
         color: Colors.black.withValues(alpha: 0.72),
         child: SafeArea(
@@ -875,31 +1590,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
                   Row(children: [
                     Text(_time(_preview ?? value.position),
                         style: const TextStyle(fontSize: 12)),
-                    Expanded(
-                        child: Slider(
-                            key: const Key('r34-seek'),
-                            min: 0,
-                            max: duration,
-                            value: current,
-                            onChangeStart: enabled
-                                ? (position) => setState(() {
-                                      _hideControls?.cancel();
-                                      ++_seekGeneration;
-                                      _preview = Duration(
-                                          milliseconds: position.round());
-                                    })
-                                : null,
-                            onChanged: enabled
-                                ? (position) => setState(() => _preview =
-                                    Duration(milliseconds: position.round()))
-                                : null,
-                            onChangeEnd: enabled
-                                ? (position) {
-                                    _showControls();
-                                    unawaited(_commitSeek(Duration(
-                                        milliseconds: position.round())));
-                                  }
-                                : null)),
+                    Expanded(child: _buildSeekBar(enabled, value.duration)),
                     Text(_time(value.duration),
                         style: const TextStyle(fontSize: 12)),
                   ]),
@@ -1079,14 +1770,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
                 ? Stack(fit: StackFit.expand, children: [
                     _scene(),
                     _episodesEdgeButton(),
-                    if (_holdingSpeed)
-                      const Positioned(
-                          top: 64,
-                          left: 0,
-                          right: 0,
-                          child: Center(
-                              child: Text('2.0x',
-                                  style: TextStyle(color: Colors.white)))),
+                    if (_holdingSpeed) _holdSpeedIndicator(),
                     if (_controlsVisible)
                       Positioned(
                           left: 0, right: 0, bottom: 0, child: _controls()),
@@ -1121,14 +1805,7 @@ class R34PlayerPageState extends State<R34PlayerPage>
                 : Stack(fit: StackFit.expand, children: [
                     _scene(),
                     _episodesEdgeButton(),
-                    if (_holdingSpeed)
-                      const Positioned(
-                          top: 64,
-                          left: 0,
-                          right: 0,
-                          child: Center(
-                              child: Text('2.0x',
-                                  style: TextStyle(color: Colors.white)))),
+                    if (_holdingSpeed) _holdSpeedIndicator(),
                     if ((_controlsVisible || !_playback.wantsPlaying) &&
                         _enabled &&
                         !_playback.value.isBuffering &&

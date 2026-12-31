@@ -108,6 +108,35 @@ final _settingsSearchIndex = <SettingsSearchEntry>[
         "2列",
         "3列"
       ]),
+  const SettingsSearchEntry(
+      title: "在线字幕站搜索",
+      category: 0,
+      section: '视频列表',
+      keywords: ["字幕", "subtitle", "在线字幕", "字幕站"]),
+  SettingsSearchEntry(
+      title: "subtitlecat 字幕站",
+      category: 0,
+      section: '视频列表',
+      keywords: const ["字幕", "subtitlecat"],
+      isAvailable: () => appdata.settings.length >
+              subtitleSiteJavzimuSettingIndex &&
+          appdata.settings[subtitleSitesEnabledSettingIndex] == '1'),
+  SettingsSearchEntry(
+      title: "aiyi1（爱译网）",
+      category: 0,
+      section: '视频列表',
+      keywords: const ["字幕", "aiyi1", "爱译网"],
+      isAvailable: () => appdata.settings.length >
+              subtitleSiteJavzimuSettingIndex &&
+          appdata.settings[subtitleSitesEnabledSettingIndex] == '1'),
+  SettingsSearchEntry(
+      title: "javzimu（JAV字幕）",
+      category: 0,
+      section: '视频列表',
+      keywords: const ["字幕", "javzimu"],
+      isAvailable: () => appdata.settings.length >
+              subtitleSiteJavzimuSettingIndex &&
+          appdata.settings[subtitleSitesEnabledSettingIndex] == '1'),
 
   // Source enable switches are always visible; detailed controls follow the
   // source page's own enable conditions.

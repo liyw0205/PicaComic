@@ -279,6 +279,78 @@ void main() {
     expect((telemetry['byTransport'] as Map)['headless'], 1);
   });
 
+  test('earlyFallback starts the recovery browser on the first challenge',
+      () async {
+    final coordinator = SourceRequestCoordinator(
+      policy: SourceNetworkPolicy()
+        ..configure(
+          'jable',
+          const SourceNetworkConfig(
+            baseBackoff: Duration.zero,
+            maxBackoff: Duration.zero,
+          )),
+      headlessBudget: SourceHeadlessBudget(maxQueued: 1),
+      maxPageRetries: 3,
+    );
+    var loadCalls = 0;
+    var fallbackStarted = false;
+    final gate = Completer<void>();
+    final retryGate = Completer<void>();
+    final fallbackFuture = coordinator.loadPageWithRetries<String>(
+      () async {
+        loadCalls++;
+        return Res(null,
+            errorMessage: 'CloudflareException: https://jable.tv/',
+            subData: SourceRetryHint.hardChallenge);
+      },
+      looksLikeAccessChallenge: (res) =>
+          (res.errorMessage ?? '').contains('Cloudflare'),
+      browserFallback: () async {
+        fallbackStarted = true;
+        await gate.future;
+        return const Res('<html>early</html>');
+      },
+      delay: (_) => retryGate.future,
+      sourceKey: 'jable',
+      earlyFallback: true,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(fallbackStarted, isTrue,
+        reason: 'fallback starts after the first failed challenge attempt');
+    expect(loadCalls, 1, reason: 'the backoff has not retried yet');
+    retryGate.complete();
+    gate.complete();
+    final result = await fallbackFuture;
+    expect(result.data, '<html>early</html>');
+  });
+
+  test('earlyFallback still waits for its recovered result before retrying',
+      () async {
+    final coordinator = SourceRequestCoordinator(
+      policy: SourceNetworkPolicy()
+        ..configure(
+          'jable',
+          const SourceNetworkConfig(
+            baseBackoff: Duration.zero,
+            maxBackoff: Duration.zero,
+          )),
+      headlessBudget: SourceHeadlessBudget(maxQueued: 1),
+      maxPageRetries: 0,
+    );
+    final result = await coordinator.loadPageWithRetries<String>(
+      () async => Res(null,
+          errorMessage: 'CloudflareException: https://jable.tv/',
+          subData: SourceRetryHint.hardChallenge),
+      looksLikeAccessChallenge: (res) =>
+          (res.errorMessage ?? '').contains('Cloudflare'),
+      browserFallback: () async => const Res('<html>recovered</html>'),
+      delay: (_) async {},
+      sourceKey: 'jable',
+      earlyFallback: true,
+    );
+    expect(result.data, '<html>recovered</html>');
+  });
+
   test('describeSourceFailure maps actionable categories', () {
     expect(
       describeSourceFailure(
@@ -348,6 +420,40 @@ void main() {
         requestOptions: RequestOptions(),
       )).action,
       SourceFailureAction.retry,
+    );
+    final restricted = describeSourceFailure(null,
+        detail: '站点返回 HTTP 451，请稍后重试');
+    expect(restricted.action, SourceFailureAction.retry);
+    expect(restricted.overrideDetail, isTrue);
+    expect(restricted.message, contains('建议切换代理线路'));
+    expect(
+      describeSourceFailure('HTTP 451').message,
+      contains('建议切换代理线路'),
+    );
+    expect(
+      describeSourceFailure(DioException(
+        type: DioExceptionType.badResponse,
+        requestOptions: RequestOptions(),
+        response: Response(
+            requestOptions: RequestOptions(), statusCode: 451),
+      )).message,
+      contains('建议切换代理线路'),
+    );
+    final circuit = describeSourceFailure(null,
+        detail: 'Error: SourceNetworkException(circuitOpen)');
+    expect(circuit.action, SourceFailureAction.retry);
+    expect(circuit.overrideDetail, isTrue);
+    expect(circuit.message, contains('稍后重试'));
+    expect(circuit.message, isNot(contains('circuitOpen')));
+    expect(
+      describeSourceFailure(
+        SourceNetworkException(
+          kind: SourceNetworkErrorKind.circuitOpen,
+          sourceKey: 'jable',
+          message: 'fixture',
+        ),
+      ).overrideDetail,
+      isTrue,
     );
   });
 

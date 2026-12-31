@@ -1170,6 +1170,18 @@ void main() {
     });
   }
 
+  testWidgets('HTTP 451 advises switching proxy route with retry available',
+      (tester) async {
+    platform.controller.snapshot = {'error': 'HTTP 451'};
+    await open(tester);
+    await poll(tester, 5);
+    expect(find.textContaining('建议切换代理线路'), findsOneWidget);
+    expect(find.textContaining('HTTP 451'), findsOneWidget);
+    expect(find.text('需要进行Cloudflare验证'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
       'gateway failure is reported directly without a verification loop',
       (tester) async {

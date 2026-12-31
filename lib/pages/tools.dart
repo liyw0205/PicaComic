@@ -14,6 +14,7 @@ import 'webview.dart';
 void openTool() {
   showModalBottomSheet(
     context: App.globalContext!,
+    useRootNavigator: true,
     builder: (context) => Column(
       children: [
         ListTile(

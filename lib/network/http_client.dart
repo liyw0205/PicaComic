@@ -7,6 +7,7 @@ import 'package:pica_comic/tools/extensions.dart';
 import 'package:socks5_proxy/socks_client.dart';
 import '../base.dart';
 import '../foundation/app.dart';
+import 'source_network_policy.dart';
 
 const int networkProxySettingIndex = 8;
 const int rememberedProxySettingIndex = 90;
@@ -252,6 +253,9 @@ Future<void> setNetworkProxy() async {
     proxyHttpOverrides!.proxy = proxy;
     proxyHttpOverrides!.proxyConfig = proxyConfig;
     Log.info("Network", "Set Proxy $proxyLogValue");
+    // A proxy change is an explicit network-path switch. Clear stale circuit
+    // cooldowns so the next retry actually reaches the new route.
+    SourceNetworkPolicy.instance.resetCircuits();
   }
 }
 

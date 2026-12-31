@@ -298,6 +298,57 @@ Widget buildExploreSettings(BuildContext context, bool popUp) {
               ),
             ),
           ),
+          StatefulBuilder(
+            builder: (context, setState) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  key: const ValueKey('subtitle-sites-enabled'),
+                  title: Text("在线字幕站搜索".tl),
+                  subtitle: Text("站点自带字幕优先；找不到时再去第三方字幕站按番号搜索，非目标语言可用现有 AI 翻译".tl),
+                  trailing: Switch(
+                    value: appdata.settings.length > subtitleSitesEnabledSettingIndex
+                        ? appdata.settings[subtitleSitesEnabledSettingIndex] == '1'
+                        : true,
+                    onChanged: (value) {
+                      if (appdata.settings.length <=
+                          subtitleSiteJavzimuSettingIndex) return;
+                      setState(() {
+                        appdata.settings[subtitleSitesEnabledSettingIndex] =
+                            value ? '1' : '0';
+                      });
+                      unawaited(appdata.updateSettings());
+                    },
+                  ),
+                ),
+                if (appdata.settings.length >
+                        subtitleSiteJavzimuSettingIndex &&
+                    appdata.settings[subtitleSitesEnabledSettingIndex] == '1') ...[
+                  SwitchSetting(
+                    key: const ValueKey('subtitle-site-subtitlecat'),
+                    title: "subtitlecat 字幕站".tl,
+                    subTitle: "中文字幕较全，偶尔有 Cloudflare 验证；自动跳过验证页".tl,
+                    icon: const Icon(Icons.subtitles_outlined),
+                    settingsIndex: subtitleSiteSubtitleCatSettingIndex,
+                  ),
+                  SwitchSetting(
+                    key: const ValueKey('subtitle-site-aiyi1'),
+                    title: "aiyi1（爱译网）".tl,
+                    subTitle: "搜索中文/双语字幕，直链下载".tl,
+                    icon: const Icon(Icons.translate),
+                    settingsIndex: subtitleSiteAiyi1SettingIndex,
+                  ),
+                  SwitchSetting(
+                    key: const ValueKey('subtitle-site-javzimu'),
+                    title: "javzimu（JAV字幕）".tl,
+                    subTitle: "免费额度很少，常要求人机验证；默认关闭，遇到验证直接跳过".tl,
+                    icon: const Icon(Icons.subtitles),
+                    settingsIndex: subtitleSiteJavzimuSettingIndex,
+                  ),
+                ],
+              ],
+            ),
+          ),
         ],
       ),
     ],

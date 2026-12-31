@@ -31,6 +31,8 @@ import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/site_account_session.dart';
 import 'package:pica_comic/network/rule34video/stream_relay.dart';
 import 'package:pica_comic/pages/hanime/browse_page.dart';
+import 'package:pica_comic/pages/video_browse_shell.dart';
+import 'package:pica_comic/pages/video_detail_shell.dart';
 import 'package:pica_comic/pages/hanime/browser_host.dart';
 import 'package:pica_comic/pages/hanime/login.dart';
 import 'package:pica_comic/pages/hanime/video_page.dart';
@@ -1138,6 +1140,7 @@ void main() {
         scrollable: find.byType(Scrollable).first);
     expect(find.text('Tag(42)'), findsOneWidget);
     expect(find.byTooltip('收藏'), findsOneWidget);
+    expect(find.byType(VideoDetailShellPage<HanimeVideo, HanimeVideoBrief>), findsOneWidget);
     expect(find.byKey(const Key('hanime-download')), findsOneWidget);
     expect(find.byKey(const Key('hanime-appbar-download')), findsOneWidget);
     expect(find.byTooltip('分享'), findsOneWidget);
@@ -1307,6 +1310,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ChoiceChip), findsNothing);
     expect(find.byKey(const Key('hanime-navigation-menu')), findsOneWidget);
+    expect(find.byType(VideoBrowseShell<HanimeVideoBrief>), findsOneWidget);
     final gridTop = tester.getTopLeft(find.text('First')).dy;
     // A single filter now opens its picker directly from the toolbar.
     expect(find.byKey(const Key('hanime-sort')), findsOneWidget);

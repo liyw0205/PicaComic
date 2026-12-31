@@ -30,6 +30,10 @@ class FavoritesPageController extends StateController {
 
   FavoriteData? networkData;
 
+  /// Folder currently opened inside a multi-folder network source.
+  String? networkFolderKey;
+  String? networkFolderTitle;
+
   var selectedComics = <FavoriteItem>[];
   ReadingState? filterState;
   String? filterLabel;
@@ -75,6 +79,8 @@ class FavoritesPageController extends StateController {
         isNetwork = null;
       }
     }
+    networkFolderKey = null;
+    networkFolderTitle = null;
   }
 
   @override
@@ -427,6 +433,8 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
             controller.isNetwork = true;
             controller.selectingFolder = false;
             controller.networkData = data;
+            controller.networkFolderKey = null;
+            controller.networkFolderTitle = null;
             controller.update();
             appdata.implicitData[0] = "0;1;${data?.title ?? ""}";
             appdata.writeImplicitData();
@@ -569,6 +577,13 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
       return NetworkFavoritePage(
         controller.networkData!,
         key: Key(controller.current ?? ""),
+        initialFolderKey: controller.networkFolderKey,
+        initialFolderTitle: controller.networkFolderTitle,
+        onFolderChanged: (key, title) {
+          controller.networkFolderKey = key;
+          controller.networkFolderTitle = title;
+          controller.update();
+        },
       );
     } else {
       var count = LocalFavoritesManager().count(controller.current!);

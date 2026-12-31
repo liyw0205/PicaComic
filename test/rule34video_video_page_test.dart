@@ -403,6 +403,72 @@ video_url_text: '720p', preview_url: '' };</script>'''));
     expect(jsonEncode(task.toMap()), isNot(contains('token=secret')));
   });
 
+  detailTest('R34DetailContent download() forwards and related list paginates',
+      (tester) async {
+    R34VideoBrief brief(int n) => R34VideoBrief(
+        title: 'Related $n',
+        cover: '',
+        id: '$n/brief',
+        duration: '01:00',
+        info: '');
+    network.loader = () async => Res(R34Video(
+        id: '42/fixture',
+        title: 'Fixture video',
+        poster: '',
+        sources: fixtureVideo().sources,
+        categories: const [R34Link('Category', '/category/test')]));
+    network.listLoader = (path, page) async {
+      if (page == 1) {
+        // 24 items incl. current video (id 42/fixture) to verify exclusion.
+        final items = [
+          const R34VideoBrief(
+              title: 'Self',
+              cover: '',
+              id: '42/self',
+              duration: '01:00',
+              info: ''),
+          for (var i = 1; i < 24; i++) brief(i)
+        ];
+        return Res(items, subData: 2);
+      }
+      return Res([for (var i = 24; i <= 26; i++) brief(i)], subData: 2);
+    };
+    await mount(tester);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await waitFor(() => find.text('相关推荐').evaluate().isNotEmpty);
+    await tester.pump();
+    // First page has 24 items minus self -> 23 unique items.
+    final grid = find.byType(SliverGrid);
+    expect(grid, findsOneWidget);
+    final gridWidget = tester.widget<SliverGrid>(grid);
+    final delegate = gridWidget.delegate as SliverChildBuilderDelegate;
+    expect(delegate.childCount, 23);
+    expect(find.text('Self'), findsNothing);
+    // Scroll to the very bottom so the load-more footer is laid out and tappable.
+    for (var i = 0; i < 8; i++) {
+      await tester.drag(find.byType(CustomScrollView).first,
+          const Offset(0, -900));
+      await tester.pump(const Duration(milliseconds: 100));
+      if (find.byKey(const Key('r34-related-more')).evaluate().isNotEmpty) break;
+    }
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('r34-related-more')),
+        warnIfMissed: false);
+    await waitFor(() => network.listPages.contains(2));
+    await tester.pumpAndSettle();
+    expect(network.listPaths.first, '/category/test');
+
+    // Verify BaseComicPage.download() is no longer an empty shell.
+    final detailWidget = tester.widget<BaseComicPage>(find.byWidgetPredicate(
+        (w) => w is BaseComicPage, description: 'BaseComicPage'));
+    detailWidget.download();
+    detailWidget.read(null);
+    await waitFor(() => manager.downloading.isNotEmpty);
+    expect(manager.downloading.single.id, 'rule34video-42');
+  });
+
   detailTest(
       'obsolete widget click after preference read cannot create a player',
       (tester) async {

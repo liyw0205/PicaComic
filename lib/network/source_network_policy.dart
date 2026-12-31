@@ -651,6 +651,19 @@ class SourceNetworkPolicy {
     };
   }
 
+  /// Clears open circuit cooldowns and consecutive failure counters while
+  /// keeping source configuration and diagnostic counters intact.
+  ///
+  /// Used after the user changes proxy settings, returns to the app, or taps
+  /// an explicit retry button so a stale transport outage does not keep
+  /// blocking requests for the rest of the cooldown.
+  void resetCircuits() {
+    for (final bucket in _buckets.values) {
+      bucket.health.openedUntil = null;
+      bucket.health.consecutiveFailures = 0;
+    }
+  }
+
   void reset() {
     _buckets.clear();
     _configs.clear();

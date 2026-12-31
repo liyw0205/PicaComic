@@ -33,6 +33,31 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
     );
   }
 
+  /// Decode downscale target applied when this provider is resolved bare (not
+  /// wrapped in [ResizeImage]). Null keeps the original resolution.
+  int? get decodeTargetWidth => null;
+
+  /// Wraps a decode call so the requested target size is honoured.
+  ///
+  /// [ImageDecoderCallback] carries an optional `getTargetSize` callback that a
+  /// wrapping provider (such as [ResizeImage]) uses to request a smaller decode.
+  /// This base implementation forwards it so covers are not decoded at full
+  /// resolution and then scaled down on the GPU.
+  Future<ui.Codec> _decodeWithTarget(
+    ImageDecoderCallback decode,
+    ImmutableBuffer buffer,
+  ) {
+    final width = decodeTargetWidth;
+    if (width == null || width <= 0) return decode(buffer);
+    return decode(buffer, getTargetSize: (intrinsicWidth, intrinsicHeight) {
+      if (width >= intrinsicWidth) {
+        return TargetImageSize(width: intrinsicWidth, height: intrinsicHeight);
+      }
+      final aspect = intrinsicWidth / intrinsicHeight;
+      return TargetImageSize(width: width, height: (width / aspect).round());
+    });
+  }
+
   Future<ui.Codec> _loadBufferAsync(
     T key,
     StreamController<ImageChunkEvent> chunkEvents,
@@ -97,7 +122,7 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
 
       try {
         final buffer = await ImmutableBuffer.fromUint8List(data);
-        final codec = await decode(buffer);
+        final codec = await _decodeWithTarget(decode, buffer);
         _cache.put(key.key, data);
         return codec;
       } catch (e) {

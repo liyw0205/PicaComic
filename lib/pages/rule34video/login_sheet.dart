@@ -7,6 +7,7 @@ import 'package:pica_comic/tools/translations.dart';
 Future<void> showRule34VideoLoginSheet(BuildContext context) async {
   await showModalBottomSheet<void>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
     builder: (_) => const _Rule34VideoLoginSheet(),

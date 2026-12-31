@@ -375,6 +375,7 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
       havePlatformFavorite:
           comicSource!.favoriteData != null && comicSource!.isLogin,
       needLoadFolderData: comicSource!.favoriteData?.multiFolder ?? false,
+      multiFolder: comicSource!.favoriteData?.multiFolder ?? false,
       folders: {
         if (!(comicSource!.favoriteData?.multiFolder ?? false))
           '0': comicSource!.name
@@ -1117,6 +1118,9 @@ class ComicPageLogic<T extends Object> extends StateController {
   }
 }
 
+final Expando<BuildContext> _pageContextExpando =
+    Expando<BuildContext>('comicPageContext');
+
 abstract class BaseComicPage<T extends Object> extends StatelessWidget {
   /// comic info page, show comic's detailed information,
   /// and allow user to download or read comic.
@@ -1207,8 +1211,19 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
   @nonVirtual
   void update() => _logic.update();
 
-  /// get context
-  BuildContext get context => App.mainNavigatorKey!.currentContext!;
+  /// Context of this page's route when mounted (may live on the root or the
+  /// nested main navigator); falls back to the main navigator context.
+  BuildContext get context => _pageContextExpando[this]?.mounted == true
+      ? _pageContextExpando[this]!
+      : App.mainNavigatorKey!.currentContext!;
+
+  /// Subclasses overriding `build` should call this so route-context lookup
+  /// (e.g. bottom sheets opened from tag/recommendation callbacks) binds to
+  /// the page's real Navigator instead of the fallback main navigator.
+  @protected
+  void bindPageContext(BuildContext context) {
+    _pageContextExpando[this] = context;
+  }
 
   /// interface for building more info widget
   Widget? get buildMoreInfo => null;
@@ -1274,6 +1289,7 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    _pageContextExpando[this] = context;
     return LayoutBuilder(builder: (context, constraints) {
       return Scaffold(
         body: StateBuilder<ComicPageLogic<T>>(
@@ -2309,7 +2325,8 @@ GlobalKey? _favoriteComicPanelKey;
 
 /// Whether a favorite comic/video panel is currently mounted.
 @visibleForTesting
-bool get videoFavoritePanelOpen => _favoriteComicPanelKey?.currentContext != null;
+bool get videoFavoritePanelOpen =>
+    _favoriteComicPanelKey?.currentContext != null;
 
 /// Shared favorite panel entry for both comics and videos.
 ///
@@ -2324,15 +2341,21 @@ void showFavoriteComicPanel(BuildContext context, FavoriteComicWidget widget) {
         'Panel ignored (already open) route=${isPhoneLayout ? "bottomSheet" : "sideBar"}');
     return;
   }
-  Log.info('Favorite',
+  Log.info(
+      'Favorite',
       'Panel route=${isPhoneLayout ? "bottomSheet" : "sideBar"} '
-      'size=${size.width.round()}x${size.height.round()} '
-      'canPop=${Navigator.maybeOf(context)?.canPop() == true}');
+          'size=${size.width.round()}x${size.height.round()} '
+          'canPop=${Navigator.maybeOf(context)?.canPop() == true}');
   final key = _favoriteComicPanelKey = GlobalKey();
   final panel = KeyedSubtree(key: key, child: widget);
   if (isPhoneLayout) {
     unawaited(showModalBottomSheet<void>(
-        context: context, builder: (_) => panel));
+        context: context,
+        useRootNavigator: true,
+        isScrollControlled: true,
+        builder: (_) => FractionallySizedBox(
+            heightFactor: size.height < 400 ? 1 : 0.75,
+            child: SafeArea(top: false, child: panel))));
   } else {
     unawaited(showSideBar(App.globalContext ?? context, panel,
         title: '收藏漫画'.tl, useSurfaceTintColor: true));
@@ -2352,6 +2375,7 @@ class FavoriteComicWidget extends StatefulWidget {
       this.favoriteOnPlatformLoader,
       this.cancelPlatformFavorite,
       this.cancelPlatformFavoriteWithFolder,
+      this.multiFolder = false,
       required this.setFavorite,
       super.key});
 
@@ -2360,6 +2384,9 @@ class FavoriteComicWidget extends StatefulWidget {
 
   /// need load folder data before show folders
   final bool needLoadFolderData;
+
+  /// whether several platform folders can be selected at once
+  final bool multiFolder;
 
   /// initial folders, default is empty
   ///
@@ -2430,6 +2457,13 @@ FavoriteComicWidget videoFavoriteWidget({
   );
 }
 
+/// Last successfully read local folder names, shared across panel openings so
+/// the first frame can show folders without waiting for the post-frame read.
+List<String>? _cachedLocalFolderNames;
+
+@visibleForTesting
+void debugResetLocalFolderNameCache() => _cachedLocalFolderNames = null;
+
 class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
     with SingleTickerProviderStateMixin {
   late List<String> selected;
@@ -2446,7 +2480,8 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
   bool isAdding = false;
   bool _loadingFolders = false;
   String? _folderError;
-  List<String> _localFolderNames = const [];
+  late List<String> _localFolderNames =
+      List<String>.unmodifiable(_cachedLocalFolderNames ?? const []);
   bool? platformFavorite;
 
   @override
@@ -2461,12 +2496,11 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
     }
     folders = widget.folders;
     platformFavorite = widget.favoriteOnPlatform;
-    _tabController =
-        TabController(
-            length: widget.havePlatformFavorite ? 2 : 1,
-            initialIndex: 0,
-            vsync: this)
-          ..addListener(_onTabChanged);
+    _tabController = TabController(
+        length: widget.havePlatformFavorite ? 2 : 1,
+        initialIndex: 0,
+        vsync: this)
+      ..addListener(_onTabChanged);
     // Defer synchronous sqlite reads (and optional network lookups) until after
     // the first frame so opening the favorite sheet is never blocked by them.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2496,14 +2530,15 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
     });
   }
 
-  int _pageIndexForTab(int index) =>
-      widget.havePlatformFavorite ? index : 1;
+  int _pageIndexForTab(int index) => widget.havePlatformFavorite ? index : 1;
 
   void _refreshLocalFolderNames() {
     if (!mounted) return;
     try {
-      setState(
-          () => _localFolderNames = LocalFavoritesManager().folderNames);
+      final names =
+          List<String>.unmodifiable(LocalFavoritesManager().folderNames);
+      _cachedLocalFolderNames = names;
+      setState(() => _localFolderNames = names);
     } catch (_) {
       // Local favorites database may not be initialized in lightweight hosts.
     }
@@ -2517,7 +2552,10 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
         setState(() {
           addedFolders = added;
           try {
-            _localFolderNames = LocalFavoritesManager().folderNames;
+            final names =
+                List<String>.unmodifiable(LocalFavoritesManager().folderNames);
+            _cachedLocalFolderNames = names;
+            _localFolderNames = names;
           } catch (_) {}
         });
       }
@@ -2546,6 +2584,12 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
           folders = res.data;
           favoritedFolders = List<String>.from(res.subData ?? []);
           loadedData = true;
+          selected.retainWhere(folders.containsKey);
+          if (selected.isEmpty &&
+              widget.initialFolder != null &&
+              folders.containsKey(widget.initialFolder)) {
+            selected.add(widget.initialFolder!);
+          }
         }
       });
     } catch (error) {
@@ -2655,7 +2699,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
             selected.remove(id);
             return;
           }
-          if (p == 0) {
+          if (p == 0 && !widget.multiFolder) {
             selected.clear();
             selected.add(id);
           } else {
@@ -2750,7 +2794,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
       ),
     );
 
-    if (platformFavorite == true) {
+    if (platformFavorite == true && !widget.multiFolder) {
       platform = Center(
         child: Text("已收藏".tl),
       );
@@ -2773,8 +2817,20 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
         child: Text("取消收藏".tl),
       );
     } else if (page == 0 &&
+        widget.multiFolder &&
+        selected.isEmpty &&
+        platformFavorite == true &&
+        widget.cancelPlatformFavorite != null) {
+      button = Button.filled(
+        isLoading: isAdding,
+        onPressed: () async => _cancelPlatformFavorite(),
+        child: Text("取消收藏".tl),
+      );
+    } else if (page == 0 &&
         selected.length == 1 &&
-        favoritedFolders.contains(selected[0])) {
+        favoritedFolders.contains(selected[0]) &&
+        (!widget.multiFolder ||
+            widget.cancelPlatformFavoriteWithFolder != null)) {
       button = Button.filled(
         isLoading: isAdding,
         disabled: widget.cancelPlatformFavoriteWithFolder == null,

@@ -21,7 +21,7 @@ const String webUA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
 
 //App版本
-const appVersion = "5.0.11";
+const appVersion = "5.0.13";
 
 //定义宽屏设备的临界值
 const changePoint = 600;
@@ -64,6 +64,10 @@ const iwaraEnabledSettingIndex = 108;
 const mcpDebugSettingIndex = 109;
 const mcpDebugLanSettingIndex = 110;
 const videoListColumnsSettingIndex = 113;
+const subtitleSitesEnabledSettingIndex = 114;
+const subtitleSiteSubtitleCatSettingIndex = 115;
+const subtitleSiteAiyi1SettingIndex = 116;
+const subtitleSiteJavzimuSettingIndex = 117;
 
 // Keep settings[82] mapped to its historical source slots when display order changes.
 const builtInSourceSettingsOrder = [

@@ -31,6 +31,7 @@ class HtComicPage extends BaseComicPage<HtComicInfo> {
     favoriteComic(FavoriteComicWidget(
       havePlatformFavorite: htManga.isLogin,
       needLoadFolderData: true,
+      multiFolder: true,
       foldersLoader: () => HtmangaNetwork().getFolders(),
       localFavoriteItem: toLocalFavoriteItem(),
       setFavorite: (b) {

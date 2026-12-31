@@ -249,14 +249,24 @@ class ImageManager {
       final expectedBytes = int.tryParse(
           _responseHeader(dioRes.data!.headers, "content-length") ?? "");
       var currentBytes = 0;
+      var lastReportBytes = 0;
+      var lastReportTime = DateTime.now();
       await for (var res in dioRes.data!.stream) {
         imageData.add(res);
         await cachingFile.writeBytes(res);
         currentBytes += res.length;
-        var progress = DownloadProgress.inProgress(
-            currentBytes, expectedBytes, url, savePath);
-        yield progress;
-        loadingItems[url] = progress;
+        final now = DateTime.now();
+        // Throttle progress events: yielding every TCP chunk suspends the
+        // download on UI listeners and floods image stream listeners.
+        if (currentBytes - lastReportBytes >= 256 * 1024 ||
+            now.difference(lastReportTime).inMilliseconds >= 120) {
+          lastReportBytes = currentBytes;
+          lastReportTime = now;
+          var progress = DownloadProgress.inProgress(
+              currentBytes, expectedBytes, url, savePath);
+          yield progress;
+          loadingItems[url] = progress;
+        }
       }
       if (currentBytes == 0 ||
           (expectedBytes != null && currentBytes != expectedBytes)) {
@@ -864,15 +874,23 @@ class ImageManager {
 
       bool shouldModifyData = config['onResponse'] != null;
 
+      var lastReportBytes = 0;
+      var lastReportTime = DateTime.now();
       await for (var data in res.data!.stream) {
         if (!shouldModifyData) {
           await caching.writeBytes(data);
         }
         imageData.add(data);
-        var progress = DownloadProgress.inProgress(
-            imageData.length, expectedBytes, url, savePath);
-        yield progress;
-        loadingItems[cacheKey] = progress;
+        final now = DateTime.now();
+        if (imageData.length - lastReportBytes >= 256 * 1024 ||
+            now.difference(lastReportTime).inMilliseconds >= 120) {
+          lastReportBytes = imageData.length;
+          lastReportTime = now;
+          var progress = DownloadProgress.inProgress(
+              imageData.length, expectedBytes, url, savePath);
+          yield progress;
+          loadingItems[cacheKey] = progress;
+        }
       }
       final rawData = imageData.takeBytes();
       if (rawData.isEmpty ||
@@ -981,15 +999,23 @@ class ImageManager {
 
       bool shouldModifyData = config['onResponse'] != null;
 
+      var lastReportBytes = 0;
+      var lastReportTime = DateTime.now();
       await for (var data in res.data!.stream) {
         if (!shouldModifyData) {
           await caching.writeBytes(data);
         }
         imageData.add(data);
-        var progress = DownloadProgress.inProgress(
-            imageData.length, expectedBytes, url, savePath);
-        yield progress;
-        loadingItems[cacheKey] = progress;
+        final now = DateTime.now();
+        if (imageData.length - lastReportBytes >= 256 * 1024 ||
+            now.difference(lastReportTime).inMilliseconds >= 120) {
+          lastReportBytes = imageData.length;
+          lastReportTime = now;
+          var progress = DownloadProgress.inProgress(
+              imageData.length, expectedBytes, url, savePath);
+          yield progress;
+          loadingItems[cacheKey] = progress;
+        }
       }
       final rawData = imageData.takeBytes();
       if (rawData.isEmpty ||

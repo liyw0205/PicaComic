@@ -252,6 +252,7 @@ class ReaderTranslationTasks {
       final names = book.eps?.values.toList() ?? [book.title];
       final selected = await showModalBottomSheet<List<int>>(
           context: context,
+          useRootNavigator: true,
           builder: (sheet) => SelectDownloadChapter(
               names, (orders) => Navigator.pop(sheet, orders), const [],
               title: '预翻译章节', allLabel: '翻译全部', selectedLabel: '翻译所选'));

@@ -24,6 +24,7 @@ import 'package:pica_comic/foundation/page_translation/ocr_worker.dart';
 import 'package:pica_comic/init.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/network_logging.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
 import 'package:pica_comic/pages/auth_page.dart';
 import 'package:pica_comic/pages/main_page.dart';
 import 'package:pica_comic/pages/download_foreground_navigation.dart';
@@ -38,6 +39,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'components/components.dart';
 import 'network/webdav.dart';
+import 'package:pica_comic/debug/frame_timing_probe.dart';
 
 bool notFirstUse = false;
 
@@ -186,6 +188,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       }
     }
     unawaited(setNetworkProxy());
+    if (state == AppLifecycleState.resumed) {
+      // Returning to the app often follows toggling a system VPN/proxy; let
+      // the next user-visible request retry immediately instead of waiting
+      // out a circuit cooldown opened on the previous network path.
+      SourceNetworkPolicy.instance.resetCircuits();
+    }
     scheduleMicrotask(() {
       if (state == AppLifecycleState.hidden && enableAuth) {
         if (!AuthPage.lock && appdata.settings[13] == "1") {
@@ -288,14 +296,17 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                 ? v.physicalSize.shortestSide / v.devicePixelRatio
                 : min);
     // Adaptive memory budget: keep compact phones lighter while giving tablets
-    // and desktops more headroom.
+    // and desktops more headroom. Covers now decode at their slot width
+    // (~0.1 MB each instead of ~2-4 MB), so a smaller budget still holds
+    // several screens of covers and leaves room for comic pages.
     final budgetMb = !screenShortest.isFinite
-        ? 160
+        ? 120
         : screenShortest >= 720
-            ? 220
-            : 150;
+            ? 180
+            : 100;
     PaintingBinding.instance.imageCache.maximumSizeBytes =
         budgetMb * 1024 * 1024;
+    FrameTimingProbe.instance.start();
     super.initState();
   }
 

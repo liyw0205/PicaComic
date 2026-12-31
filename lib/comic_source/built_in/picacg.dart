@@ -195,6 +195,7 @@ class _PicComicTile extends ComicTile {
 
   @override
   Widget get image => AnimatedImage(
+        animate: false,
         image: CachedImageProvider(
           comic.path,
         ),

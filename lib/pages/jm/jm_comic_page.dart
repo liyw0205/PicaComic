@@ -52,6 +52,7 @@ class JmComicPage extends BaseComicPage<JmComicInfo> {
     favoriteComic(FavoriteComicWidget(
       havePlatformFavorite: jm.isLogin,
       needLoadFolderData: true,
+      multiFolder: true,
       setFavorite: (b) {
         if (favorite != b) {
           favorite = b;

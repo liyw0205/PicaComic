@@ -26,12 +26,25 @@ class FakeR34Network extends Rule34VideoNetwork {
   final tokens = <CancelToken>[];
   int requests = 0;
   Future<Res<R34Video>> Function()? loader;
+  final listPaths = <String>[];
+  final listPages = <int>[];
+  Future<Res<List<R34VideoBrief>>> Function(String, int)? listLoader;
 
   @override
   Future<Res<R34Video>> getVideo(String id, {CancelToken? cancelToken}) {
     requests++;
     if (cancelToken != null) tokens.add(cancelToken);
     return loader?.call() ?? Future.value(Res(fixtureVideo()));
+  }
+
+  @override
+  Future<Res<List<R34VideoBrief>>> getList(String path, int page,
+      {R34Sort sort = R34Sort.latest, CancelToken? cancelToken}) {
+    listPaths.add(path);
+    listPages.add(page);
+    if (cancelToken != null) tokens.add(cancelToken);
+    return listLoader?.call(path, page) ??
+        Future.value(const Res(<R34VideoBrief>[]));
   }
 }
 

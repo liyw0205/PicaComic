@@ -73,28 +73,61 @@ class HtmangaNetwork {
       .toList(growable: false);
 
   static int parsePages(String info) {
-    final explicit =
-        RegExp(r'(\d[\d,]*)\s*(?:頁|页|pages?|章|話|话)', caseSensitive: false)
-            .firstMatch(info);
+    final explicit = RegExp(r'(\d[\d,]*)\s*(?:張圖片|张图片|頁|页|pages?|章|話|话)',
+            caseSensitive: false)
+        .firstMatch(info);
+    final labelled = RegExp(r'(?:頁數|页数|章節|章节|圖片數|图片数)\s*[：:]\s*(\d[\d,]*)',
+            caseSensitive: false)
+        .firstMatch(info);
     final parts = _infoParts(info);
     final fallback = parts
         .where((part) => !RegExp(r'\d{4}[-/.]\d').hasMatch(part))
         .map((part) => RegExp(r'^\d[\d,]*$').firstMatch(part)?.group(0))
         .whereType<String>()
         .firstOrNull;
-    final value = explicit?.group(1) ?? fallback;
+    final value = labelled?.group(1) ?? explicit?.group(1) ?? fallback;
     return int.tryParse(value?.replaceAll(',', '') ?? '') ?? 0;
   }
 
   static String parseTime(String info) {
     final parts = _infoParts(info);
     for (final part in parts) {
-      if (!RegExp(r'\d[\d,]*\s*(?:頁|页|pages?|章|話|话)', caseSensitive: false)
+      if (!RegExp(r'\d[\d,]*\s*(?:張圖片|张图片|頁|页|pages?|章|話|话)',
+              caseSensitive: false)
           .hasMatch(part)) {
         return part;
       }
     }
     return parts.firstOrNull ?? '';
+  }
+
+  /// Reads page count and date from either desktop or mobile card info text.
+  ///
+  /// Desktop: `2026-12-31, 12頁`; mobile: `16張圖片， 創建於2026-12-31`.
+  static ({int pages, String time}) parseCardInfo(String info) {
+    final pages = parsePages(info);
+    final date = RegExp(r'(20\d{2}[-/.]\d{1,2}[-/.]\d{1,2})').firstMatch(info);
+    return (pages: pages, time: date?.group(1) ?? parseTime(info));
+  }
+
+  static HtComicBrief? _mobileCard(dynamic item) {
+    final linkEl = item.querySelector('a.ImgA') ?? item.querySelector('a');
+    final href = linkEl?.attributes['href'] ?? '';
+    final idMatch = RegExp(r'(?<=-aid-)(\d+)').firstMatch(href);
+    if (idMatch == null) return null;
+    final img = item.querySelector('img');
+    final nameEl = item.querySelector('a.txtA') ??
+        item.querySelector('a[title]') ??
+        linkEl;
+    final info = item.querySelector('span.info')?.text ?? '';
+    final parsed = parseCardInfo(info);
+    return HtComicBrief(
+      (nameEl?.text ?? nameEl?.attributes['title'] ?? '').trim(),
+      parsed.time,
+      resolveUrl(img?.attributes['src'] ?? ''),
+      idMatch.group(1)!,
+      parsed.pages,
+    );
   }
 
   static String firstNonEmptyText(Iterable<String> values) => values
@@ -372,16 +405,40 @@ class HtmangaNetwork {
             image = resolveUrl(image);
             var name = c.querySelector("div.info > div.title > a")!.text;
             var infoCol = c.querySelector("div.info > div.info_col")!.text;
-            comics.add(HtComicBrief(
-                name, parseTime(infoCol), image, id, parsePages(infoCol)));
+            final parsed = parseCardInfo(infoCol);
+            comics
+                .add(HtComicBrief(name, parsed.time, image, id, parsed.pages));
           } catch (_) {
             continue;
           }
         }
         comicsRes.add(comics);
       }
+      // Mobile homepage: each section is div.imgBox containing a Sub_H2
+      // heading (span.Title + optional link) followed by ul.col_3_2 > li cards.
+      if (comicsRes.isEmpty) {
+        for (final block in document.querySelectorAll("div.imgBox")) {
+          final titleNode = block.querySelector("div.Sub_H2 span.Title");
+          if (titleNode == null) continue;
+          final linkNode = block.querySelector("div.Sub_H2 a");
+          var text = titleNode.text.replaceAll("\n", "").removeAllBlank;
+          if (text.isEmpty) continue;
+          final href = linkNode?.attributes["href"] ?? '';
+          titleRes[text] =
+              href.isEmpty ? resolveUrl('/albums.html') : resolveUrl(href);
+          final comics = <HtComicBrief>[];
+          for (final item in block.querySelectorAll("ul.col_3_2 > li")) {
+            final parsed = _mobileCard(item);
+            if (parsed != null) comics.add(parsed);
+          }
+          comicsRes.add(comics);
+        }
+      }
       if (comicsRes.length != titleRes.length) {
         throw Exception("漫画块数量和标题数量不相等");
+      }
+      if (comicsRes.isEmpty) {
+        throw Exception("未找到漫画列表");
       }
       return Res(HtHomePageData(comicsRes, titleRes));
     } catch (e, s) {
@@ -416,12 +473,14 @@ class HtmangaNetwork {
     try {
       var document = parse(res.data);
       var comics = <HtComicBrief>[];
+      var seen = <String>{};
       for (var comic in document
           .querySelectorAll("div.grid div.gallary_wrap > ul.cc > li")) {
         try {
           var link =
               comic.querySelector("div.pic_box > a")!.attributes["href"]!;
           var id = RegExp(r"(?<=-aid-)[0-9]+").firstMatch(link)![0]!;
+          if (!seen.add(id)) continue;
           var image =
               comic.querySelector("div.pic_box > a > img")!.attributes["src"]!;
           image = resolveUrl(image);
@@ -437,11 +496,20 @@ class HtmangaNetwork {
                   .replaceAll("<em>", "")
                   .replaceAll("</em>", "");
           var infoCol = comic.querySelector("div.info > div.info_col")!.text;
-          comics.add(HtComicBrief(
-              name, parseTime(infoCol), image, id, parsePages(infoCol)));
+          final parsed = parseCardInfo(infoCol);
+          comics.add(HtComicBrief(name, parsed.time, image, id, parsed.pages));
         } catch (e) {
           continue;
         }
+      }
+      // The site's mobile markup (ul.col_2 / #classify_container lists).
+      for (final item in [
+        ...document.querySelectorAll("ul.col_2 > li"),
+        ...document.querySelectorAll("#classify_container > li"),
+      ]) {
+        final parsed = _mobileCard(item);
+        if (parsed == null || !seen.add(parsed.id)) continue;
+        comics.add(parsed);
       }
       int pages;
       try {
@@ -457,7 +525,15 @@ class HtmangaNetwork {
           pages = int.parse(pagesLink.last.text);
         }
       } catch (e) {
-        pages = 1;
+        try {
+          pages = favoriteFolderPages(res.data, page);
+        } catch (_) {
+          pages = 1;
+        }
+      }
+      if (comics.isEmpty &&
+          document.querySelectorAll("ul.col_2 > li").isNotEmpty) {
+        pages = favoriteFolderPages(res.data, page);
       }
       return Res(comics, subData: pages);
     } catch (e, s) {
@@ -595,19 +671,37 @@ class HtmangaNetwork {
   /// 获取收藏夹
   ///
   /// 返回Map, 值为收藏夹名，键为ID
+  /// Parses the favorites category selector.
+  ///
+  /// The site used to render plain `<option value="id">name</option>` items;
+  /// its current modal uses a custom dropdown of
+  /// `<div class="af-cs-item" data-val="id">name</div>`. Both forms are read so
+  /// older mirrors and cached pages keep working.
+  static Map<String, String> parseFavoriteFolders(String html) {
+    var document = parse(html);
+    var data = <String, String>{};
+    for (var option in document.querySelectorAll("option")) {
+      final id = option.attributes["value"]?.trim() ?? '';
+      if (id.isEmpty) continue;
+      final name = option.text.trim();
+      if (name.isNotEmpty) data[id] = name;
+    }
+    for (var item in document.querySelectorAll(".af-cs-item")) {
+      final id = item.attributes["data-val"]?.trim() ?? '';
+      if (id.isEmpty) continue;
+      final name = item.text.trim();
+      if (name.isNotEmpty) data[id] = name;
+    }
+    return data;
+  }
+
   Future<Res<Map<String, String>>> getFolders() async {
     var res = await get("$baseUrl/users-addfav-id-210814.html", cache: false);
     if (res.error) {
       return Res(null, errorMessage: res.errorMessage);
     }
     try {
-      var document = parse(res.data);
-      var data = <String, String>{};
-      for (var option in document.querySelectorAll("option")) {
-        if (option.attributes["value"] == "") continue;
-        data[option.attributes["value"]!] = option.text;
-      }
-      return Res(data);
+      return Res(parseFavoriteFolders(res.data));
     } catch (e, s) {
       LogManager.addLog(
           LogLevel.error, "Data Analyse", "${safeNetworkError(e)}\n$s");
@@ -647,56 +741,339 @@ class HtmangaNetwork {
     return const Res(true);
   }
 
+  static String? _favoriteIdOf(dynamic element) {
+    final onclick = (element.attributes["onclick"] ?? '').toString();
+    final href = (element.attributes["href"] ?? '').toString();
+    final match = RegExp(r'del-id-(\d+)').firstMatch('$onclick $href');
+    return match?.group(1);
+  }
+
+  static final _comicIdPattern = RegExp(r'(?<=-aid-)(\d+)');
+  static final _comicLinkPattern =
+      RegExp(r'photos-index(?:-page-\d+)?-aid-\d+');
+
+  /// First link inside [scope] that points at a gallery detail page.
+  static dynamic _favoriteComicLink(dynamic scope) {
+    for (final link in scope.querySelectorAll('a[href]')) {
+      final href = link.attributes['href'] ?? '';
+      if (_comicLinkPattern.hasMatch(href)) return link;
+    }
+    return null;
+  }
+
+  /// Finds the card element around [link] without relying on site class names.
+  ///
+  /// Walks up while the ancestor still holds a single comic id, stopping at a
+  /// container that already covers other comics (or the document itself).
+  static dynamic _favoriteCardFor(dynamic link) {
+    dynamic card;
+    dynamic node = link;
+    while (node.parent != null) {
+      final parent = node.parent;
+      final tag = parent.localName?.toString().toLowerCase();
+      if (tag == 'body' || tag == 'html') break;
+      final ids = <String>{};
+      for (final other in parent.querySelectorAll('a[href]')) {
+        final match =
+            _comicIdPattern.firstMatch(other.attributes['href'] ?? '');
+        if (match != null) ids.add(match.group(1)!);
+      }
+      if (ids.length > 1) break;
+      card = parent;
+      node = parent;
+    }
+    return card;
+  }
+
+  /// Generic, markup-agnostic favorites fallback.
+  ///
+  /// The desktop UA response uses card classes that have changed across site
+  /// revisions; anchoring on the gallery link (`photos-index...-aid-N`) keeps
+  /// parsing working regardless of the surrounding wrapper.
+  static List<HtComicBrief> _parseFavoriteCardsByLink(
+      dynamic document, Set<String> seen) {
+    final comics = <HtComicBrief>[];
+    final confirmed = <HtComicBrief>[];
+    final used = <String>{};
+    // A favorites page normally exposes a per-item remove action. When such
+    // markers exist, only cards carrying one are favorites; recommendations
+    // and sidebar links elsewhere on the page are ignored.
+    var pageHasFavoriteMarkers = false;
+    for (final node in document.querySelectorAll('[onclick], a[href]')) {
+      if (_favoriteIdOf(node) != null) {
+        pageHasFavoriteMarkers = true;
+        break;
+      }
+    }
+    for (final anchor in document.querySelectorAll('a[href]')) {
+      final href = anchor.attributes['href'] ?? '';
+      if (!_comicLinkPattern.hasMatch(href)) continue;
+      final idMatch = _comicIdPattern.firstMatch(href);
+      if (idMatch == null || !used.add(idMatch.group(1)!)) continue;
+      final card = _favoriteCardFor(anchor) ?? anchor.parent ?? anchor;
+      String name = anchor.text.trim();
+      if (name.isEmpty) {
+        for (final other in card.querySelectorAll('a[href]')) {
+          if ((other.attributes['href'] ?? '') != href) continue;
+          final title = other.attributes['title']?.trim() ?? '';
+          if (title.isNotEmpty) {
+            name = title;
+            break;
+          }
+          if (other.text.trim().isNotEmpty) {
+            name = other.text.trim();
+            break;
+          }
+        }
+      }
+      String cover = '';
+      for (final img in card.querySelectorAll('img')) {
+        for (final attr in const [
+          'data-original',
+          'data-src',
+          'data-lazy-src',
+          'src'
+        ]) {
+          final raw = img.attributes[attr]?.trim() ?? '';
+          if (raw.isEmpty || raw.startsWith('data:')) continue;
+          if (RegExp(r'(avatar|logo|icon|qrcode)', caseSensitive: false)
+              .hasMatch(raw)) {
+            continue;
+          }
+          cover = resolveUrl(raw);
+          break;
+        }
+        if (cover.isNotEmpty) break;
+      }
+      final text = card.text;
+      final dateTime = RegExp(
+              r'20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?')
+          .firstMatch(text);
+      final info = parseCardInfo(text);
+      String? favoriteId;
+      for (final node in card.querySelectorAll('[onclick], a[href]')) {
+        final candidate = _favoriteIdOf(node);
+        if (candidate != null) {
+          favoriteId = candidate;
+          break;
+        }
+      }
+      // A favorite card carries a delete marker, cover, and a timestamp. Card
+      // wrappers that only look like a list (recommendations, navigation) are
+      // kept out unless the strict pass found nothing at all.
+      final strict = favoriteId != null &&
+          cover.isNotEmpty &&
+          (dateTime != null || info.pages > 0);
+      final parsed = HtComicBrief(
+        name,
+        dateTime?.group(0) ?? info.time,
+        cover,
+        idMatch.group(1)!,
+        info.pages,
+        favoriteId: favoriteId,
+      );
+      if (strict) {
+        confirmed.add(parsed);
+      } else if (!pageHasFavoriteMarkers &&
+          cover.isNotEmpty &&
+          (dateTime != null || info.pages > 0)) {
+        comics.add(parsed);
+      }
+    }
+    if (confirmed.isNotEmpty) {
+      seen.addAll(confirmed.map((comic) => comic.id));
+      return confirmed;
+    }
+    seen.addAll(comics.map((comic) => comic.id));
+    return comics;
+  }
+
+  /// Parses a favorites-folder page.
+  ///
+  /// The site switched from desktop `div.asTB` cards to mobile `div.itemBox`
+  /// cards on the `users-users_fav` server-rendered pages; both shapes are
+  /// accepted so old markup and cached pages still parse.
+  static List<HtComicBrief> parseFavoriteFolderComics(String html) {
+    final document = parse(html);
+    final comics = <HtComicBrief>[];
+    final seen = <String>{};
+    for (final comic in document.querySelectorAll('div.asTB')) {
+      final coverEl = comic.querySelector('div.asTBcell.thumb > div > img') ??
+          comic.querySelector('img');
+      final linkEl =
+          comic.querySelector('div.box_cel.u_listcon > p.l_title > a') ??
+              _favoriteComicLink(comic);
+      final link = linkEl?.attributes['href'] ?? '';
+      final idMatch = RegExp(r'(?<=-aid-)(\d+)').firstMatch(link);
+      if (idMatch == null || !seen.add(idMatch.group(1)!)) continue;
+      final timeText = (comic
+                  .querySelector('div.box_cel.u_listcon > p.l_catg > span')
+                  ?.text ??
+              '')
+          .replaceAll('創建時間：', '')
+          .trim();
+      final info =
+          comic.querySelector('div.box_cel.u_listcon > p.l_detla')?.text ?? '';
+      final pages = int.tryParse(
+              RegExp(r'(?<=頁數：)(\d+)').firstMatch(info)?.group(1) ?? '') ??
+          0;
+      final delEl = comic.querySelector('div.box_cel.u_listcon > p.alopt > a');
+      comics.add(HtComicBrief(
+        (linkEl?.text ?? '').trim(),
+        timeText,
+        resolveUrl(coverEl?.attributes['src'] ?? ''),
+        idMatch.group(1)!,
+        pages,
+        favoriteId: delEl == null ? null : _favoriteIdOf(delEl),
+      ));
+    }
+    for (final item in document.querySelectorAll('div.itemBox')) {
+      final linkEl = item.querySelector('div.itemTxt .title p.subname a') ??
+          item.querySelector('div.itemTxt .title a') ??
+          _favoriteComicLink(item);
+      final href = linkEl?.attributes['href'] ?? '';
+      final idMatch = RegExp(r'(?<=-aid-)(\d+)').firstMatch(href);
+      if (idMatch == null || !seen.add(idMatch.group(1)!)) continue;
+      final coverEl = item.querySelector('div.itemImg img');
+      final timeText =
+          (item.querySelector('div.itemTxt p.To_p span.fred')?.text ?? '')
+              .replaceAll('創建時間：', '')
+              .trim();
+      final delEl = item.querySelector('a.can');
+      final name = (linkEl?.text ?? linkEl?.attributes['title'] ?? '').trim();
+      comics.add(HtComicBrief(
+        name,
+        timeText,
+        resolveUrl(coverEl?.attributes['src'] ?? ''),
+        idMatch.group(1)!,
+        0,
+        favoriteId: delEl == null ? null : _favoriteIdOf(delEl),
+      ));
+    }
+    if (comics.isNotEmpty) return comics;
+    final fallback = _parseFavoriteCardsByLink(document, seen);
+    if (fallback.isNotEmpty) return fallback;
+    return comics;
+  }
+
+  /// Highest page number shown in either the legacy or mobile paginator.
+  static int favoriteFolderPages(String html, int fallbackPage) {
+    final document = parse(html);
+    var highest = 0;
+    for (final node in [
+      ...document.querySelectorAll('div.f_left.paginator > a'),
+      ...document.querySelectorAll('div.block-pagination .page a'),
+      ...document.querySelectorAll('div.block-pagination .page span'),
+      ...document.querySelectorAll('a[href*="users_fav-page-"]'),
+    ]) {
+      final value = int.tryParse(node.text.trim());
+      if (value != null && value > highest) highest = value;
+      final href = (node.attributes['href'] ?? '').toString();
+      final fromHref = int.tryParse(
+          RegExp(r'users_fav-page[-_](\d+)').firstMatch(href)?.group(1) ?? '');
+      if (fromHref != null && fromHref > highest) highest = fromHref;
+    }
+    return highest >= fallbackPage ? highest : fallbackPage;
+  }
+
   ///获取收藏夹中的漫画
   Future<Res<List<HtComicBrief>>> getFavoriteFolderComics(
       String folderId, int page) async {
-    var res = await get(
-      "$baseUrl/users-users_fav-page-$page-c-$folderId.html",
-      cache: false,
-    );
-    if (res.error) {
+    final url = "$baseUrl/users-users_fav-page-$page-c-$folderId.html";
+    Future<Res<String>> fetch({String? userAgent}) => get(
+          url,
+          cache: false,
+          headers: userAgent == null ? null : {'User-Agent': userAgent},
+        );
+
+    // The site serves a mobile card layout to phone UAs and a legacy desktop
+    // layout to web UAs. Request the mobile layout first (it is the shape the
+    // site currently renders and parses reliably), then fall back to the
+    // default UA if the response has no cards at all.
+    var res = await fetch(userAgent: mobileUserAgent);
+    var html = res.error ? null : res.data;
+    var comics =
+        html == null ? <HtComicBrief>[] : parseFavoriteFolderComics(html);
+    if (comics.isEmpty &&
+        (html == null ||
+            (!isEmptyFolderPage(html) && !isLoginRequiredPage(html)))) {
+      final fallback = await fetch();
+      if (!fallback.error) {
+        final fallbackComics = parseFavoriteFolderComics(fallback.data);
+        if (fallbackComics.isNotEmpty || html == null) {
+          res = fallback;
+          html = fallback.data;
+          comics = fallbackComics;
+        }
+      }
+    }
+    if (html == null) {
       return Res(null, errorMessage: res.errorMessage);
     }
     try {
-      var document = parse(res.data);
-      var comics = <HtComicBrief>[];
-      for (var comic in document.querySelectorAll("div.asTB")) {
-        var cover = comic
-            .querySelector("div.asTBcell.thumb > div > img")!
-            .attributes["src"]!;
-        cover = resolveUrl(cover);
-        var time = comic
-            .querySelector("div.box_cel.u_listcon > p.l_catg > span")!
-            .text
-            .replaceAll("創建時間：", "");
-        var name =
-            comic.querySelector("div.box_cel.u_listcon > p.l_title > a")!.text;
-        var link = comic
-            .querySelector("div.box_cel.u_listcon > p.l_title > a")!
-            .attributes["href"]!;
-        var id = RegExp(r"(?<=-aid-)[0-9]+").firstMatch(link)![0]!;
-        var info =
-            comic.querySelector("div.box_cel.u_listcon > p.l_detla")!.text;
-        var pages = int.parse(RegExp(r"(?<=頁數：)[0-9]+").firstMatch(info)![0]!);
-        var delUrl = comic
-            .querySelector("div.box_cel.u_listcon > p.alopt > a")!
-            .attributes["onclick"]!;
-        var favoriteId = RegExp(r"(?<=del-id-)[0-9]+").firstMatch(delUrl)![0];
-        comics.add(
-            HtComicBrief(name, time, cover, id, pages, favoriteId: favoriteId));
+      if (comics.isEmpty && isLoginRequiredPage(html)) {
+        return Res(null, errorMessage: "未登录或登录到期".tl);
       }
-      int pages;
-      try {
-        var pagesLink = document.querySelectorAll("div.f_left.paginator > a");
-        pages = int.parse(pagesLink.last.text);
-      } catch (e) {
-        pages = page;
+      if (comics.isEmpty &&
+          !isEmptyFolderPage(html) &&
+          !isLoginRequiredPage(html)) {
+        LogManager.addLog(
+            LogLevel.warning,
+            "Data Analyse",
+            "WNACG favorite folder page did not match a known card layout: "
+                "${favoritePageShape(html)}");
       }
-      return Res(comics, subData: pages);
+      return Res(comics, subData: favoriteFolderPages(html, page));
     } catch (e, s) {
       LogManager.addLog(
           LogLevel.error, "Data Analyse", "${safeNetworkError(e)}\n$s");
       return Res(null, errorMessage: e.toString());
     }
+  }
+
+  /// Mobile layout UA: the site serves its phone card markup to phone UAs.
+  static const mobileUserAgent =
+      "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36";
+
+  /// Whether the page explicitly says the folder has no favorites.
+  static bool isEmptyFolderPage(String html) {
+    final text = parse(html).body?.text ?? '';
+    return text.contains('還沒有收藏') ||
+        text.contains('还没有收藏') ||
+        text.contains('暫無收藏') ||
+        text.contains('暂无收藏');
+  }
+
+  /// Whether the page asks the visitor to log in instead of showing content.
+  static bool isLoginRequiredPage(String html) {
+    final text = parse(html).body?.text ?? '';
+    return text.contains('您沒有權限') ||
+        text.contains('您没有权限') ||
+        text.contains('沒有權限') ||
+        text.contains('没有权限');
+  }
+
+  /// Counts only structural markers; no titles, links, or account data.
+  static String favoritePageShape(String html) {
+    final document = parse(html);
+    final anchors = document.querySelectorAll('a[href]');
+    final gallery = anchors
+        .where((a) => _comicLinkPattern.hasMatch(a.attributes['href'] ?? ''))
+        .length;
+    final images = document.querySelectorAll('img').length;
+    final classes = <String>{};
+    for (final node in document.querySelectorAll('div, section, article, li')) {
+      final value = node.attributes['class'];
+      if (value == null) continue;
+      for (final name in value.split(RegExp(r'\s+'))) {
+        if (name.isNotEmpty) classes.add(name);
+      }
+    }
+    return "bytes=${html.length} anchors=${anchors.length} "
+        "galleryLinks=$gallery images=$images "
+        "hasAsTB=${classes.contains('asTB')} "
+        "hasItemBox=${classes.contains('itemBox')} "
+        "classes=${classes.take(40).join(',')}";
   }
 }

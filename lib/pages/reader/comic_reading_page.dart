@@ -488,6 +488,7 @@ class ComicReadingPage extends StatelessWidget {
                                 } else {
                                   showModalBottomSheet(
                                     context: context,
+                                    useRootNavigator: true,
                                     useSafeArea: false,
                                     builder: (context) {
                                       return buildEpsView();
@@ -663,6 +664,7 @@ class ComicReadingPage extends StatelessWidget {
     } else {
       showModalBottomSheet(
         context: context,
+        useRootNavigator: true,
         useSafeArea: false,
         builder: (context) {
           return buildEpsView();

@@ -13,13 +13,21 @@ typedef ErrorListener = void Function();
 class CachedImageProvider
     extends BaseImageProvider<image_provider.CachedImageProvider> {
   /// Image provider for normal image.
-  const CachedImageProvider(this.url, {this.headers, this.sourceKey})
+  const CachedImageProvider(this.url,
+      {this.headers, this.sourceKey, this.decodeWidth})
       : _localCacheKey = null;
 
-  const CachedImageProvider._local(
-      this.url, this._localCacheKey, this.headers, this.sourceKey);
+  const CachedImageProvider._local(this.url, this._localCacheKey, this.headers,
+      this.sourceKey, this.decodeWidth);
 
   final String url;
+
+  /// Optional decode width so grid covers are not decoded at full resolution.
+  ///
+  /// Deliberately not part of [key]: one decoded cover is shared by the list,
+  /// detail and search pages, which keeps the bounded image cache effective
+  /// while scrolling. The first requester fixes the decode size.
+  final int? decodeWidth;
 
   final Map<String, String>? headers;
 
@@ -96,10 +104,14 @@ class CachedImageProvider
           url,
           '$url#${root?.scannedAt.millisecondsSinceEpoch ?? 'removed'}',
           headers,
-          sourceKey));
+          sourceKey,
+          decodeWidth));
     }
     return SynchronousFuture(this);
   }
+
+  @override
+  int? get decodeTargetWidth => decodeWidth;
 
   @override
   String get key => _localCacheKey ?? url;

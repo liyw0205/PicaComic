@@ -44,6 +44,35 @@ String cloudflareVerificationScript(Uri uri) =>
     "window.getComputedStyle(stage).visibility !== 'hidden' && "
     "stage.textContent.trim().length > 0; })(); })()";
 
+/// Fast "challenge cleared" predicate for the mobile verification WebView.
+///
+/// Unlike [cloudflareVerificationScript], this does not wait for the site
+/// document to become interactive or for its body text to arrive. Once the
+/// navigation has received a successful response and no Cloudflare challenge
+/// markers remain, the challenge is over: the verification WebView can close
+/// immediately and the site loads silently in the caller's own browser.
+String cloudflareFastVerificationScript(Uri uri) =>
+    '(() => { if (location.origin !== ${jsonEncode(uri.origin)}) return false; '
+    "const navigation = performance.getEntriesByType('navigation')[0]; "
+    "const timing = navigation || performance.timing; "
+    "if (!timing || !timing.responseStart) return false; "
+    "const status = navigation && navigation.responseStatus; "
+    "if (status && (status < 200 || status >= 400)) return false; "
+    "const title = document.title.trim(); "
+    "const errorPage = document.querySelector('#cf-error-details'); "
+    "if (/\\b5\\d\\d\\s*:/i.test(title) || "
+    "(errorPage && /Error code\\s*5\\d\\d/i.test(errorPage.textContent))) "
+    "return false; "
+    'return !/$_cloudflareChallengeTitlePattern/i.test(title) && '
+    "!document.querySelector('script[src*=\"/cdn-cgi/challenge-platform/\"]"
+    "[src*=\"/orchestrate/chl_page/\"]') && "
+    "!document.querySelector('#challenge-form, #challenge-running, "
+    "#cf-browser-verification') && !(() => { "
+    "const stage = document.querySelector('#challenge-stage'); "
+    "return stage && stage.getClientRects().length > 0 && "
+    "window.getComputedStyle(stage).visibility !== 'hidden' && "
+    "stage.textContent.trim().length > 0; })(); })()";
+
 bool isCloudflareVerificationResult(Object? result) =>
     result == true || result == 'true' || result == '"true"';
 

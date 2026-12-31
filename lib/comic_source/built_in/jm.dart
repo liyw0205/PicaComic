@@ -270,6 +270,7 @@ class _JmComicTile extends ComicTile {
 
   @override
   Widget get image => AnimatedImage(
+        animate: false,
         image: CachedImageProvider(
           getJmCoverUrl(comic.id),
           headers: getImgHeaders(),

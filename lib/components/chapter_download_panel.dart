@@ -18,6 +18,7 @@ Future<void> showChapterDownloadPanel(
   if (UiMode.m1(context)) {
     await showModalBottomSheet<void>(
         context: context,
+        useRootNavigator: true,
         isScrollControlled: true,
         useSafeArea: true,
         builder: (context) => FractionallySizedBox(

@@ -10,11 +10,16 @@ class SourceFailurePresentation {
     required this.message,
     required this.action,
     this.fallbackExhausted = false,
+    this.overrideDetail = false,
   });
 
   final String message;
   final SourceFailureAction action;
   final bool fallbackExhausted;
+
+  /// Whether the caller's raw error text should be replaced by [message]
+  /// (e.g. HTTP 451 region restriction advice) instead of shown verbatim.
+  final bool overrideDetail;
 }
 
 enum SourceFailureAction {
@@ -89,6 +94,14 @@ SourceFailurePresentation describeSourceFailure(
       fallbackExhausted: fallbackExhausted,
     );
   }
+  if (status == 451 || text.contains('HTTP 451')) {
+    return SourceFailurePresentation(
+      message: '当前网络/地区被站点限制（HTTP 451），建议切换代理线路后重试',
+      action: SourceFailureAction.retry,
+      fallbackExhausted: fallbackExhausted,
+      overrideDetail: true,
+    );
+  }
   if (text == 'Login expired' || text.contains('登录已过期')) {
     return SourceFailurePresentation(
       message: withDetail('登录已失效，请重新登录'),
@@ -109,9 +122,18 @@ SourceFailurePresentation describeSourceFailure(
       fallbackExhausted: fallbackExhausted,
     );
   }
+  if (kind == SourceNetworkErrorKind.circuitOpen ||
+      classified == SourceNetworkErrorKind.circuitOpen ||
+      text.contains('circuitOpen')) {
+    return SourceFailurePresentation(
+      message: '网络不稳定或源暂不可达，请稍后重试',
+      action: SourceFailureAction.retry,
+      fallbackExhausted: fallbackExhausted,
+      overrideDetail: true,
+    );
+  }
   if (kind == SourceNetworkErrorKind.timeout ||
       kind == SourceNetworkErrorKind.connection ||
-      kind == SourceNetworkErrorKind.circuitOpen ||
       kind == SourceNetworkErrorKind.tls ||
       classified == SourceNetworkErrorKind.timeout ||
       classified == SourceNetworkErrorKind.connection ||

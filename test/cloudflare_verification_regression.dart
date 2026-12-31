@@ -224,14 +224,29 @@ String stageFixture(String script,
 
 // Runs the production WebView predicate without Flutter's test engine.
 void main() {
-  final script = cloudflareVerificationScript(
-      Uri.parse('https://missav.ai/ja/new-releases?page=1'));
+  final uri = Uri.parse('https://missav.ai/ja/new-releases?page=1');
+  final script = cloudflareVerificationScript(uri);
+  final fastScript = cloudflareFastVerificationScript(uri);
   final expressions = [
     for (var i = 0; i < browserCases.length; i++) browserFixture(i, script),
     for (var i = 0; i < documentCases.length; i++) documentFixture(i, script),
     stageFixture(script, visible: false, text: 'Verifying'),
     stageFixture(script, visible: true, text: ''),
     stageFixture(script, visible: true, text: 'Verifying'),
+    // Fast script: fires on a received 200 response before DOM interactive /
+    // body text, but still rejects challenge pages, errors and blank navigation.
+    browserFixture(0, fastScript),
+    browserFixture(3, fastScript),
+    browserFixture(4, fastScript),
+    browserFixture(5, fastScript),
+    browserFixture(6, fastScript),
+    documentFixture(0, fastScript),
+    documentFixture(1, fastScript),
+    documentFixture(4, fastScript),
+    documentFixture(5, fastScript),
+    documentFixture(6, fastScript),
+    documentFixture(7, fastScript),
+    documentFixture(9, fastScript),
   ];
   final result = Process.runSync('node', [
     '-e',
@@ -253,10 +268,31 @@ void main() {
   if (failures.isNotEmpty) {
     throw StateError('Verification did not return: ${failures.join(', ')}');
   }
-  if (values.skip(browserCases.length + documentCases.length).join(',') !=
-      'true,true,false') {
+  final stageStart = browserCases.length + documentCases.length;
+  if (values.skip(stageStart).take(3).join(',') != 'true,true,false') {
     throw StateError(
         'Hidden, empty or active challenge-stage was misclassified');
+  }
+  final fastStart = stageStart + 3;
+  final fastExpected = [
+    true,   // browserFixture(0): interactive 200 with no challenge
+    true,   // browserFixture(3): response received before DOM interactive
+    false,  // browserFixture(4): active challenge title
+    false,  // browserFixture(5): active challenge form
+    false,  // browserFixture(6): foreign origin
+    false,  // documentFixture(0): 502
+    false,  // documentFixture(1): localized challenge
+    false,  // documentFixture(4): 403
+    false,  // documentFixture(5): 404
+    false,  // documentFixture(6): initial blank navigation
+    false,  // documentFixture(7): response not yet received
+    true,   // documentFixture(9): blank 200 document
+  ];
+  final fastActual = values.skip(fastStart).toList();
+  if (fastActual.length != fastExpected.length ||
+      fastActual.join(',') != fastExpected.join(',')) {
+    throw StateError(
+        'Fast verification script misclassified: $fastActual vs $fastExpected');
   }
   stdout.writeln(
       'Cloudflare browser verification: ${expressions.length} cases passed.');

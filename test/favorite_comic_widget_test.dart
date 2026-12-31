@@ -188,6 +188,7 @@ void main() {
   });
 
   tearDown(() async {
+    debugResetLocalFolderNameCache();
     final navigator = panelNavigatorKey?.currentState;
     if (navigator != null) {
       navigator.popUntil((route) => route.isFirst);
@@ -590,6 +591,50 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
   });
 
+  testWidgets('local folder names appear on the first frame once cached',
+      (tester) async {
+    debugResetLocalFolderNameCache();
+    await openPanel(
+        tester,
+        FavoriteComicWidget(
+          havePlatformFavorite: false,
+          needLoadFolderData: false,
+          localFavoriteItem: comic,
+          setFavorite: (_) {},
+        ));
+    expect(find.text('Local A'), findsOneWidget);
+    await closePanel(tester);
+
+    // Block the post-frame async find to prove the first frame uses the cache
+    // rather than the post-frame refresh.
+    final pendingFind =
+        trackedCompleter(Completer<List<String>>(), const <String>[]);
+    store.pendingFind = pendingFind.future;
+    await tester.pumpWidget(const SizedBox.shrink());
+    panelNavigatorKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: panelNavigatorKey,
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
+      builder: (_, child) => OverlayWidget(child!),
+      home: Dialog(
+          child: SizedBox(
+              width: 520,
+              height: 500,
+              child: FavoriteComicWidget(
+                havePlatformFavorite: false,
+                needLoadFolderData: false,
+                localFavoriteItem: comic,
+                setFavorite: (_) {},
+              ))),
+    ));
+    await tester.pump();
+    expect(find.text('Local A'), findsOneWidget);
+    expect(find.text('Local B'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(FavoriteComicWidget), findsNothing);
+  });
+
   testWidgets('network folders are requested once across rebuilds and tabs',
       (tester) async {
     final folders = trackedCompleter(
@@ -667,6 +712,226 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('multi-folder panel keeps list visible when already favorited',
+      (tester) async {
+    final calls = <(String, int)>[];
+    final canceled = <String>[];
+    await openPanel(
+        tester,
+        FavoriteComicWidget(
+          havePlatformFavorite: true,
+          needLoadFolderData: true,
+          multiFolder: true,
+          favoriteOnPlatform: true,
+          foldersLoader: () async =>
+              const Res({'a': 'Folder A', 'b': 'Folder B'}, subData: ['a']),
+          localFavoriteItem: comic,
+          selectFolderCallback: (id, type) {
+            calls.add((id, type));
+            return const Res(true);
+          },
+          cancelPlatformFavoriteWithFolder: (id) async {
+            canceled.add(id);
+            return const Res(true);
+          },
+          setFavorite: (_) {},
+        ));
+    expect(find.text('Folder A'), findsOneWidget);
+    expect(find.text('Folder B'), findsOneWidget);
+    expect(find.text('已收藏'), findsOneWidget);
+
+    // Selecting an un-favorited folder plus an already-favorited one works.
+    await tester.tap(find.text('Folder A'));
+    await tester.pump();
+    await tester.tap(find.text('Folder B'));
+    await tester.pump();
+    expect(action(tester).disabled, isFalse);
+    await (action(tester).onPressed as Future<void> Function())();
+    await tester.pump(const Duration(seconds: 3));
+    expect(calls, [('a', 0), ('b', 0)]);
+    await closePanel(tester);
+
+    // Multi-folder with platformFavorite=true and nothing selected offers
+    // platform-level cancellation without hiding the folder list.
+    var platformCancelled = 0;
+    await openPanel(
+        tester,
+        FavoriteComicWidget(
+          havePlatformFavorite: true,
+          needLoadFolderData: false,
+          multiFolder: true,
+          favoriteOnPlatform: true,
+          folders: const {'a': 'Folder A', 'b': 'Folder B'},
+          localFavoriteItem: comic,
+          selectFolderCallback: (_, __) => const Res(true),
+          cancelPlatformFavorite: () async {
+            platformCancelled++;
+            return const Res(true);
+          },
+          setFavorite: (_) {},
+        ));
+    expect(find.text('Folder A'), findsOneWidget);
+    expect(action(tester).child, isA<Text>().having(
+        (w) => w.data, 'label', '取消收藏'));
+    await (action(tester).onPressed as Future<void> Function())();
+    await tester.pump(const Duration(seconds: 3));
+    expect(platformCancelled, 1);
+    await closePanel(tester);
+
+    // Selecting only an already-favorited folder offers cancellation.
+    await openPanel(
+        tester,
+        FavoriteComicWidget(
+          havePlatformFavorite: true,
+          needLoadFolderData: true,
+          multiFolder: true,
+          foldersLoader: () async =>
+              const Res({'a': 'Folder A', 'b': 'Folder B'}, subData: ['a']),
+          localFavoriteItem: comic,
+          selectFolderCallback: (id, type) => const Res(true),
+          cancelPlatformFavoriteWithFolder: (id) async {
+            canceled.add(id);
+            return const Res(true);
+          },
+          setFavorite: (_) {},
+        ));
+    await tester.tap(find.text('Folder A'));
+    await tester.pump();
+    expect(find.text('取消收藏'), findsOneWidget);
+    await (action(tester).onPressed as Future<void> Function())();
+    await tester.pump(const Duration(seconds: 3));
+    expect(canceled, ['a']);
+  });
+
+  testWidgets('BaseComicPage uses its mounted route context for panels',
+      (tester) async {
+    final rootKey = GlobalKey<NavigatorState>();
+    final nestedKey = GlobalKey<NavigatorState>();
+    final previousMainKey = App.mainNavigatorKey;
+    addTearDown(() => App.mainNavigatorKey = previousMainKey);
+    final previousHistory = HistoryManager.cache;
+    HistoryManager.cache = _EmptyDetailHistory();
+    addTearDown(() => HistoryManager.cache = previousHistory);
+    tester.view.physicalSize = const Size(1080, 1920);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+    final page = _FavoriteDetailPage(
+        () async => const Res(ComicInfoData(
+            'Fixture', null, '', null, {}, null, null, null, 0, null, 'picacg', 'fixture')),
+        showActions: true);
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: rootKey,
+      home: Navigator(
+        key: nestedKey,
+        onGenerateRoute: (_) => MaterialPageRoute<void>(builder: (_) => page),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    final routeContext =
+        rootKey.currentState!.context; // root navigator context
+    expect(page.context.mounted, isTrue);
+    expect(ModalRoute.of(page.context), isNotNull);
+    expect(App.mainNavigatorKey, isNot(nestedKey));
+    App.mainNavigatorKey = nestedKey;
+    expect(page.context, isNot(nestedKey.currentContext));
+    expect(rootKey.currentState, isNotNull);
+    expect(routeContext.mounted, isTrue);
+
+    // Opening from the page's context and completing an action closes only
+    // the sheet on the root navigator, never the underlying detail page.
+    App.mainNavigatorKey = nestedKey;
+    await tester.pump();
+    showFavoriteComicPanel(page.context, FavoriteComicWidget(
+      havePlatformFavorite: false,
+      needLoadFolderData: false,
+      localFavoriteItem: comic,
+      selectFolderCallback: (_, __) => const Res(true),
+      setFavorite: (_) {},
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(videoFavoritePanelOpen, isTrue);
+    await tester.tap(find.text('Local A'));
+    await tester.pump();
+    await (action(tester).onPressed as Future<void> Function())();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.byType(FavoriteComicWidget), findsNothing);
+    expect(find.text('Loading'), findsNothing);
+    expect(ModalRoute.of(page.context), isNotNull);
+  });
+
+  testWidgets('favorite sheet mounts on the root navigator for nested hosts',
+      (tester) async {
+    final rootKey = GlobalKey<NavigatorState>();
+    final nestedKey = GlobalKey<NavigatorState>();
+    tester.view.physicalSize = const Size(1080, 1920);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+    late BuildContext nestedContext;
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: rootKey,
+      home: Navigator(
+        key: nestedKey,
+        onGenerateRoute: (_) => MaterialPageRoute<void>(
+            builder: (context) => Scaffold(
+                body: Builder(builder: (inner) {
+                  nestedContext = inner;
+                  return const SizedBox.expand();
+                }))),
+      ),
+    ));
+    await tester.pump();
+    showFavoriteComicPanel(nestedContext, FavoriteComicWidget(
+      havePlatformFavorite: false,
+      needLoadFolderData: false,
+      localFavoriteItem: comic,
+      selectFolderCallback: (_, __) => const Res(true),
+      setFavorite: (_) {},
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(videoFavoritePanelOpen, isTrue);
+    expect(find.byType(FavoriteComicWidget), findsOneWidget);
+    // Root navigator is the one that can pop the sheet while the nested host
+    // keeps its own route.
+    expect(rootKey.currentState!.canPop(), isTrue);
+    expect(nestedKey.currentState!.canPop(), isFalse);
+    rootKey.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(FavoriteComicWidget), findsNothing);
+    expect(nestedKey.currentState, isNotNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('phone favorite sheet occupies 75% of the screen height',
+      (tester) async {
+    tester.view.physicalSize = const Size(1080, 1920);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+    late BuildContext host;
+    await tester.pumpWidget(MaterialApp(
+        home: Builder(builder: (context) {
+          host = context;
+          return const Scaffold(body: SizedBox.expand());
+        })));
+    showFavoriteComicPanel(host, FavoriteComicWidget(
+      havePlatformFavorite: false,
+      needLoadFolderData: false,
+      localFavoriteItem: comic,
+      selectFolderCallback: (_, __) => const Res(true),
+      setFavorite: (_) {},
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final sheet = tester.getSize(find.byType(FavoriteComicWidget));
+    // 640 logical px tall screen -> about 480 px for the panel.
+    expect(sheet.height, closeTo(640 * 0.75, 2));
+    Navigator.of(host, rootNavigator: true).pop();
+    await tester.pumpAndSettle();
+  });
 
   testWidgets('local-only panel ignores the initial network folder',
       (tester) async {

@@ -737,6 +737,7 @@ class DownloadPage extends StatelessWidget {
     if (UiMode.m1(context)) {
       showModalBottomSheet(
           context: context,
+          useRootNavigator: true,
           builder: (context) {
             return DownloadedComicInfoView(logic.comics[index], logic);
           });

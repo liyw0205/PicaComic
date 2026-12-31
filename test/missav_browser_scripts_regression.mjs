@@ -4,11 +4,15 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../lib/network/missav/browser_scripts.dart', import.meta.url), 'utf8');
 const script = (name) => {
+  if (name === 'missAvPlayerBootstrap') {
+    const body = source.match(/String missAvPlayerBootstrap[\s\S]*?=>\s*_missAvDocumentGuard\s*\+\s*r'''([\s\S]*?)'''\s*\+\s*'\(\$muted,\$volume\)';/);
+    assert.ok(body, 'missing missAvPlayerBootstrap');
+    return script('_missAvDocumentGuard') + body[1] + '(false,1)';
+  }
   const match = source.match(new RegExp(`const ${name} =\\s*(?:(\\w+)\\s*\\+\\s*)?r'''([\\s\\S]*?)''';`));
   assert.ok(match, `missing ${name}`);
   return (match[1] ? script(match[1]) : '') + match[2];
 };
-
 const handlers = new Map();
 const gestureHandlers = new Map(), windowHandlers = new Map(), documentHandlers = new Map();
 let clock = 1000, timerId = 0;
@@ -585,6 +589,41 @@ for (const fullscreen of [null, host]) {
 
 resetGestures();
 context.document.fullscreenElement = null;
+video.currentTime = 100;
+const progressTrack = {
+  getBoundingClientRect: () => ({left: 100, right: 500, top: 400, bottom: 420, width: 400, height: 20}),
+};
+const seekInput = {
+  tagName: 'INPUT',
+  getAttribute: name => name === 'data-plyr' ? 'seek' : null,
+  closest: selector => selector.includes('.plyr__progress') ? progressTrack : null,
+};
+const progressDown = x => gestureHandlers.get('pointerdown')(
+  event(x, {target: seekInput, clientY: 480}));
+const progressMove = x => gestureHandlers.get('pointermove')(
+  event(x, {target: seekInput, clientY: 480}));
+const progressUp = x => gestureHandlers.get('pointerup')(
+  event(x, {target: seekInput, clientY: 480}));
+progressDown(200); progressUp(200);
+assert.equal(video.currentTime, 150, 'tapping the progress bar seeks to the tapped position');
+progressDown(200); progressMove(300); progressUp(300);
+assert.equal(video.currentTime, 300, 'dragging without pausing seeks absolutely');
+video.currentTime = 100;
+progressDown(200); advance(500); progressMove(300);
+assert.equal(video.currentTime, 100, 'long pressing the progress bar does not jump');
+progressUp(300);
+assert.equal(video.currentTime, 250, 'long press drag is relative to the held position');
+
+resetGestures();
+video.currentTime = 400; video.playbackRate = 1.5;
+press(810); advance(450);
+assert.equal(video.playbackRate, 2);
+gestureHandlers.get('pointermove')(event(510));
+assert.equal(video.currentTime, 400, 'scrubbing during speed hold previews without jumping');
+release(510);
+assert.equal(video.currentTime, 200, 'scrubbing during speed hold seeks from the held position');
+assert.equal(video.playbackRate, 1.5, 'release restores the speed after scrubbing');
+
 assert.equal(control('fullscreen', true), true, 'Flutter fullscreen also enables zoom');
 video.currentTime = 100;
 tap(90); tap(90);
@@ -757,6 +796,13 @@ assert.deepEqual(bar.children, [progressRow, transportRow],
   'repeated setup keeps exactly two control rows');
 assert.deepEqual(transportRow.children, [nativeRewind, play, seekButtons[0], volume, settings, fullscreen],
   'all original bottom controls remain usable after grouping');
+const setupsBeforePolling = context.window.__picaMissAvPlayer.setupCount;
+evaluate('missAvPlayerBootstrap');
+evaluate('missAvPlayerBootstrap');
+assert.equal(context.window.__picaMissAvPlayer.setupCount, setupsBeforePolling,
+  'polling keeps the arranged controls DOM intact instead of rebuilding rows');
+assert.deepEqual(transportRow.children, [nativeRewind, play, seekButtons[0], volume, settings, fullscreen],
+  'polling does not re-parent controls and flicker an open settings menu');
 video.currentTime = 50;
 seekButtons[0].listeners.get('click')({stopPropagation() {}});
 assert.equal(video.currentTime, 60, 'the added bottom control seeks without toggling playback');

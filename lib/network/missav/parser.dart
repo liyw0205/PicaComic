@@ -41,6 +41,11 @@ class MissAvParser {
     'api',
     'random',
     'logout',
+    // Alpine template bindings render placeholder hrefs (/cn/undefined) before
+    // the recommendation data is bound; never treat those as video ids.
+    'undefined',
+    'null',
+    'nan',
   };
   static const relationKinds = {
     'genres',
@@ -253,10 +258,14 @@ class MissAvParser {
           .map((element) => image(element, pageUrl: pageUrl))
           .firstWhere((url) => url.isNotEmpty, orElse: () => '');
       seen.add(id);
-      final durationText = text(item.querySelector('time,.duration'));
+      final rawDuration = text(item.querySelector('time,.duration'));
+      final durationText = RegExp(r'^\d{1,3}:\d{2}(?::\d{2})?$')
+              .hasMatch(rawDuration)
+          ? rawDuration
+          : '';
       final duration = durationText.isNotEmpty
           ? durationText
-          : RegExp(r'\b\d{1,2}:\d{2}(?::\d{2})?\b')
+          : RegExp(r'\b\d{1,3}:\d{2}(?::\d{2})?\b')
                   .firstMatch(text(item))
                   ?.group(0) ??
               '';

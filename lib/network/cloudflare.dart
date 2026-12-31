@@ -369,6 +369,7 @@ class CloudflareChallengeCenter extends ChangeNotifier {
 }
 
 final _cloudflareVerificationCoordinator = CloudflareVerificationCoordinator();
+
 // Error widgets stringify exceptions. Preserve the fingerprint across that
 // boundary without persisting credentials or placing them in the error text.
 final _challengeRequests = <String, RequestOptions>{};
@@ -517,6 +518,38 @@ class CloudflareInterceptor extends Interceptor {
       });
 }
 
+Future<void> _persistVerifiedSession(
+  Uri verificationUri,
+  List<io.Cookie> cookies,
+  String verifiedUA, {
+  required void Function(String) trace,
+  required void Function(Object) logSyncFailure,
+}) async {
+  try {
+    final preferences = await SharedPreferences.getInstance();
+    if (!await preferences.setString(
+        _userAgentKey(verificationUri), verifiedUA)) {
+      throw StateError('Could not persist browser UA');
+    }
+    final jar = SingleInstanceCookieJar.instance;
+    if (jar == null) {
+      Log.warning(
+          'Cloudflare', 'Cookie jar is not ready; verification not saved');
+      return;
+    }
+    jar.saveVerifiedCookies(verificationUri, cookies,
+        replaceNames: const {'cf_clearance'}, allowMissingNames: true);
+    await savePersistedCloudflareSession(verificationUri, cookies, verifiedUA);
+    if (appdata.implicitData.length > 3) {
+      appdata.implicitData[3] = verifiedUA;
+      await appdata.writeImplicitData();
+    }
+    trace('session-persisted');
+  } catch (error) {
+    logSyncFailure(error);
+  }
+}
+
 Future<void> passCloudflare(
     CloudflareException e, void Function() onFinished) async {
   final uri = Uri.parse(e.url);
@@ -557,6 +590,8 @@ Future<bool> _passCloudflareOnce(Uri uri, RequestOptions? original) async {
       : uri;
   final url = verificationUri.toString();
   final verifiedPageScript = cloudflareVerificationScript(verificationUri);
+  final fastVerifiedPageScript =
+      cloudflareFastVerificationScript(verificationUri);
   final completionGate = CloudflareCompletionGate();
   var sessionSyncInProgress = false;
   var verified = false;
@@ -599,6 +634,10 @@ Future<bool> _passCloudflareOnce(Uri uri, RequestOptions? original) async {
     }
     sessionSyncInProgress = true;
     try {
+      // Fast path: once Cloudflare confirms the page is verified, read the
+      // session data and close the verification route immediately; the slower
+      // persistence steps (SharedPreferences / implicitData) run in background
+      // so the user returns to the site right away while it loads silently.
       final ua = await readUserAgent().timeout(const Duration(seconds: 3));
       final cookies = await verifiedCloudflareCookies(
         uri: verificationUri,
@@ -633,56 +672,28 @@ Future<bool> _passCloudflareOnce(Uri uri, RequestOptions? original) async {
         return;
       }
 
-      final preferences = await SharedPreferences.getInstance();
-      if (completionGate.completed || !isCurrent()) return;
-      final previousUA = preferences.getString(_userAgentKey(verificationUri));
-      var published = false;
-      try {
-        if (!await preferences.setString(
-            _userAgentKey(verificationUri), verifiedUA)) {
-          throw StateError('Could not persist browser UA');
-        }
-        if (completionGate.completed || !isCurrent()) return;
-        published = saveCookies(cookies);
-        if (published) {
-          unawaited(savePersistedCloudflareSession(
-                  verificationUri, cookies, verifiedUA)
-              .catchError((Object error) {
-            Log.warning('Cloudflare',
-                'Persist CF session failed: ${safeNetworkError(error)}');
-          }));
-        }
-        if (!published) {
-          Log.warning(
-              'Cloudflare', 'Cookie jar is not ready; verification not saved');
-          return;
-        }
-      } finally {
-        if (!published) {
-          if (previousUA == null) {
-            await preferences.remove(_userAgentKey(verificationUri));
-          } else {
-            await preferences.setString(
-                _userAgentKey(verificationUri), previousUA);
-          }
-        }
+      // Return to the site immediately; persistence is sequential behind this.
+      if (completionGate.tryComplete()) {
+        verified = true;
+        sessionPoll?.cancel();
+        // Publish in-memory session before closing so the retry can use it.
+        _verifiedUserAgents[verificationUri.origin] = verifiedUA;
+        saveCookies(cookies);
+        trace('session-verified close-verification');
+        close();
       }
-      _verifiedUserAgents[verificationUri.origin] = verifiedUA;
-      if (appdata.implicitData.length > 3) {
-        appdata.implicitData[3] = verifiedUA;
-        unawaited(appdata.writeImplicitData().catchError(logSyncFailure));
-      }
+      unawaited(_persistVerifiedSession(
+        verificationUri,
+        cookies,
+        verifiedUA,
+        trace: trace,
+        logSyncFailure: logSyncFailure,
+      ));
     } catch (error) {
       logSyncFailure(error);
       return;
     } finally {
       sessionSyncInProgress = false;
-    }
-    if (completionGate.tryComplete()) {
-      verified = true;
-      sessionPoll?.cancel();
-      trace('session-saved close-verification');
-      close();
     }
   }
 
@@ -769,7 +780,7 @@ Future<bool> _passCloudflareOnce(Uri uri, RequestOptions? original) async {
           isVerifiedPage: () async =>
               route.isActive &&
               isCloudflareVerificationResult(await controller
-                  .evaluateJavascript(source: verifiedPageScript)
+                  .evaluateJavascript(source: fastVerifiedPageScript)
                   .timeout(const Duration(seconds: 3))),
           readUserAgent: controller.getUA,
           close: () => App.closeRoute(route),

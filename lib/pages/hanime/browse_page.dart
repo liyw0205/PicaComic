@@ -1,13 +1,14 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/hanime/hanime_network.dart';
 import 'package:pica_comic/network/hanime/models.dart';
-import 'package:pica_comic/pages/rule34video/browse_page.dart'
-    show VideoPagedGrid;
+import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/pages/video_browse_shell.dart';
 
 import 'video_page.dart';
 import 'browser_host.dart';
@@ -34,33 +35,20 @@ class _HanimeBrowsePageState extends State<HanimeBrowsePage> {
   late String _genre = widget.genre;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        body: SafeArea(
-          bottom: false,
-          child: HanimeResults(
-            network: _network,
-            keyword: widget.keyword,
-            genre: _genre,
-            sort: _sort,
-            tag: widget.tag,
-            toolbarLeading: null,
-            toolbarActions: SourceQuickSelectBar<String>(
-                menuKey: const Key('hanime-navigation-menu'),
-                icon: Icons.grid_view_rounded,
-                options: hanimeGenres,
-                selected: _genre,
-                maxInline: 3,
-                onSelected: (value) => setState(() => _genre = value),
-                padding: EdgeInsets.zero,
-                trailing: VideoSourceFilterButton<String>(
-                    key: const Key('hanime-sort'),
-                    label: '排序',
-                    icon: Icons.sort,
-                    value: _sort,
-                    options: const {'': '默认排序', ...hanimeSorts},
-                    onSelected: (value) => setState(() => _sort = value))),
-            header: const SliverToBoxAdapter(child: SizedBox.shrink()),
-          ),
+  Widget build(BuildContext context) => VideoBrowseShell<HanimeVideoBrief>(
+        wrapContent: (child) => HanimeBrowserHost(network: _network, child: child),
+        onOpenVideo: (context, video) => unawaited(Navigator.of(context)
+            .push(MaterialPageRoute<void>(
+                builder: (_) => HanimeVideoPage(
+                    id: video.id, cover: video.cover, network: _network)))),
+        adapter: _HanimeBrowseAdapter(
+          network: _network,
+          genre: _genre,
+          sort: _sort,
+          keyword: widget.keyword,
+          tag: widget.tag,
+          onSelectGenre: (value) => setState(() => _genre = value),
+          onSelectSort: (value) => setState(() => _sort = value),
         ),
       );
 }
@@ -95,6 +83,119 @@ class HanimeCategoryPage extends StatelessWidget {
       );
 }
 
+class _HanimeBrowseAdapter extends VideoBrowseAdapter<HanimeVideoBrief> {
+  _HanimeBrowseAdapter({
+    required this.network,
+    required this.genre,
+    required this.sort,
+    required this.keyword,
+    required this.tag,
+    required this.onSelectGenre,
+    required this.onSelectSort,
+    this.customToolbarLeading,
+    this.customToolbarActions,
+    this.plainResultsMode = false,
+  });
+
+  final HanimeNetwork network;
+  final String genre;
+  final String sort;
+  final String keyword;
+  final String? tag;
+  final ValueChanged<String> onSelectGenre;
+  final ValueChanged<String> onSelectSort;
+  final Widget? customToolbarLeading;
+  final Widget? customToolbarActions;
+  final bool plainResultsMode;
+
+  @override
+  String get sourceLabel => 'Hanime';
+  @override
+  String get refreshTag =>
+      customToolbarLeading != null || customToolbarActions != null
+          ? (keyword.isEmpty ? 'Hanime' : 'Hanime-search')
+          : (keyword.isEmpty ? 'Hanime' : 'Hanime-search');
+  @override
+  bool isAvailable() => network.isAvailable;
+  @override
+  Listenable? get availabilityChanges => network.availabilityChanges;
+  @override
+  String unavailableMessage() => '漫画源已关闭或已变更';
+  @override
+  Map<String, String> get imageHeaders => hanimeImageHeaders;
+  @override
+  void onRefresh() => network.dropReadCache();
+  @override
+  Key? gridKey(void Function() setState) =>
+      ValueKey((network, keyword, genre, sort, tag));
+  @override
+  Widget? sectionBar(void Function() setState) => null;
+  @override
+  Widget? toolbarLeading(void Function() setState) {
+    if (plainResultsMode) return customToolbarLeading;
+    if (customToolbarLeading != null || customToolbarActions != null) {
+      return customToolbarLeading;
+    }
+    return SourceQuickSelectBar<String>(
+      menuKey: const Key('hanime-navigation-menu'),
+      icon: Icons.grid_view_rounded,
+      options: hanimeGenres,
+      selected: genre,
+      maxInline: 3,
+      onSelected: onSelectGenre,
+      padding: EdgeInsets.zero,
+      trailing: VideoSourceFilterButton<String>(
+          key: const Key('hanime-sort'),
+          label: '排序',
+          icon: Icons.sort,
+          value: sort,
+          options: const {'': '默认排序', ...hanimeSorts},
+          onSelected: onSelectSort),
+    );
+  }
+
+  @override
+  Widget? toolbarActions(void Function() setState) => customToolbarActions;
+  @override
+  Future<Res<List<HanimeVideoBrief>>> load(int page, CancelToken token) =>
+      network.getList(page,
+          keyword: keyword,
+          genre: genre,
+          sort: sort,
+          tag: tag,
+          cancelToken: token);
+  @override
+  bool visible(HanimeVideoBrief item) =>
+      !appdata.appSettings.fullyHideBlockedWorks || isBlocked(item) == null;
+  @override
+  String identity(HanimeVideoBrief item) => item.id;
+  @override
+  String? durationLabel(HanimeVideoBrief item) => item.duration;
+  @override
+  String subtitle(HanimeVideoBrief item) =>
+      item.description.isNotEmpty ? item.description : 'Hanime';
+  @override
+  Widget buildTile(
+      HanimeVideoBrief item,
+      BuildContext context,
+      void Function()? onOpen,
+      List<ComicTileMenuOption>? addonMenuOptions) =>
+      VideoLandscapeTile<HanimeVideoBrief>(
+        video: item,
+        headers: hanimeImageHeaders,
+        durationLabel: item.duration,
+        subtitle: subtitle(item),
+        sourceLabel: sourceLabel,
+        isAvailable: network.isAvailable,
+        onOpen: onOpen,
+        onDefaultOpen: () => unawaited(Navigator.of(context)
+            .push(MaterialPageRoute<void>(
+                builder: (_) => HanimeVideoPage(
+                    id: item.id, cover: item.cover, network: network)))),
+        addonMenuOptions: addonMenuOptions,
+      );
+}
+
 class HanimeResults extends StatefulWidget {
   const HanimeResults(
       {this.network,
@@ -121,42 +222,29 @@ class _HanimeResultsState extends State<HanimeResults> {
   @override
   Widget build(BuildContext context) {
     final network = widget.network ?? _defaultNetwork;
-    Widget body() {
-      if (!network.isAvailable) {
-        const message = Center(child: Text('漫画源已关闭或已变更'));
-        return widget.header == null
-            ? message
-            : CustomScrollView(slivers: [
-                widget.header!,
-                const SliverFillRemaining(hasScrollBody: false, child: message),
-              ]);
-      }
-      return VideoPagedGrid<HanimeVideoBrief>(
-          key: ValueKey(
-              (network, widget.keyword, widget.genre, widget.sort, widget.tag)),
-          header: widget.header,
-          toolbarLeading: widget.toolbarLeading,
-          toolbarActions: widget.toolbarActions,
-          refreshTag: widget.keyword.isEmpty ? 'Hanime' : null,
-          beforeRefresh: network.dropReadCache,
-          identity: (video) => video.id,
-          visible: (video) =>
-              !appdata.appSettings.fullyHideBlockedWorks ||
-              isBlocked(video) == null,
-          load: (page, token) => network.getList(page,
-              keyword: widget.keyword,
-              genre: widget.genre,
-              sort: widget.sort,
-              tag: widget.tag,
-              cancelToken: token),
-          tile: (_, video) => HanimeTile(video: video, network: network));
-    }
-
-    final changes = network.availabilityChanges;
-    final content = changes == null
-        ? body()
-        : ListenableBuilder(listenable: changes, builder: (_, __) => body());
-    return HanimeBrowserHost(network: network, child: content);
+    final hasCustomToolbar =
+        widget.toolbarLeading != null || widget.toolbarActions != null;
+    return VideoBrowseShell<HanimeVideoBrief>(
+      asScaffold: false,
+      header: widget.header,
+      wrapContent: (child) => HanimeBrowserHost(network: network, child: child),
+      onOpenVideo: (context, video) => unawaited(Navigator.of(context)
+          .push(MaterialPageRoute<void>(
+              builder: (_) => HanimeVideoPage(
+                  id: video.id, cover: video.cover, network: network)))),
+      adapter: _HanimeBrowseAdapter(
+        network: network,
+        genre: widget.genre,
+        sort: widget.sort,
+        keyword: widget.keyword,
+        tag: widget.tag,
+        onSelectGenre: (_) {},
+        onSelectSort: (_) {},
+        plainResultsMode: true,
+        customToolbarLeading: widget.toolbarLeading,
+        customToolbarActions: hasCustomToolbar ? widget.toolbarActions : null,
+      ),
+    );
   }
 }
 

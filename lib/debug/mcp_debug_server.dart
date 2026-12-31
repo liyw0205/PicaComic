@@ -16,6 +16,7 @@ import 'package:pica_comic/network/nhentai_network/login.dart' as nh_login;
 import 'package:pica_comic/debug/mcp_route_observer.dart';
 import 'package:pica_comic/debug/mcp_webview_session.dart';
 import 'package:pica_comic/debug/mcp_site_cookies.dart';
+import 'package:pica_comic/debug/frame_timing_probe.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cloudflare.dart';
@@ -1859,12 +1860,14 @@ class McpDebugServer extends ChangeNotifier {
       items = await SourceHealthChecker.runAll(enabledKeys: enabled);
     }
     final summary = SourceNetworkPolicy.instance.diagnosticSummary();
+    FrameTimingProbe.instance.start();
+    final baseReport = items == null
+        ? '请求统计: ${jsonEncode(summary)}'
+        : SourceHealthChecker.formatReport(items, appdata.settings[8]);
     return {
       'ok': true,
       'probe': probe,
-      'report': items == null
-          ? '请求统计: ${jsonEncode(summary)}'
-          : SourceHealthChecker.formatReport(items, appdata.settings[8]),
+      'report': '$baseReport\n${FrameTimingProbe.instance.formatReport()}',
       'telemetry': _jsonSafe(summary),
     };
   }

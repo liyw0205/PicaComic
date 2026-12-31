@@ -20,17 +20,35 @@ abstract class VideoBrowseAdapter<T extends BaseComic> {
   /// Optional section/filter bar key; rendered when [sectionBar] is non-null.
   Widget? sectionBar(void Function() setState);
 
+  /// Optional leading widget in the filter toolbar row (e.g. section popup or
+  /// back button). When non-null, rendered in the toolbar row instead of above
+  /// the grid as a standalone section bar.
+  Widget? toolbarLeading(void Function() setState) => null;
+
+  /// Optional trailing widget in the filter toolbar row (e.g. sort button).
+  Widget? toolbarActions(void Function() setState) => null;
+
+  /// Optional grid key so filter changes reset pagination state in one place.
+  Key? gridKey(void Function() setState) => null;
+
   /// Called before an explicit refresh (pull-to-refresh / host refresh button).
   /// Sources with a read cache should drop it here so refresh stays honest.
   void onRefresh() {}
+
+  /// Optional footer/keys overrides so a source keeps its own automation keys
+  /// and copy without forking the shared paging grid.
+  Key? get loadMoreKey => null;
+  Key? get retryKey => null;
+  String? get emptyText => null;
+  Widget Function(BuildContext context, String message, VoidCallback retry)?
+      get errorBuilder => null;
 
   Future<Res<List<T>>> load(int page, CancelToken token);
   bool visible(T item);
   String identity(T item);
   String? durationLabel(T item);
   String subtitle(T item);
-  Widget buildTile(
-      T item, BuildContext context, void Function()? onOpen,
+  Widget buildTile(T item, BuildContext context, void Function()? onOpen,
       List<ComicTileMenuOption>? addonMenuOptions);
 }
 
@@ -40,12 +58,39 @@ class VideoBrowseShell<T extends BaseComic> extends StatefulWidget {
     required this.adapter,
     required this.onOpenVideo,
     this.header,
+    this.wrapContent,
+    this.compactTiles = false,
+    this.asScaffold = true,
+    this.customBody,
+    this.headerAsSliver = true,
     super.key,
   });
 
   final VideoBrowseAdapter<T> adapter;
   final void Function(BuildContext, T) onOpenVideo;
   final Widget? header;
+
+  /// Optional host wrapper (e.g. a source's headless browser host).
+  final Widget Function(Widget child)? wrapContent;
+
+  final bool compactTiles;
+
+  /// Set false when embedding inside an existing Scaffold body (e.g. the
+  /// global search results page).
+  final bool asScaffold;
+
+  /// Optional fully custom body for sources with their own paging engine (e.g.
+  /// MissAV's hidden-WebView cursor paging). When non-null, the shell still
+  /// provides the shared Scaffold/SafeArea, source-availability guard and
+  /// [header] placement, while [customBody] renders the scrolling content and
+  /// toolbar using the shell's [VideoLandscapeCard] family.
+  final Widget Function(BuildContext context)? customBody;
+
+  /// When [customBody] is used, pass [header] as a sliver widget directly into
+  /// its CustomScrollView (set true) instead of inside a CustomScrollView header.
+  final bool headerAsSliver;
+
+  bool get usesCustomBody => customBody != null;
 
   @override
   State<VideoBrowseShell<T>> createState() => _VideoBrowseShellState<T>();
@@ -56,31 +101,77 @@ class _VideoBrowseShellState<T extends BaseComic>
   @override
   Widget build(BuildContext context) {
     final header = widget.header;
+    final customBody = widget.customBody;
+    if (customBody != null) {
+      final customChild = widget.headerAsSliver || header == null
+          ? customBody(context)
+          : Column(children: [
+              header,
+              Expanded(child: customBody(context)),
+            ]);
+      Widget customScope() => customChild;
+      final customChanges = widget.adapter.availabilityChanges;
+      final scopedCustom = customChanges == null
+          ? customScope()
+          : ListenableBuilder(
+              listenable: customChanges, builder: (_, __) => customScope());
+      final guarded = widget.adapter.isAvailable()
+          ? scopedCustom
+          : VideoNetworkScope(
+              isAvailable: false,
+              availabilityChanges: null,
+              unavailableMessage: widget.adapter.unavailableMessage(),
+              child: const SizedBox.shrink(),
+            );
+      final wrapped = widget.wrapContent?.call(guarded) ?? guarded;
+      if (!widget.asScaffold) return wrapped;
+      return Scaffold(
+        body: SafeArea(bottom: false, child: wrapped),
+      );
+    }
+    final grid = VideoPagedGrid<T>(
+      key: widget.adapter.gridKey(() => setState(() {})),
+      header: header,
+      refreshTag: widget.adapter.refreshTag,
+      beforeRefresh: widget.adapter.onRefresh,
+      sectionBar: widget.adapter.toolbarLeading(() => setState(() {})) == null
+          ? widget.adapter.sectionBar(() => setState(() {}))
+          : null,
+      toolbarLeading: widget.adapter.toolbarLeading(() => setState(() {})),
+      toolbarActions: widget.adapter.toolbarActions(() => setState(() {})),
+      compactTiles: widget.compactTiles,
+      load: widget.adapter.load,
+      loadMoreKey: widget.adapter.loadMoreKey,
+      retryKey: widget.adapter.retryKey,
+      emptyText: widget.adapter.emptyText,
+      errorBuilder: widget.adapter.errorBuilder,
+      identity: widget.adapter.identity,
+      visible: widget.adapter.visible,
+      tile: (context, item) => widget.adapter.buildTile(
+        item,
+        context,
+        () => widget.onOpenVideo(context, item),
+        null,
+      ),
+    );
+    final changes = widget.adapter.availabilityChanges;
+    Widget scopeBuilder() => VideoNetworkScope(
+          isAvailable: widget.adapter.isAvailable(),
+          availabilityChanges: null,
+          unavailableMessage: widget.adapter.unavailableMessage(),
+          header: header,
+          child: grid,
+        );
+    final scoped = changes == null
+        ? scopeBuilder()
+        : ListenableBuilder(
+            listenable: changes, builder: (_, __) => scopeBuilder());
+    final body = widget.wrapContent?.call(scoped) ?? scoped;
+    if (!widget.asScaffold) return body;
     return Scaffold(
       body: SafeArea(
         bottom: false,
-        child: VideoNetworkScope(
-          isAvailable: widget.adapter.isAvailable(),
-          availabilityChanges: widget.adapter.availabilityChanges,
-          unavailableMessage: widget.adapter.unavailableMessage(),
-          header: header,
-          child: VideoPagedGrid<T>(
-            header: header,
-            refreshTag: widget.adapter.refreshTag,
-            beforeRefresh: widget.adapter.onRefresh,
-            sectionBar: widget.adapter.sectionBar(() => setState(() {})),
-            toolbarLeading: null,
-            load: widget.adapter.load,
-            identity: widget.adapter.identity,
-            visible: widget.adapter.visible,
-            tile: (context, item) => widget.adapter.buildTile(
-              item,
-              context,
-              () => widget.onOpenVideo(context, item),
-              null,
-            ),
-          ),
-        ),
+        child: body,
       ),
     );
   }
@@ -195,7 +286,7 @@ class VideoLandscapeTile<T extends BaseComic> extends StatelessWidget {
 bool visibleVideoTile(BaseComic video) =>
     !appdata.appSettings.fullyHideBlockedWorks || isBlocked(video) == null;
 
-String videoTileMeta(String? duration, String? info) =>
-    [if (duration != null && duration.isNotEmpty) duration,
-     if (info != null && info.isNotEmpty) info,
+String videoTileMeta(String? duration, String? info) => [
+      if (duration != null && duration.isNotEmpty) duration,
+      if (info != null && info.isNotEmpty) info,
     ].join(' · ');

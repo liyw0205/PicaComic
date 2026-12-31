@@ -48,10 +48,12 @@ class _McpDebugSettingState extends State<McpDebugSetting> {
   @override
   Widget build(BuildContext context) {
     final server = McpDebugServer.instance;
-    final enabled = server.running;
     return ListenableBuilder(
       listenable: server,
       builder: (context, _) {
+        // Read the live state inside the builder so closing MCP from its own
+        // settings page also updates this switch when returning.
+        final enabled = server.running;
         final address = server.address;
         final subtitle = enabled
             ? (address == null

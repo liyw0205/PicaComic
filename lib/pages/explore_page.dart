@@ -9,6 +9,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
 import 'package:pica_comic/pages/category_comics_page.dart';
 import 'package:pica_comic/pages/search_result_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
@@ -25,7 +26,9 @@ class ExplorePage extends StatefulWidget {
 
 class ExplorePageState extends State<ExplorePage>
     with TickerProviderStateMixin {
-  bool showFB = true;
+  /// Drives only the floating refresh button so scrolling never rebuilds the
+  /// whole explore page (source switcher + PageView + every source body).
+  final ValueNotifier<bool> showFB = ValueNotifier<bool>(true);
 
   double location = 0;
 
@@ -93,6 +96,7 @@ class ExplorePageState extends State<ExplorePage>
 
   @override
   void dispose() {
+    showFB.dispose();
     super.dispose();
   }
 
@@ -122,24 +126,17 @@ class ExplorePageState extends State<ExplorePage>
           child: NotificationListener<ScrollNotification>(
             onNotification: (notifications) {
               if (notifications.metrics.axis == Axis.horizontal) {
-                if (!showFB) {
-                  setState(() {
-                    showFB = true;
-                  });
-                }
+                showFB.value = true;
                 return true;
               }
 
               var current = notifications.metrics.pixels;
 
-              if ((current > location && current != 0) && showFB) {
-                setState(() {
-                  showFB = false;
-                });
-              } else if ((current < location || current == 0) && !showFB) {
-                setState(() {
-                  showFB = true;
-                });
+              if ((current > location && current != 0) && showFB.value) {
+                showFB.value = false;
+              } else if ((current < location || current == 0) &&
+                  !showFB.value) {
+                showFB.value = true;
               }
 
               location = current;
@@ -157,16 +154,24 @@ class ExplorePageState extends State<ExplorePage>
         Positioned(
           right: 16,
           bottom: 16,
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 150),
-            reverseDuration: const Duration(milliseconds: 150),
-            child: showFB && pages.isNotEmpty ? buildFAB() : const SizedBox(),
-            transitionBuilder: (widget, animation) {
-              var tween = Tween<Offset>(
-                  begin: const Offset(0, 1), end: const Offset(0, 0));
-              return SlideTransition(
-                position: tween.animate(animation),
-                child: widget,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: showFB,
+            builder: (context, visible, _) {
+              // Keep the switch scoped to this subtree only.
+              return AnimatedSwitcher(
+                duration: const Duration(milliseconds: 150),
+                reverseDuration: const Duration(milliseconds: 150),
+                child: visible && pages.isNotEmpty
+                    ? buildFAB()
+                    : const SizedBox(),
+                transitionBuilder: (widget, animation) {
+                  var tween = Tween<Offset>(
+                      begin: const Offset(0, 1), end: const Offset(0, 0));
+                  return SlideTransition(
+                    position: tween.animate(animation),
+                    child: widget,
+                  );
+                },
               );
             },
           ),
@@ -330,6 +335,7 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
 
   @override
   void refresh() {
+    SourceNetworkPolicy.instance.resetCircuits();
     message = null;
     if (data.loadMultiPart != null) {
       // Keep existing content on screen while reloading so manual refresh

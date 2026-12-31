@@ -366,12 +366,20 @@ void main() {
     expect(find.byType(DownloadQueuePanel), findsOneWidget);
   });
 
-  testWidgets('system back exits narrow settings in one step from a subpage',
+  testWidgets(
+      'system back returns narrow settings to the category list before leaving',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+
+    Future<void> openSettings() async {
+      await tester.tap(find.text('open-settings'));
+      await tester.pumpAndSettle();
+      expect(
+          find.byKey(const ValueKey('settings-page-body-5')), findsOneWidget);
+    }
 
     await tester.pumpWidget(MaterialApp(
       home: Builder(
@@ -387,19 +395,32 @@ void main() {
         ),
       ),
     ));
-    await tester.tap(find.text('open-settings'));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('settings-page-body-5')), findsOneWidget);
 
+    // System back returns to the category list, not out of settings.
+    await openSettings();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings-page-body-5')), findsNothing);
+    expect(find.text('open-settings'), findsNothing);
+
+    // A second system back leaves the settings route.
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byType(SettingsPage), findsNothing);
     expect(find.text('open-settings'), findsOneWidget);
 
-    await tester.tap(find.text('open-settings'));
+    // The back button stays pinned and tappable after scrolling down.
+    await openSettings();
+    final appBar = tester.widget<SliverAppBar>(find.byType(SliverAppBar));
+    expect(appBar.pinned, isTrue);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -900));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('settings-page-body-5')), findsOneWidget);
-    await tester.tap(find.widgetWithIcon(IconButton, Icons.arrow_back).first);
+    final back = find.descendant(
+        of: find.byType(SliverAppBar),
+        matching: find.widgetWithIcon(IconButton, Icons.arrow_back));
+    expect(back, findsOneWidget);
+    await tester.tap(back);
     await tester.pumpAndSettle();
     expect(find.byType(SettingsPage), findsOneWidget);
     expect(find.byKey(const ValueKey('settings-page-body-5')), findsNothing);

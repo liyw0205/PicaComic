@@ -280,6 +280,49 @@ void main() {
     expect(health['failures'], 2);
   });
 
+  test('resetCircuits clears cooldowns but keeps the configured threshold',
+      () async {
+    var now = DateTime(2026, 1, 1);
+    final policy = SourceNetworkPolicy(now: () => now);
+    policy.configure(
+      'fixture',
+      const SourceNetworkConfig(
+        minInterval: Duration.zero,
+        failureThreshold: 2,
+        circuitCooldown: Duration(minutes: 5),
+      ),
+    );
+    final request = RequestOptions(
+      path: 'https://fixture.test',
+      extra: {'sourceKey': 'fixture'},
+    );
+
+    for (var i = 0; i < 2; i++) {
+      final lease = await policy.beforeRequest(request);
+      policy.reportFailure(lease, const SocketException('offline'));
+    }
+    var health = policy.diagnosticSummary()['fixture'] as Map;
+    expect(health['state'], 'open');
+    expect(health['consecutiveFailures'], 2);
+
+    policy.resetCircuits();
+    health = policy.diagnosticSummary()['fixture'] as Map;
+    expect(health['state'], 'healthy');
+    expect(health['cooldownRemainingMs'], 0);
+    expect(health['consecutiveFailures'], 0);
+    expect(health['failures'], 2);
+
+    // The configured threshold still opens the circuit after two new failures.
+    var lease = await policy.beforeRequest(request);
+    policy.reportFailure(lease, const SocketException('offline'));
+    health = policy.diagnosticSummary()['fixture'] as Map;
+    expect(health['state'], 'degraded');
+    lease = await policy.beforeRequest(request);
+    policy.reportFailure(lease, const SocketException('offline'));
+    health = policy.diagnosticSummary()['fixture'] as Map;
+    expect(health['state'], 'open');
+  });
+
   test('non-transient failures break the consecutive circuit count', () async {
     final policy = SourceNetworkPolicy();
     policy.configure(

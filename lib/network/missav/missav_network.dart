@@ -44,10 +44,12 @@ class MissAvNetwork {
       : _epoch = source?.requestEpoch.value;
 
   MissAvNetwork renewedSession() =>
-      MissAvNetwork._renew(source, _createDio, browserSessions);
+      MissAvNetwork._renew(source, _createDio, browserSessions)
+        .._sessionEpoch = sessionEpoch;
 
   static final sessionChanges = ValueNotifier<int>(0);
   static final accountChanges = ValueNotifier<int>(0);
+  static final missedSessionChanges = <int>[];
   static final _logouts = <ComicSource, Future<void>>{};
   static final _cookieImports = <ComicSource>{};
   bool get sessionResetting => _logouts.containsKey(source);
@@ -61,6 +63,8 @@ class MissAvNetwork {
   final int? _epoch;
   final Dio Function(BaseOptions) _createDio;
   final MissAvBrowserSessions? browserSessions;
+  int _sessionEpoch = 0;
+  int get sessionEpoch => _sessionEpoch;
   static const baseUrl = MissAvParser.baseUrl;
   static const homePath = MissAvSite.homePath;
   static const favoritePath = MissAvSite.favoritePath;
@@ -802,7 +806,14 @@ class MissAvNetwork {
           if (decoded != null) 'X-XSRF-TOKEN': decoded,
           if (_csrfTokens[itemId] != null) 'X-CSRF-TOKEN': _csrfTokens[itemId]!
         });
-    if (result.error) return Res.fromErrorRes(result);
+    if (result.error) {
+      // Treat an already-saved / already-removed write as idempotent success
+      // instead of surfacing a hard error on a repeated favorite tap.
+      final message = result.errorMessage;
+      if (add && message == 'HTTP 409') return const Res(true);
+      if (!add && message == 'HTTP 404') return const Res(true);
+      return Res.fromErrorRes(result);
+    }
     if (result.data.statusCode != (add ? 201 : 204)) {
       return const Res.error('收藏操作响应无效');
     }

@@ -12,13 +12,26 @@ import 'network_search_page.dart';
 import 'random_favorite.dart';
 
 class NetworkFavoritePage extends StatelessWidget {
-  const NetworkFavoritePage(this.data, {super.key}) : _useOverride = true;
+  const NetworkFavoritePage(this.data,
+      {super.key,
+      this.initialFolderKey,
+      this.initialFolderTitle,
+      this.onFolderChanged})
+      : _useOverride = true;
 
-  const NetworkFavoritePage.content(this.data, {super.key})
+  const NetworkFavoritePage.content(this.data,
+      {super.key,
+      this.initialFolderKey,
+      this.initialFolderTitle,
+      this.onFolderChanged})
       : _useOverride = false;
 
   final FavoriteData data;
   final bool _useOverride;
+
+  final String? initialFolderKey;
+  final String? initialFolderTitle;
+  final void Function(String? key, String? title)? onFolderChanged;
 
   String get _sourceKey {
     for (final source in ComicSource.sources) {
@@ -38,14 +51,19 @@ class NetworkFavoritePage extends StatelessWidget {
     return CloudflareScopeMarker.sources(
       {_sourceKey},
       child: data.multiFolder
-          ? _MultiFolderFavoritesPage(data)
+          ? _MultiFolderFavoritesPage(
+              data,
+              initialFolderKey: initialFolderKey,
+              initialFolderTitle: initialFolderTitle,
+              onFolderChanged: onFolderChanged,
+            )
           : _NormalFavoritePage(data),
     );
   }
 }
 
 abstract class _FavoriteComicsPage extends ComicsPage<BaseComic> {
-  const _FavoriteComicsPage();
+  const _FavoriteComicsPage({super.key});
 
   @override
   bool get filterReadProgress => false;
@@ -67,32 +85,56 @@ abstract class _FavoriteComicsPage extends ComicsPage<BaseComic> {
   @override
   Widget get header => SliverToBoxAdapter(
         child: Builder(builder: (context) {
-          final logic =
-              StateController.findOrNull<ComicsPageLogic<BaseComic>>(tag: tag);
-          final pages =
-              logic?.dividedComics?.values ?? const <List<BaseComic>>[];
-          final loaded = logic?.comics ?? const <BaseComic>[];
           return Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-            IconButton(
-              tooltip: '搜索当前收藏夹'.tl,
-              icon: const Icon(Icons.search),
-              onPressed: () => context.to(() => NetworkFavoriteSearchPage(
-                  data, sourceKey, title ?? data.title,
-                  folderId: folderID)),
-            ),
-            IconButton(
-              tooltip: '从已加载的收藏随机打开'.tl,
-              icon: const Icon(Icons.shuffle),
-              onPressed: loaded.isEmpty && !pages.any((page) => page.isNotEmpty)
-                  ? null
-                  : () => openRandomFavorite(
-                      context,
-                      networkFavoritePicks(sourceKey,
-                          loaded.followedBy(pages.expand((page) => page)))),
-            ),
+            if (leading != null)
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                leading!,
+                const SizedBox(width: 4),
+                if (headerTitle != null)
+                  Text(
+                    headerTitle!,
+                    style: const TextStyle(
+                        fontSize: 16, fontWeight: FontWeight.w500),
+                  ),
+                const SizedBox(width: 8),
+              ]),
+            const Spacer(),
+            ...favoriteHeaderActions(context),
           ]);
         }),
       );
+
+  /// Optional header-leading widget (used by folder pages shown in place).
+  Widget? get leading => null;
+
+  /// Folder name shown beside the inline back button.
+  String? get headerTitle => null;
+
+  List<Widget> favoriteHeaderActions(BuildContext context) {
+    final logic =
+        StateController.findOrNull<ComicsPageLogic<BaseComic>>(tag: tag);
+    final pages = logic?.dividedComics?.values ?? const <List<BaseComic>>[];
+    final loaded = logic?.comics ?? const <BaseComic>[];
+    return [
+      IconButton(
+        tooltip: '搜索当前收藏夹'.tl,
+        icon: const Icon(Icons.search),
+        onPressed: () => context.to(() => NetworkFavoriteSearchPage(
+            data, sourceKey, title ?? data.title,
+            folderId: folderID)),
+      ),
+      IconButton(
+        tooltip: '从已加载的收藏随机打开'.tl,
+        icon: const Icon(Icons.shuffle),
+        onPressed: loaded.isEmpty && !pages.any((page) => page.isNotEmpty)
+            ? null
+            : () => openRandomFavorite(
+                context,
+                networkFavoritePicks(sourceKey,
+                    loaded.followedBy(pages.expand((page) => page)))),
+      ),
+    ];
+  }
 }
 
 class _NormalFavoritePage extends _FavoriteComicsPage {
@@ -137,9 +179,13 @@ class _NormalFavoritePage extends _FavoriteComicsPage {
 }
 
 class _MultiFolderFavoritesPage extends StatefulWidget {
-  const _MultiFolderFavoritesPage(this.data);
+  const _MultiFolderFavoritesPage(this.data,
+      {this.initialFolderKey, this.initialFolderTitle, this.onFolderChanged});
 
   final FavoriteData data;
+  final String? initialFolderKey;
+  final String? initialFolderTitle;
+  final void Function(String? key, String? title)? onFolderChanged;
 
   @override
   State<_MultiFolderFavoritesPage> createState() =>
@@ -154,12 +200,30 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
 
   Map<String, String>? folders;
 
+  String? _folderKey;
+  String? _folderTitle;
+
   @override
   void initState() {
     super.initState();
+    _folderKey = widget.initialFolderKey;
+    _folderTitle = widget.initialFolderTitle;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(loadPage());
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant _MultiFolderFavoritesPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Picking the source again clears its folder selection so the folder list
+    // is shown instead of the previously opened folder.
+    if (_folderKey != null &&
+        widget.initialFolderKey != oldWidget.initialFolderKey &&
+        widget.initialFolderKey == null) {
+      _folderKey = null;
+      _folderTitle = null;
+    }
   }
 
   Future<void> loadPage() async {
@@ -201,11 +265,38 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
   }
 
   void openFolder(String key, String title) {
-    context.to(() => _FavoriteFolder(widget.data, key, title));
+    setState(() {
+      _folderKey = key;
+      _folderTitle = title;
+    });
+    widget.onFolderChanged?.call(key, title);
+  }
+
+  void closeFolder() {
+    setState(() {
+      _folderKey = null;
+      _folderTitle = null;
+    });
+    widget.onFolderChanged?.call(null, null);
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_folderKey != null && _folderTitle != null) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) closeFolder();
+        },
+        child: _FavoriteFolder(
+          widget.data,
+          _folderKey!,
+          _folderTitle!,
+          key: ValueKey('network-folder-${widget.data.key}-$_folderKey'),
+          onBack: closeFolder,
+        ),
+      );
+    }
     if (_loading) {
       return const Center(
         child: CircularProgressIndicator(),
@@ -477,7 +568,12 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
 }
 
 class _FavoriteFolder extends _FavoriteComicsPage {
-  const _FavoriteFolder(this.data, this.folderID, this.title);
+  const _FavoriteFolder(this.data, this.folderID, this.folderTitle,
+      {super.key, this.onBack});
+
+  /// Set when the folder is shown inside the favorites tab; the header row
+  /// then offers a back arrow that returns to the folder list in place.
+  final VoidCallback? onBack;
 
   @override
   final FavoriteData data;
@@ -485,8 +581,13 @@ class _FavoriteFolder extends _FavoriteComicsPage {
   @override
   final String folderID;
 
+  final String folderTitle;
+
   @override
-  final String title;
+  String? get title => onBack == null ? folderTitle : null;
+
+  @override
+  String? get headerTitle => onBack == null ? null : folderTitle;
 
   @override
   Future<Res<List<BaseComic>>> getComics(int i) {
@@ -495,4 +596,13 @@ class _FavoriteFolder extends _FavoriteComicsPage {
 
   @override
   String? get tag => "Favorites Folder ${data.key} $folderID";
+
+  @override
+  Widget? get leading => onBack == null
+      ? null
+      : IconButton(
+          tooltip: '返回收藏夹列表'.tl,
+          icon: const Icon(Icons.arrow_back),
+          onPressed: onBack,
+        );
 }

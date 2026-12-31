@@ -10,6 +10,7 @@ import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/rule34video/rule34video_network.dart';
+import 'package:pica_comic/pages/video_browse_shell.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 import 'video_page.dart';
@@ -56,19 +57,6 @@ class _R34VideoListPageState extends State<R34VideoListPage> {
     });
   }
 
-  Widget _buildSortFilterButton(R34Sort sort) =>
-      VideoSourceFilterButton<R34Sort>(
-          key: const Key('r34-sort'),
-          label: '排序'.tl,
-          icon: Icons.sort,
-          value: sort,
-          options: {
-            for (final option in R34Sort.values) option: option.label.tl
-          },
-          onSelected: (value) {
-            if (value != _sort) setState(() => _sort = value);
-          });
-
   @override
   void didUpdateWidget(covariant R34VideoListPage oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -81,52 +69,110 @@ class _R34VideoListPageState extends State<R34VideoListPage> {
   @override
   Widget build(BuildContext context) {
     final network = widget.network ?? _defaultNetwork;
-    final sort = _sort;
-    const header = SliverToBoxAdapter(child: SizedBox.shrink());
-    return Scaffold(
-      body: SafeArea(
-        bottom: false,
-        child: R34NetworkScope(
-          network: network,
-          header: header,
-          child: VideoPagedGrid<R34VideoBrief>(
-            key: ValueKey((network, _path, widget.keyword, sort)),
-            header: header,
-            refreshTag: 'Rule34Video',
-            toolbarLeading: widget.keyword == null
-                ? SourceQuickSelectBar<String>(
-                    key: const Key('r34-navigation-menu'),
-                    options: {
-                      Rule34VideoNetwork.latestPath: '最新'.tl,
-                      Rule34VideoNetwork.popularPath: '热门'.tl,
-                      Rule34VideoNetwork.topRatedPath: '最高评分'.tl,
-                    },
-                    selected: _path,
-                    maxInline: 3,
-                    onSelected: _openList,
-                    padding: EdgeInsets.zero,
-                    trailing: _buildSortFilterButton(sort),
-                  )
-                : (ModalRoute.of(context)?.canPop == true
-                    ? const Align(
-                        alignment: Alignment.centerLeft, child: BackButton())
-                    : null),
-            toolbarActions: null,
-            load: (page, token) => widget.keyword == null
-                ? network.getList(_path, page, sort: sort, cancelToken: token)
-                : network.search(widget.keyword!, page,
-                    sort: sort, cancelToken: token),
-            identity: (video) => video.id.split('/').first,
-            visible: _visibleVideo,
-            tile: (context, video) => R34VideoTile(
-                video: video,
-                network: network,
-                onOpen: () => widget.onOpenVideo(context, video)),
-          ),
-        ),
+    return VideoBrowseShell<R34VideoBrief>(
+      header: const SliverToBoxAdapter(child: SizedBox.shrink()),
+      onOpenVideo: widget.onOpenVideo,
+      adapter: _R34BrowseAdapter(
+        network: network,
+        path: _path,
+        sort: _sort,
+        keyword: widget.keyword,
+        canPop: ModalRoute.of(context)?.canPop == true,
+        onSelectPath: _openList,
+        onSelectSort: (value) {
+          if (value != _sort) setState(() => _sort = value);
+        },
       ),
     );
   }
+}
+
+class _R34BrowseAdapter extends VideoBrowseAdapter<R34VideoBrief> {
+  _R34BrowseAdapter({
+    required this.network,
+    required this.path,
+    required this.sort,
+    required this.keyword,
+    required this.canPop,
+    required this.onSelectPath,
+    required this.onSelectSort,
+  });
+
+  final Rule34VideoNetwork network;
+  final String path;
+  final R34Sort sort;
+  final String? keyword;
+  final bool canPop;
+  final ValueChanged<String> onSelectPath;
+  final ValueChanged<R34Sort> onSelectSort;
+
+  @override
+  String get sourceLabel => 'Rule34Video';
+  @override
+  String get refreshTag => 'Rule34Video';
+  @override
+  bool isAvailable() => network.isAvailable;
+  @override
+  Listenable? get availabilityChanges => network.availabilityChanges;
+  @override
+  String unavailableMessage() => Rule34VideoNetwork.unavailableMessage;
+  @override
+  Map<String, String> get imageHeaders =>
+      {'Referer': '${Rule34VideoNetwork.baseUrl}/'};
+  @override
+  Key? gridKey(void Function() setState) =>
+      ValueKey((network, path, keyword, sort));
+  @override
+  Widget? sectionBar(void Function() setState) => null;
+  @override
+  Widget? toolbarLeading(void Function() setState) => keyword == null
+      ? SourceQuickSelectBar<String>(
+          key: const Key('r34-navigation-menu'),
+          options: {
+            Rule34VideoNetwork.latestPath: '最新'.tl,
+            Rule34VideoNetwork.popularPath: '热门'.tl,
+            Rule34VideoNetwork.topRatedPath: '最高评分'.tl,
+          },
+          selected: path,
+          maxInline: 3,
+          onSelected: onSelectPath,
+          padding: EdgeInsets.zero,
+          trailing: VideoSourceFilterButton<R34Sort>(
+              key: const Key('r34-sort'),
+              label: '排序'.tl,
+              icon: Icons.sort,
+              value: sort,
+              options: {
+                for (final option in R34Sort.values) option: option.label.tl
+              },
+              onSelected: onSelectSort),
+        )
+      : (canPop
+          ? const Align(alignment: Alignment.centerLeft, child: BackButton())
+          : null);
+  @override
+  Widget? toolbarActions(void Function() setState) => null;
+  @override
+  Future<Res<List<R34VideoBrief>>> load(int page, CancelToken token) =>
+      keyword == null
+          ? network.getList(path, page, sort: sort, cancelToken: token)
+          : network.search(keyword!, page, sort: sort, cancelToken: token);
+  @override
+  bool visible(R34VideoBrief item) => _visibleVideo(item);
+  @override
+  String identity(R34VideoBrief item) => item.id.split('/').first;
+  @override
+  String? durationLabel(R34VideoBrief item) => item.duration;
+  @override
+  String subtitle(R34VideoBrief item) =>
+      videoTileMeta(item.duration, item.info);
+  @override
+  Widget buildTile(
+          R34VideoBrief item,
+          BuildContext context,
+          void Function()? onOpen,
+          List<ComicTileMenuOption>? addonMenuOptions) =>
+      R34VideoTile(video: item, network: network, onOpen: onOpen);
 }
 
 class R34CategoryPage extends StatefulWidget {
@@ -231,19 +277,61 @@ class _R34SearchResultsState extends State<R34SearchResults> {
   @override
   Widget build(BuildContext context) {
     final network = widget.network ?? _defaultNetwork;
-    return R34NetworkScope(
-      network: network,
-      child: VideoPagedGrid<R34VideoBrief>(
-        key: ValueKey((widget.keyword, widget.sort, network)),
-        header: widget.header,
-        load: (page, token) => network.search(widget.keyword, page,
-            sort: widget.sort, cancelToken: token),
-        identity: (video) => video.id.split('/').first,
-        visible: _visibleVideo,
-        tile: (context, video) => R34VideoTile(video: video, network: network),
-      ),
+    return VideoBrowseShell<R34VideoBrief>(
+      asScaffold: false,
+      header: widget.header,
+      onOpenVideo: (context, video) =>
+          openR34VideoDetail(context, video, network: network),
+      adapter: _R34SearchAdapter(
+          network: network, keyword: widget.keyword, sort: widget.sort),
     );
   }
+}
+
+class _R34SearchAdapter extends VideoBrowseAdapter<R34VideoBrief> {
+  _R34SearchAdapter(
+      {required this.network, required this.keyword, required this.sort});
+
+  final Rule34VideoNetwork network;
+  final String keyword;
+  final R34Sort sort;
+
+  @override
+  String get sourceLabel => 'Rule34Video';
+  @override
+  String get refreshTag => 'Rule34Video';
+  @override
+  bool isAvailable() => network.isAvailable;
+  @override
+  Listenable? get availabilityChanges => network.availabilityChanges;
+  @override
+  String unavailableMessage() => Rule34VideoNetwork.unavailableMessage;
+  @override
+  Map<String, String> get imageHeaders =>
+      {'Referer': '${Rule34VideoNetwork.baseUrl}/'};
+  @override
+  Key? gridKey(void Function() setState) => ValueKey((keyword, sort, network));
+  @override
+  Widget? sectionBar(void Function() setState) => null;
+  @override
+  Future<Res<List<R34VideoBrief>>> load(int page, CancelToken token) =>
+      network.search(keyword, page, sort: sort, cancelToken: token);
+  @override
+  bool visible(R34VideoBrief item) => _visibleVideo(item);
+  @override
+  String identity(R34VideoBrief item) => item.id.split('/').first;
+  @override
+  String? durationLabel(R34VideoBrief item) => item.duration;
+  @override
+  String subtitle(R34VideoBrief item) =>
+      videoTileMeta(item.duration, item.info);
+  @override
+  Widget buildTile(
+          R34VideoBrief item,
+          BuildContext context,
+          void Function()? onOpen,
+          List<ComicTileMenuOption>? addonMenuOptions) =>
+      R34VideoTile(video: item, network: network, onOpen: onOpen);
 }
 
 class R34VideoTile extends StatelessWidget {
@@ -323,6 +411,10 @@ class VideoPagedGrid<T> extends StatefulWidget {
       this.refreshTag,
       this.beforeRefresh,
       this.sectionBar,
+      this.loadMoreKey,
+      this.retryKey,
+      this.emptyText,
+      this.errorBuilder,
       super.key});
 
   final Future<Res<List<T>>> Function(int, CancelToken) load;
@@ -348,6 +440,21 @@ class VideoPagedGrid<T> extends StatefulWidget {
   /// Optional full-width in-source section tab strip rendered above the
   /// filter toolbar (e.g. underline tabs for 最近更新 / 热门 / 新片).
   final Widget? sectionBar;
+
+  /// Key for the "load more" button so each source keeps its own test/automation
+  /// key (defaults to the Rule34Video key for backward compatibility).
+  final Key? loadMoreKey;
+
+  /// Key for the footer retry button (defaults to the Rule34Video key).
+  final Key? retryKey;
+
+  /// Text shown when the source returns no items at all.
+  final String? emptyText;
+
+  /// Optional footer replacement for load failures, so a source can render its
+  /// own error surface (e.g. MissAV's login hint next to the retry action).
+  final Widget Function(
+      BuildContext context, String message, VoidCallback retry)? errorBuilder;
 
   @override
   State<VideoPagedGrid<T>> createState() => _R34PagedGridState<T>();
@@ -469,22 +576,24 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
     }
   }
 
-  Widget _footer() => Padding(
+  Widget _footer(BuildContext context) => Padding(
         padding: const EdgeInsets.all(16),
         child: Column(children: [
           if (_error != null) ...[
-            if (_error!.contains('CloudflareException:'))
+            if (widget.errorBuilder != null)
+              widget.errorBuilder!(
+                  context, _error!, () => unawaited(_load(_failedPage)))
+            else if (_error!.contains('CloudflareException:'))
               NetworkError(
                   message: _error!,
                   withAppbar: false,
                   retry: () => unawaited(_load(_failedPage)))
             else
-              InlineError(
-                  _error!,
-                  textAlign: TextAlign.center),
-            if (!_error!.contains('CloudflareException:'))
+              InlineError(_error!, textAlign: TextAlign.center),
+            if (widget.errorBuilder == null &&
+                !_error!.contains('CloudflareException:'))
               TextButton.icon(
-                key: const Key('r34-retry'),
+                key: widget.retryKey ?? const Key('r34-retry'),
                 icon: const Icon(Icons.refresh),
                 label: Text('重试'.tl),
                 onPressed:
@@ -494,13 +603,13 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
             const CircularProgressIndicator()
           else if (!_end)
             TextButton.icon(
-              key: const Key('r34-load-more'),
+              key: widget.loadMoreKey ?? const Key('r34-load-more'),
               icon: const Icon(Icons.expand_more),
               label: Text('加载更多'.tl),
               onPressed: () => unawaited(_load(_page + 1)),
             )
           else if (_items?.isEmpty == true)
-            Text('空'.tl),
+            Text(widget.emptyText ?? '空'.tl),
         ]),
       );
 
@@ -508,7 +617,8 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
   Widget build(BuildContext context) {
     if (_items == null && widget.header == null) {
       return Center(
-          child: _loading ? const CircularProgressIndicator() : _footer());
+          child:
+              _loading ? const CircularProgressIndicator() : _footer(context));
     }
     return LayoutBuilder(builder: (context, constraints) {
       final items = (_items ?? [])
@@ -547,7 +657,7 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
               ),
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              sliver: SliverGrid.builder(
+              sliver: SliverGrid(
                 gridDelegate: widget.compactTiles
                     ? SliverGridDelegateWithMaxCrossAxisExtent(
                         maxCrossAxisExtent: 220,
@@ -561,12 +671,14 @@ class _R34PagedGridState<T> extends State<VideoPagedGrid<T>> {
                         crossAxisSpacing: 16,
                         mainAxisSpacing: 12,
                       ),
-                itemCount: items.length,
-                itemBuilder: (context, index) =>
-                    widget.tile(context, items[index]),
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) => widget.tile(context, items[index]),
+                  childCount: items.length,
+                  addAutomaticKeepAlives: false,
+                ),
               ),
             ),
-            SliverToBoxAdapter(child: _footer()),
+            SliverToBoxAdapter(child: _footer(context)),
           ],
         ),
       );

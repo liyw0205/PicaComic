@@ -401,6 +401,44 @@ void main() {
         isFalse);
   });
 
+  testWidgets('MCP setting switch follows state changed from its own page',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final server = McpDebugServer.instance;
+    await tester.runAsync(() async {
+      await server.stop();
+      await server.start();
+    });
+    addTearDown(() async {
+      await tester.runAsync(() => server.stop());
+    });
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: ListView(children: const [McpDebugSetting()])),
+    ));
+    await tester.pump();
+    expect(tester.widget<Switch>(find.byKey(const Key('mcp-debug-switch'))).value,
+        isTrue);
+
+    // Open the page, stop the server from its inline switch, then return.
+    await tester.tap(find.byKey(const Key('mcp-debug-setting')));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => server.stop());
+    await tester.pump();
+    expect(
+        tester
+            .widget<Switch>(find.byKey(const Key('mcp-debug-page-switch')))
+            .value,
+        isFalse);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(server.running, isFalse);
+    expect(tester.widget<Switch>(find.byKey(const Key('mcp-debug-switch'))).value,
+        isFalse,
+        reason: 'the settings switch must reflect the state changed on the MCP page');
+    expect(tester.takeException(), isNull);
+  });
+
   test('MCP advertises the diagnostics, refresh and verification tools', () async {
     final listed = await McpDebugServer.instance.handleRpcForTest({
       'jsonrpc': '2.0',

@@ -205,6 +205,7 @@ class _HtComicTile extends ComicTile {
 
   @override
   Widget get image => AnimatedImage(
+        animate: false,
         image: CachedImageProvider(
           comic.image,
           headers: {

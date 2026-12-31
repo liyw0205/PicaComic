@@ -28,6 +28,7 @@ class ThumbnailImage extends StatelessWidget {
         cacheWidth: thumbnailCacheDimension(width, constraints.maxWidth, ratio),
         cacheHeight:
             thumbnailCacheDimension(height, constraints.maxHeight, ratio),
+        animate: false,
       );
     });
   }
@@ -66,6 +67,7 @@ class AnimatedImage extends StatefulWidget {
     this.gaplessPlayback = false,
     this.filterQuality = FilterQuality.medium,
     this.isAntiAlias = false,
+    this.animate = true,
     Map<String, String>? headers,
     int? cacheWidth,
     int? cacheHeight,
@@ -104,6 +106,11 @@ class AnimatedImage extends StatefulWidget {
   final Color? color;
 
   final bool isAntiAlias;
+
+  /// List thumbnails opt out of the per-image fade: hundreds of simultaneous
+  /// AnimatedSwitcher tickers/layers during a fling cost more than the fade is
+  /// worth, while detail pages keep the transition.
+  final bool animate;
 
   static void clear() => _AnimatedImageState.clear();
 
@@ -230,10 +237,10 @@ class _AnimatedImageState extends State<AnimatedImage>
   }
 
   void _handleImageChunk(ImageChunkEvent event) {
-    setState(() {
-      _loadingProgress = event;
-      _lastException = null;
-    });
+    // Progress bytes are not rendered in the UI; rebuilding on every network
+    // chunk causes heavy setState churn while covers are downloading.
+    _loadingProgress = event;
+    _lastException = null;
   }
 
   void _replaceImage({required ImageInfo? info}) {
@@ -352,6 +359,7 @@ class _AnimatedImageState extends State<AnimatedImage>
       result = const Center();
     }
 
+    if (!widget.animate) return result;
     return AnimatedSwitcher(
       duration: const Duration(milliseconds: 200),
       reverseDuration: const Duration(milliseconds: 200),

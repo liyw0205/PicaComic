@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/network/source_network_policy.dart';
+import 'package:pica_comic/tools/translations.dart';
 
 class _LoadingHarness extends StatefulWidget {
   const _LoadingHarness(this.loader);
@@ -23,6 +27,10 @@ class _LoadingHarnessState extends LoadingState<_LoadingHarness, int> {
 }
 
 void main() {
+  setUpAll(() {
+    AppTranslation.translations = const {};
+  });
+
   test('close is safe before the navigator callback is installed', () async {
     final controller = LoadingDialogController();
     var calls = 0;
@@ -58,5 +66,73 @@ void main() {
     await tester.pump();
 
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('NetworkError retry clears an open circuit and hides internals',
+      (tester) async {
+    final policy = SourceNetworkPolicy.instance;
+    addTearDown(policy.reset);
+    policy.configure(
+      'ui-retry',
+      const SourceNetworkConfig(
+        minInterval: Duration.zero,
+        failureThreshold: 1,
+        circuitCooldown: Duration(minutes: 1),
+      ),
+    );
+    final lease = await policy.beforeRequest(RequestOptions(
+      path: 'https://fixture.test',
+      extra: {'sourceKey': 'ui-retry'},
+    ));
+    policy.reportFailure(lease, const SocketException('offline'));
+    expect(
+        (policy.diagnosticSummary()['ui-retry'] as Map)['state'], 'open');
+
+    var retried = false;
+    await tester.pumpWidget(MaterialApp(
+      home: NetworkError(
+        message: 'Error: SourceNetworkException(circuitOpen)',
+        retry: () => retried = true,
+        withAppbar: false,
+      ),
+    ));
+    expect(find.textContaining('circuitOpen'), findsNothing);
+    expect(find.text('网络不稳定或源暂不可达，请稍后重试'), findsOneWidget);
+
+    await tester.tap(find.text('重试'));
+    await tester.pump();
+    expect(retried, isTrue);
+    expect(
+        (policy.diagnosticSummary()['ui-retry'] as Map)['state'], 'healthy');
+  });
+
+  testWidgets('LoadingState retry clears an open circuit', (tester) async {
+    final policy = SourceNetworkPolicy.instance;
+    addTearDown(policy.reset);
+    policy.configure(
+      'ui-loading',
+      const SourceNetworkConfig(
+        minInterval: Duration.zero,
+        failureThreshold: 1,
+        circuitCooldown: Duration(minutes: 1),
+      ),
+    );
+    final lease = await policy.beforeRequest(RequestOptions(
+      path: 'https://fixture.test',
+      extra: {'sourceKey': 'ui-loading'},
+    ));
+    policy.reportFailure(lease, const SocketException('offline'));
+
+    await tester.pumpWidget(MaterialApp(
+      home: _LoadingHarness(() async => const Res<int>.error('failed')),
+    ));
+    await tester.pump();
+    expect(find.text('Retry'), findsOneWidget);
+
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(
+        (policy.diagnosticSummary()['ui-loading'] as Map)['state'], 'healthy');
+    expect(find.text('Retry'), findsOneWidget);
   });
 }

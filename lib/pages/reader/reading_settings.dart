@@ -3,7 +3,9 @@ part of pica_reader;
 void showSettings(BuildContext context) {
   if (UiMode.m1(context)) {
     showModalBottomSheet(
-        context: context, builder: (_) => const ReadingSettings());
+        context: context,
+        useRootNavigator: true,
+        builder: (_) => const ReadingSettings());
   } else {
     showSideBar(context, const ReadingSettings(),
         useSurfaceTintColor: true, width: 450);

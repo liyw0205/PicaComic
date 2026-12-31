@@ -104,6 +104,23 @@ void main() {
     });
   }
 
+  test('repeated add treats an already-saved conflict as success', () async {
+    attach((request) async => MissAvBrowserResponse(
+        url: request.url, status: 409, body: ''));
+    final result = await network.addFavoriteFromDetail(
+        itemId: 'item-123', referer: 'https://missav.ai/cn/ssis-001');
+    expect(result.error, isFalse);
+    expect(result.data, isTrue);
+  });
+
+  test('repeated remove treats an already-gone response as success', () async {
+    attach((request) async => MissAvBrowserResponse(
+        url: request.url, status: 404, body: ''));
+    final result = await network.removeFavoriteFromDetail(
+        itemId: 'item-123', referer: 'https://missav.ai/cn/ssis-001');
+    expect(result.error, isFalse);
+  });
+
   test('genuine browser challenges are preserved without retrying writes',
       () async {
     var requests = 0;

@@ -131,6 +131,7 @@ class AccountsPage extends StatelessWidget {
     }
     await showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       showDragHandle: true,
       isScrollControlled: true,
       builder: (sheetContext) => SafeArea(
@@ -380,6 +381,7 @@ class AccountsPage extends StatelessWidget {
     ));
     await showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       showDragHandle: true,
       isScrollControlled: true,
       builder: (sheetContext) {

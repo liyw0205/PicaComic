@@ -203,10 +203,17 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    // Page-level back arrow and horizontal drag still return to the category list.
-    // Keep system back/pop gesture exiting the settings route in a single step.
-    return Material(
-      child: buildBody(),
+    // System back returns to the category list first; only a pop from the
+    // category list leaves the settings route.
+    return PopScope(
+      canPop: currentPage == -1,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop || currentPage == -1) return;
+        setState(() => currentPage = -1);
+      },
+      child: Material(
+        child: buildBody(),
+      ),
     );
   }
 
@@ -891,6 +898,7 @@ class _SettingsPageState extends State<SettingsPage> {
             SliverAppBar(
                 title: Text(categories[currentPage].tl),
                 automaticallyImplyLeading: false,
+                pinned: true,
                 scrolledUnderElevation: enableTwoViews ? 0 : null,
                 leading: enableTwoViews
                     ? null
@@ -916,6 +924,7 @@ class _SettingsPageState extends State<SettingsPage> {
 Future<void> showDownloadQueueSheet(BuildContext context) {
   return showModalBottomSheet<void>(
     context: context,
+    useRootNavigator: true,
     showDragHandle: true,
     useSafeArea: true,
     isScrollControlled: true,

@@ -287,10 +287,58 @@ class SourceRequestCoordinator {
     String operation = 'page',
     int sessionRevision = 0,
     Duration fallbackTimeout = const Duration(seconds: 30),
+    bool earlyFallback = false,
   }) async {
+    // Optional fast path for sources whose edge challenge is frequent: start
+    // the budgeted headless fallback as soon as the first attempt looks like a
+    // challenge, instead of waiting through every backoff retry. The budget
+    // still serializes recovery webviews across the app, so this never causes
+    // concurrent headless bursts.
+    Future<Res<T>?>? earlyFallbackFuture;
+    Future<Res<T>?> runFallback() async {
+      final fallbackFn = browserFallback;
+      if (fallbackFn == null) return null;
+      try {
+        final fallback = await headlessBudget.run(
+          sessionRevision,
+          () => fallbackFn().timeout(fallbackTimeout),
+          stillValid: () => isCancelled?.call() != true,
+        );
+        policy.recordRequest(
+          sourceKey: sourceKey,
+          category: SourceRequestCategory.detail,
+          transport: SourceRequestTransport.headless,
+          fallbackChain: const [
+            SourceRequestTransport.dio,
+            SourceRequestTransport.headless,
+          ],
+          outcome:
+              fallback.error ? SourceRequestOutcome.challenge : SourceRequestOutcome.success,
+          duration: Duration.zero,
+        );
+        return fallback;
+      } on SourceHeadlessBusyException {
+        policy.recordRequest(
+          sourceKey: sourceKey,
+          category: SourceRequestCategory.detail,
+          transport: SourceRequestTransport.headless,
+          outcome: SourceRequestOutcome.rateLimited,
+          duration: Duration.zero,
+        );
+        return null;
+      }
+    }
+
     var result = await load();
+    if (earlyFallback &&
+        browserFallback != null &&
+        result.error &&
+        isCancelled?.call() != true &&
+        looksLikeAccessChallenge(result)) {
+      earlyFallbackFuture = runFallback();
+    }
     for (var attempt = 0; attempt < maxPageRetries + 1; attempt++) {
-      if (!result.error || isCancelled?.call() == true) return result;
+      if (!result.error || isCancelled?.call() == true) break;
       final decision = policy.classifyPageRetry(
         challengeHeader: result.subData == SourceRetryHint.hardChallenge,
         hint: result.subData is SourceRetryHint
@@ -309,20 +357,39 @@ class SourceRequestCoordinator {
         attempt: attempt,
       );
       if (!decision.retry || isCancelled?.call() == true) break;
-      await (delay ??
+      final wait = (delay ??
           (duration) => Future<void>.delayed(duration))(decision.delay);
+      if (earlyFallbackFuture == null) {
+        await wait;
+      } else {
+        // Let the retry backoff run concurrently with the recovery webview and
+        // return as soon as the fallback produces a usable page.
+        final winner = await Future.any<Res<T>?>([
+          wait.then((_) => null),
+          earlyFallbackFuture,
+        ]);
+        if (winner != null && !winner.error) return winner;
+      }
       if (isCancelled?.call() == true) {
         return const Res.error('Cancelled');
       }
       result = await load();
+    }
+    if (!result.error && isCancelled?.call() != true) {
+      // The Dio retry succeeded while the early fallback was still running.
+      return result;
+    }
+    if (earlyFallbackFuture != null) {
+      final fallback = await earlyFallbackFuture;
+      if (fallback != null && !fallback.error) return fallback;
+      return result;
     }
     if (!result.error || isCancelled?.call() == true || browserFallback == null) {
       return result;
     }
     if (!looksLikeAccessChallenge(result)) return result;
     try {
-      final fallback = await headlessBudget
-          .run(
+      final fallback = await headlessBudget.run(
         sessionRevision,
         () => browserFallback().timeout(fallbackTimeout),
         stillValid: () => isCancelled?.call() != true,

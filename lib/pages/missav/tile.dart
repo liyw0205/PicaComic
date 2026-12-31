@@ -20,11 +20,10 @@ Map<String, String> get missAvImageHeaders => {
       'Referer': '${MissAvVideoUrl.baseUrl}/',
     };
 
-final _activeMissAvGrids = <_MissAvGridState>{};
+final _activeMissAvCards = <_MissAvVideoCardState>{};
 
 Future<void> stopMissAvPreview() async {
-  await Future.wait(
-      _activeMissAvGrids.toList().map((grid) => grid._stopPreview()));
+  await Future.wait(_activeMissAvCards.toList().map((card) => card._stop()));
 }
 
 class MissAvVideoTile extends ComicTile {
@@ -70,6 +69,200 @@ class MissAvVideoTile extends ComicTile {
   }
 }
 
+/// Shared landscape card for MissAV lists.
+///
+/// Uses the same [VideoLandscapeCard] surface as the other video sources while
+/// keeping MissAV-only affordances: inline preview playback (video or GIF) and
+/// the remove-from-favorites action.
+class MissAvVideoCard extends StatefulWidget {
+  const MissAvVideoCard(
+      {required this.video,
+      required this.onOpen,
+      this.onRemove,
+      this.removing = false,
+      super.key});
+
+  final MissAvVideoBrief video;
+  final VoidCallback onOpen;
+  final ValueChanged<MissAvVideoBrief>? onRemove;
+  final bool removing;
+
+  @override
+  State<MissAvVideoCard> createState() => _MissAvVideoCardState();
+}
+
+class _MissAvVideoCardState extends State<MissAvVideoCard> {
+  VideoPlayerController? _controller;
+  bool _loading = false;
+  bool _previewing = false;
+
+  MissAvVideoBrief get _video => widget.video;
+
+  bool get _isGif {
+    final mime = _video.previewMimeType?.toLowerCase();
+    final path =
+        Uri.tryParse(_video.previewUrl ?? '')?.path.toLowerCase() ?? '';
+    return mime == 'image/gif' || path.endsWith('.gif');
+  }
+
+  @override
+  void didUpdateWidget(MissAvVideoCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.video.id != _video.id ||
+        oldWidget.video.previewUrl != _video.previewUrl) {
+      unawaited(_stop());
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!TickerMode.valuesOf(context).enabled) unawaited(_stop());
+  }
+
+  @override
+  void dispose() {
+    _activeMissAvCards.remove(this);
+    unawaited(_stop(notify: false));
+    super.dispose();
+  }
+
+  Future<void> _stop({bool notify = true}) async {
+    _activeMissAvCards.remove(this);
+    final controller = _controller;
+    _controller = null;
+    if (notify && mounted) {
+      setState(() {
+        _previewing = false;
+        _loading = false;
+      });
+    } else {
+      _previewing = false;
+      _loading = false;
+    }
+    await controller?.dispose();
+  }
+
+  Future<void> _toggle() async {
+    final url = _video.previewUrl;
+    if (url == null || url.isEmpty) return;
+    if (_previewing) {
+      await _stop();
+      return;
+    }
+    _activeMissAvCards.add(this);
+    if (_isGif) {
+      setState(() {
+        _previewing = true;
+        _loading = false;
+      });
+      return;
+    }
+    final controller = VideoPlayerController.networkUrl(Uri.parse(url),
+        httpHeaders: missAvImageHeaders,
+        // Muting alone does not prevent Android from taking audio focus.
+        videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
+    setState(() {
+      _controller = controller;
+      _previewing = true;
+      _loading = true;
+    });
+    try {
+      await controller.initialize();
+      await controller.setVolume(0);
+      await controller.setLooping(true);
+      await controller.play();
+      if (!mounted || !identical(_controller, controller)) return;
+      setState(() => _loading = false);
+    } catch (_) {
+      if (identical(_controller, controller)) await _stop();
+    }
+  }
+
+  Widget _cover(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final previewUrl = _video.previewUrl;
+    final controller = _controller;
+    final initialized = controller?.value.isInitialized == true;
+    return Stack(fit: StackFit.expand, children: [
+      if (_previewing && _isGif && previewUrl != null)
+        VideoCover(
+            image: CachedImageProvider(previewUrl, headers: missAvImageHeaders),
+            shrinkToFit: false)
+      else if (_previewing && initialized)
+        FittedBox(
+            fit: BoxFit.cover,
+            clipBehavior: Clip.hardEdge,
+            child: SizedBox.fromSize(
+                size: controller!.value.size, child: VideoPlayer(controller)))
+      else if (_video.cover.isNotEmpty)
+        VideoCover(
+            image:
+                CachedImageProvider(_video.cover, headers: missAvImageHeaders),
+            shrinkToFit: false)
+      else
+        ColoredBox(
+            color: scheme.surfaceContainerHighest,
+            child: const Icon(Icons.movie_outlined)),
+      if (_loading)
+        const Center(
+            child: SizedBox.square(
+                dimension: 22,
+                child: CircularProgressIndicator(strokeWidth: 2))),
+      if (previewUrl != null && previewUrl.isNotEmpty)
+        Positioned(
+            left: 2,
+            top: 2,
+            child: IconButton(
+                key: ValueKey('missav-preview-${_video.id}'),
+                tooltip: _previewing ? '停止预览' : '播放预览',
+                onPressed: () => unawaited(_toggle()),
+                padding: EdgeInsets.zero,
+                constraints:
+                    const BoxConstraints.tightFor(width: 48, height: 48),
+                icon: SizedBox.square(
+                    key: ValueKey('missav-preview-visual-${_video.id}'),
+                    dimension: 24,
+                    child: DecoratedBox(
+                        decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: scheme.secondaryContainer),
+                        child: Icon(_previewing ? Icons.stop : Icons.play_arrow,
+                            size: 19))))),
+      if (widget.onRemove != null)
+        Positioned(
+            right: 4,
+            top: 4,
+            child: IconButton.filledTonal(
+                key: ValueKey('missav-remove-${_video.id}'),
+                tooltip: '取消收藏',
+                iconSize: 18,
+                padding: EdgeInsets.zero,
+                constraints:
+                    const BoxConstraints.tightFor(width: 36, height: 36),
+                onPressed:
+                    widget.removing ? null : () => widget.onRemove!(_video),
+                icon: widget.removing
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.bookmark_remove_outlined))),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) => VideoLandscapeCard(
+        key: ValueKey('missav-video-${_video.id}'),
+        title: _video.title,
+        subtitle: _video.id.toUpperCase(),
+        coverUrl: _video.cover,
+        headers: missAvImageHeaders,
+        durationLabel: _video.duration.isEmpty ? null : _video.duration,
+        coverChild: _cover(context),
+        onTap: widget.onOpen,
+      );
+}
+
 class MissAvGrid extends StatefulWidget {
   const MissAvGrid(
       {required this.videos,
@@ -86,114 +279,11 @@ class MissAvGrid extends StatefulWidget {
   State<MissAvGrid> createState() => _MissAvGridState();
 }
 
-class _MissAvPreview {
-  _MissAvPreview(this.url, this.controller);
-  final String url;
-  final VideoPlayerController? controller;
-  bool loading = true;
-  Future<void>? _disposal;
-
-  Future<void> dispose() =>
-      _disposal ??= controller?.dispose() ?? Future.value();
-}
-
 class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
-  final _previews = <String, _MissAvPreview>{};
-
-  bool _isGif(MissAvVideoBrief video) {
-    final mime = video.previewMimeType?.toLowerCase();
-    final path = Uri.tryParse(video.previewUrl ?? '')?.path.toLowerCase() ?? '';
-    return mime == 'image/gif' || path.endsWith('.gif');
-  }
-
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
-  void didUpdateWidget(MissAvGrid oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    for (final entry in _previews.entries.toList()) {
-      if (!widget.videos.any((video) =>
-          video.id == entry.key && video.previewUrl == entry.value.url)) {
-        unawaited(_stopPreview(entry.key));
-      }
-    }
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) unawaited(_stopPreview());
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (!TickerMode.valuesOf(context).enabled) unawaited(_stopPreview());
-  }
-
-  Future<void> _togglePreview(MissAvVideoBrief video) async {
-    final url = video.previewUrl;
-    if (url == null || url.isEmpty) return;
-    if (_previews.containsKey(video.id)) {
-      await _stopPreview(video.id);
-      return;
-    }
-    final controller = _isGif(video)
-        ? null
-        : VideoPlayerController.networkUrl(Uri.parse(url),
-            httpHeaders: missAvImageHeaders,
-            // Muting alone does not prevent Android from taking audio focus.
-            videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
-    final preview = _MissAvPreview(url, controller)
-      ..loading = controller != null;
-    setState(() => _previews[video.id] = preview);
-    _activeMissAvGrids.add(this);
-    bool current() => mounted && identical(_previews[video.id], preview);
-    if (controller == null) return;
-    try {
-      await controller.initialize().timeout(const Duration(seconds: 12));
-      if (!current()) {
-        await preview.dispose();
-        return;
-      }
-      await controller.setLooping(true);
-      if (!current()) return;
-      await controller.setVolume(0);
-      if (!current()) return;
-      await controller.play();
-      if (current()) setState(() => preview.loading = false);
-    } catch (_) {
-      if (current()) {
-        setState(() => _previews.remove(video.id));
-        if (_previews.isEmpty) _activeMissAvGrids.remove(this);
-      }
-      await preview.dispose();
-    }
-  }
-
-  Future<void> _stopPreview([String? id]) async {
-    final previews = id == null
-        ? _previews.values.toList()
-        : [if (_previews[id] != null) _previews[id]!];
-    if (previews.isEmpty) return;
-    void clear() {
-      if (id == null) {
-        _previews.clear();
-      } else {
-        _previews.remove(id);
-      }
-    }
-
-    if (mounted) {
-      setState(clear);
-    } else {
-      clear();
-    }
-    if (_previews.isEmpty) _activeMissAvGrids.remove(this);
-    await Future.wait(previews.map((preview) => preview.dispose()));
   }
 
   Future<void> _openVideo(MissAvVideoBrief video) async {
@@ -211,12 +301,6 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    final previews = _previews.values.toList();
-    _previews.clear();
-    _activeMissAvGrids.remove(this);
-    for (final preview in previews) {
-      unawaited(preview.dispose());
-    }
     super.dispose();
   }
 
@@ -244,143 +328,11 @@ class _MissAvGridState extends State<MissAvGrid> with WidgetsBindingObserver {
                 return Center(child: Text('${'屏蔽'.tl}: $blocked'));
               }
               final video = visible[i];
-              final preview = _previews[video.id];
-              final previewing = preview != null;
-              final previewUrl = video.previewUrl;
-              final previewController = preview?.controller;
-              final scheme = Theme.of(context).colorScheme;
-              return Material(
-                color: scheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(12),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  key: ValueKey('missav-video-${video.id}'),
-                  onTap: () => unawaited(_openVideo(video)),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            if (previewing && _isGif(video))
-                              VideoCover(
-                                  image: CachedImageProvider(previewUrl!,
-                                      headers: missAvImageHeaders))
-                            else if (previewing &&
-                                previewController?.value.isInitialized == true)
-                              FittedBox(
-                                  fit: BoxFit.cover,
-                                  clipBehavior: Clip.hardEdge,
-                                  child: SizedBox.fromSize(
-                                      size: previewController!.value.size,
-                                      child: VideoPlayer(previewController)))
-                            else if (video.cover.isNotEmpty)
-                              VideoCover(
-                                  image: CachedImageProvider(video.cover,
-                                      headers: missAvImageHeaders))
-                            else
-                              ColoredBox(
-                                  color: scheme.surfaceContainerHighest,
-                                  child: const Icon(Icons.movie_outlined)),
-                            if (preview?.loading == true)
-                              const Center(child: CircularProgressIndicator()),
-                            if (previewUrl?.isNotEmpty == true)
-                              Positioned(
-                                  left: 2,
-                                  top: 2,
-                                  child: IconButton(
-                                      key: ValueKey(
-                                          'missav-preview-${video.id}'),
-                                      tooltip: previewing ? '停止预览' : '播放预览',
-                                      onPressed: () =>
-                                          unawaited(_togglePreview(video)),
-                                      padding: EdgeInsets.zero,
-                                      constraints:
-                                          const BoxConstraints.tightFor(
-                                              width: 48, height: 48),
-                                      icon: SizedBox.square(
-                                          key: ValueKey(
-                                              'missav-preview-visual-${video.id}'),
-                                          dimension: 24,
-                                          child: DecoratedBox(
-                                              decoration: BoxDecoration(
-                                                  shape: BoxShape.circle,
-                                                  color: scheme
-                                                      .secondaryContainer),
-                                              child: Icon(
-                                                  previewing
-                                                      ? Icons.stop
-                                                      : Icons.play_arrow,
-                                                  size: 19))))),
-                            if (video.duration.isNotEmpty)
-                              Positioned(
-                                  right: 6,
-                                  bottom: 6,
-                                  child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 6, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black
-                                            .withValues(alpha: 0.68),
-                                        borderRadius: BorderRadius.circular(5),
-                                      ),
-                                      child: Text(video.duration,
-                                          style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 10.5)))),
-                            if (widget.onRemove != null)
-                              Positioned(
-                                  right: 4,
-                                  top: 4,
-                                  child: IconButton.filledTonal(
-                                      key:
-                                          ValueKey('missav-remove-${video.id}'),
-                                      tooltip: '取消收藏',
-                                      iconSize: 18,
-                                      padding: EdgeInsets.zero,
-                                      constraints:
-                                          const BoxConstraints.tightFor(
-                                              width: 36, height: 36),
-                                      onPressed: widget.removingId != null
-                                          ? null
-                                          : () => widget.onRemove!(video),
-                                      icon: widget.removingId == video.id
-                                          ? const SizedBox.square(
-                                              dimension: 18,
-                                              child: CircularProgressIndicator(
-                                                  strokeWidth: 2))
-                                          : const Icon(
-                                              Icons.bookmark_remove_outlined))),
-                          ],
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(9, 6, 9, 6),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(video.title,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    fontSize: 13,
-                                    height: 1.22,
-                                    fontWeight: FontWeight.w600)),
-                            const SizedBox(height: 2),
-                            Text(video.id.toUpperCase(),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    fontSize: 11,
-                                    color: scheme.onSurfaceVariant)),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+              return MissAvVideoCard(
+                video: video,
+                onOpen: () => unawaited(_openVideo(video)),
+                onRemove: widget.onRemove,
+                removing: widget.removingId == video.id,
               );
             });
       });

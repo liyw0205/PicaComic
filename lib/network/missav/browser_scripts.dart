@@ -119,6 +119,75 @@ const missAvMediaSnapshot = _missAvDocumentGuard +
   return JSON.stringify({pending:true});
 })()''';
 
+const missAvPlayerSubtitleTracks = _missAvDocumentGuard + r'''(() => {
+  if (location.origin !== 'https://missav.ai') return JSON.stringify({tracks: []});
+  const state = window.__picaMissAvPlayer;
+  const video = state?.video || document.querySelector('video.player');
+  if (!video) return JSON.stringify({tracks: []});
+  const native = [...(video.textTracks || [])].map((track, index) => ({
+    index,
+    label: track.label || '',
+    language: track.language || '',
+    fromEngine: false
+  }));
+  if (native.length) return JSON.stringify({tracks: native});
+  const engine = state?.engine || window.hls;
+  const tracks = (engine?.subtitleTracks || []).map((track, index) => ({
+    index,
+    label: track.name || track.label || '',
+    language: track.lang || track.language || '',
+    fromEngine: true
+  }));
+  return JSON.stringify({tracks});
+})()''';
+
+String missAvReadSubtitleTrack(int index, {required bool fromEngine}) =>
+    _missAvDocumentGuard +
+    r'''((index, fromEngine) => (async () => {
+  if (location.origin !== 'https://missav.ai') return JSON.stringify({cues: []});
+  const state = window.__picaMissAvPlayer;
+  const video = state?.video || document.querySelector('video.player');
+  const engine = state?.engine || window.hls;
+  if (!video) return JSON.stringify({cues: []});
+  let track = null;
+  const wanted = fromEngine ? engine?.subtitleTracks?.[index] : null;
+  if (wanted) {
+    try { engine.subtitleTrack = index; } catch (_) {}
+    const started = Date.now();
+    while (!track && Date.now() - started < 2500) {
+      const tracks = [...(video.textTracks || [])];
+      track = tracks.find(candidate =>
+        (candidate.language || '') === (wanted.lang || wanted.language || '') &&
+        (candidate.label || '') === (wanted.name || wanted.label || '')) ||
+        tracks.find(candidate =>
+          (candidate.label || '') === (wanted.name || wanted.label || '')) ||
+        tracks[tracks.length - 1] || null;
+      if (!track) await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+  if (!track) track = (video.textTracks || [])[index] || null;
+  if (!track) return JSON.stringify({cues: [], label: '', language: ''});
+  const label = track.label || '';
+  const language = track.language || '';
+  let previous = track.mode;
+  try { track.mode = 'hidden'; } catch (_) {}
+  const started = Date.now();
+  while ((!track.cues || !track.cues.length) && Date.now() - started < 5000) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  const cues = [...(track.cues || [])].map(cue => ({
+    start: cue.startTime,
+    end: cue.endTime,
+    text: cue.text
+  }));
+  try {
+    track.mode = cues.length ? 'disabled' : previous;
+    if (cues.length && engine && 'subtitleDisplay' in engine) engine.subtitleDisplay = false;
+  } catch (_) {}
+  return JSON.stringify({label, language, cues});
+})())''' +
+    '($index,${fromEngine ? 'true' : 'false'})';
+
 const missAvAccountProbe = _missAvDocumentGuard +
     r'''
 const state=window.__picaMissAvDocumentState();
@@ -361,10 +430,11 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
     _missAvDocumentGuard +
     r'''((initialMuted,initialVolume) => {
   const controlsTimeout=15000;
-  window.__picaMissAvPlayer?.restoreUi?.();
   const documentState=window.__picaMissAvDocumentState();
-  if(documentState.pending || documentState.foreign || documentState.challenge || documentState.error)
+  if(documentState.pending || documentState.foreign || documentState.challenge || documentState.error){
+    window.__picaMissAvPlayer?.restoreUi?.();
     return JSON.stringify(documentState);
+  }
   const video=document.querySelector('video.player');
   let engine=window.hls;
   try{if(typeof hls!=='undefined')engine=hls;}catch{}
@@ -380,11 +450,11 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
     width:video.videoWidth,height:video.videoHeight});
   const existing=window.__picaMissAvPlayer;
   if(documentState.widget){
-    if(existing){existing.uiBlocked=true;existing.restoreSpeed?.();}
+    if(existing){existing.restoreUi?.();existing.uiBlocked=true;existing.restoreSpeed?.();}
     return JSON.stringify({widget:true,ready:false});
   }
   if(existing?.video===video){
-    existing.setupUi?.();
+    existing.syncUi?.() ?? existing.setupUi?.();
     const userVolume=existing.audioEdited?(video.muted?0:video.volume):undefined;
     existing.audioEdited=false;
     return JSON.stringify({...mediaState(),userVolume,error:existing.error||null});
@@ -451,10 +521,24 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
       attributes:true,attributeFilter:['src','data-sitekey']});
   }
   const setupUi=()=>{
-    state.restoreUi();
     const next=window.__picaMissAvDocumentState();
     state.uiBlocked=!!(next.pending || next.foreign || next.challenge || next.error || next.widget);
-    if(state.uiBlocked){state.restoreSpeed?.();return;}
+    if(state.uiBlocked){state.restoreUi();state.restoreSpeed?.();return;}
+    const currentHost=video.closest('.plyr')||video.parentElement||video;
+    const currentBar=currentHost?.querySelector?.('.plyr__controls');
+    if(state.uiReady && state.uiHost===currentHost && state.layoutStyle &&
+        state.layoutStyle.isConnected!==false && currentBar &&
+        currentBar.querySelector('[data-pica-progress-row]') &&
+        currentBar.querySelector('[data-pica-transport-row]')){
+      state.applyZoom();
+      if(!state.played && !state.suspended && (video.readyState>=2 || engine?.levels?.length)){
+        state.played=true;
+        const pending=video.play();pending?.catch(()=>{});
+      }
+      return;
+    }
+    state.setupCount=(state.setupCount||0)+1;
+    state.restoreUi();
     let controls=video.plyr || (window.player?.media===video?window.player:null);
     if(!controls && typeof Plyr==='function' && engine?.levels?.length){
       controls=window.player=new Plyr(video,{hideControls:false,settings:['quality','speed'],
@@ -508,9 +592,49 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
         state.showControls();
       }
       let press=null,hold=null,originalSpeed=null,lastTap=null,pinch=null;
+      let progressPress=null,progressHold=null;
       const pointers=new Map();
+      const isSeekEvent=e=>{
+        const t=e.target;
+        if(!t || typeof t.tagName!=='string')return false;
+        if(t.getAttribute?.('data-plyr')==='seek')return true;
+        return !!t.closest?.('.plyr__progress__container,.plyr__progress');
+      };
+      const clampTime=value=>{
+        const duration=Number.isFinite(video.duration)?video.duration:0;
+        return Math.max(0,Math.min(duration,value));
+      };
+      const formatSeekHint=seconds=>{
+        const total=Math.max(0,Math.floor(seconds));
+        const parts=[Math.floor(total/60)%60,total%60].map(n=>String(n).padStart(2,'0'));
+        if(total>=3600)parts.unshift(String(Math.floor(total/3600)));
+        return parts.join(':');
+      };
+      const seekHintNode=()=>{
+        if(host===video || !host.appendChild)return null;
+        let node=host.querySelector('[data-pica-seek-hint]');
+        if(!node){
+          node=document.createElement('output');
+          node.setAttribute('data-pica-seek-hint','');
+          node.setAttribute('aria-hidden','true');
+          host.appendChild(node);
+        }
+        return node;
+      };
+      const showSeekHint=target=>{
+        const node=seekHintNode();if(!node)return;
+        node.textContent=formatSeekHint(target);node.hidden=false;
+      };
+      const hideSeekHint=()=>{
+        const node=host.querySelector?.('[data-pica-seek-hint]');
+        if(node)node.hidden=true;
+      };
+      const clearProgress=()=>{
+        clearTimeout(progressHold);progressHold=null;progressPress=null;hideSeekHint();
+      };
       const restoreSpeed=()=>{
         clearTimeout(hold);hold=null;press=null;pinch=null;pointers.clear();lastTap=null;
+        clearProgress();
         if(originalSpeed!==null){video.playbackRate=originalSpeed;originalSpeed=null;}
       };
       state.restoreSpeed=restoreSpeed;
@@ -585,6 +709,24 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
       };
       const options={capture:true,passive:false};
       host.addEventListener('pointerdown',e=>{
+        if(!state.uiBlocked && isSeekEvent(e)){
+          consume(e);
+          clearTimeout(progressHold);progressHold=null;
+          const track=e.target.closest('.plyr__progress__container,.plyr__progress');
+          const rect=track?.getBoundingClientRect?.() || host.getBoundingClientRect?.() || video.getBoundingClientRect?.();
+          if(rect && rect.width>0){
+            progressPress={id:e.pointerId,x:e.clientX,
+              rect:{left:rect.left,width:rect.width},baseTime:video.currentTime||0,
+              moved:false,held:false,absolute:false,target:null};
+            host.setPointerCapture?.(e.pointerId);
+            clearTimeout(state.controlsTimer);
+            progressHold=setTimeout(()=>{
+              progressHold=null;
+              if(progressPress && !progressPress.moved)progressPress.held=true;
+            },450);
+          }
+          return;
+        }
         const zone=area(e);if(zone===null)return;
         consume(e);
         pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
@@ -595,19 +737,40 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
           const points=[...pointers.values()];
           const distance=Math.hypot(points[1].x-points[0].x,points[1].y-points[0].y);
           pinch={distance:Math.max(distance,1),zoom:Math.max(state.zoom,1.5)};
-          if(press)press.moved=true;
+          if(press){press.moved=true;press.held=false;press.holdTarget=null;press.holdMoved=false;}
+          hideSeekHint();
           return;
         }
         if(press){restoreSpeed();pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});return;}
         press={id:e.pointerId,zone,x:e.clientX,y:e.clientY,moved:false,held:false,
-          panX:state.panX,panY:state.panY};
+          panX:state.panX,panY:state.panY,holdBaseTime:null,holdMoved:false,holdTarget:null};
         if(zone!==1 && zone!=='center' && zone!=='zoom')hold=setTimeout(()=>{
           hold=null;if(!press || press.moved)return;
           press.held=true;lastTap=null;
+          press.holdBaseTime=video.currentTime||0;
+          press.holdMoved=false;press.holdTarget=null;
           originalSpeed=video.playbackRate;video.playbackRate=2;
         },450);
       },options);
       host.addEventListener('pointermove',e=>{
+        if(progressPress && progressPress.id===e.pointerId){
+          consume(e);
+          const dx=e.clientX-progressPress.x;
+          if(Math.abs(dx)>8){
+            progressPress.moved=true;
+            if(!progressPress.held){progressPress.absolute=true;clearTimeout(progressHold);progressHold=null;}
+          }
+          const duration=Number.isFinite(video.duration)?video.duration:0;
+          if(duration<=0 || progressPress.rect.width<=0)return;
+          let target=null;
+          if(progressPress.held && progressPress.moved){
+            target=clampTime(progressPress.baseTime + dx/progressPress.rect.width*duration);
+          }else if(progressPress.absolute){
+            target=clampTime((e.clientX-progressPress.rect.left)/progressPress.rect.width*duration);
+          }
+          if(target!==null){progressPress.target=target;showSeekHint(target);}
+          return;
+        }
         if(!pointers.has(e.pointerId))return;
         consume(e);
         pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
@@ -625,15 +788,52 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
         }
         if(!press || press.id!==e.pointerId)return;
         if(Math.hypot(e.clientX-press.x,e.clientY-press.y)>12){
-          press.moved=true;clearTimeout(hold);hold=null;lastTap=null;
-          if(originalSpeed!==null){video.playbackRate=originalSpeed;originalSpeed=null;}
+          press.moved=true;lastTap=null;
+          if(!press.held){
+            clearTimeout(hold);hold=null;
+            if(originalSpeed!==null){video.playbackRate=originalSpeed;originalSpeed=null;}
+          }
         }
-        if(press.moved && state.zoom>1 && !press.held){
+        if(press.held){
+          const dx=e.clientX-press.x;
+          if(Math.abs(dx)>8){
+            const rect=host.getBoundingClientRect?.()||video.getBoundingClientRect();
+            const duration=Number.isFinite(video.duration)?video.duration:0;
+            if(rect && rect.width>0 && duration>0){
+              const target=clampTime((press.holdBaseTime ?? video.currentTime) + dx/rect.width*duration);
+              press.holdMoved=true;press.holdTarget=target;showSeekHint(target);
+            }
+          }
+          return;
+        }
+        if(press.moved && state.zoom>1){
           state.panX=press.panX+e.clientX-press.x;state.panY=press.panY+e.clientY-press.y;
           state.applyZoom();
         }
       },options);
       host.addEventListener('pointerup',e=>{
+        if(progressPress && progressPress.id===e.pointerId){
+          consume(e);
+          const completedPress=progressPress;
+          clearTimeout(progressHold);progressHold=null;progressPress=null;
+          const duration=Number.isFinite(video.duration)?video.duration:0;
+          if(duration>0 && completedPress.rect.width>0){
+            const dx=e.clientX-completedPress.x;
+            let target=null;
+            if(completedPress.held){
+              if(Math.abs(dx)>8)target=clampTime(completedPress.baseTime + dx/completedPress.rect.width*duration);
+            }else{
+              target=clampTime((e.clientX-completedPress.rect.left)/completedPress.rect.width*duration);
+            }
+            if(target!==null && Math.abs(target-(video.currentTime||0))>0.05){
+              video.currentTime=target;
+              state.seekRevision=(state.seekRevision||0)+1;
+            }
+          }
+          hideSeekHint();
+          state.showControls?.();
+          return;
+        }
         if(!pointers.has(e.pointerId))return;
         consume(e);
         pointers.delete(e.pointerId);
@@ -648,6 +848,14 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
         if(!press || press.id!==e.pointerId)return;
         const completed=press;
         clearTimeout(hold);hold=null;press=null;
+        if(completed.held){
+          const target=completed.holdTarget;
+          if(target!==null && target!==undefined && Math.abs(target-(video.currentTime||0))>0.05){
+            video.currentTime=target;
+            state.seekRevision=(state.seekRevision||0)+1;
+          }
+          hideSeekHint();
+        }
         if(originalSpeed!==null){video.playbackRate=originalSpeed;originalSpeed=null;}
         if(!completed.held && !completed.moved &&
             (completed.zone==='play-button' || area(e)===completed.zone))
@@ -655,9 +863,10 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
       },options);
       host.addEventListener('pointercancel',restoreSpeed,options);
       host.addEventListener('lostpointercapture',e=>{
-        if(e.target===host && pointers.has(e.pointerId))restoreSpeed();
+        if(e.target===host && (pointers.has(e.pointerId) || progressPress?.id===e.pointerId))restoreSpeed();
       },options);
       for(const event of ['click','dblclick','contextmenu'])host.addEventListener(event,e=>{
+        if(!state.uiBlocked && isSeekEvent(e)){consume(e);return;}
         if(!state.uiBlocked && e.target?.closest?.('.plyr__control--overlaid')){
           consume(e);
           if(event==='click' && (!state.overlayTap || Date.now()-state.overlayTap>350)){
@@ -726,7 +935,7 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
       '.plyr__controls .plyr__volume input[type=range]{min-width:0!important;display:block!important;width:100%!important;flex:1 1 0!important;margin-left:4px!important}'+
       '.plyr__controls [data-pica-transport-row]>[data-pica-seek],.plyr__controls [data-pica-transport-row]>[data-plyr="play"],.plyr__controls [data-pica-transport-row]>[data-plyr="rewind"],.plyr__controls [data-pica-transport-row]>[data-plyr="fast-forward"]{box-sizing:border-box!important;width:34px!important;min-width:34px!important;flex:0 0 34px!important;margin:0!important}.plyr__controls .plyr__time{margin:0 4px!important}'+
       '.plyr[data-pica-controls="hidden"] .plyr__controls{opacity:0!important;pointer-events:none!important}'+
-      '[data-pica-zoom]{position:absolute!important;top:16px!important;left:50%!important;transform:translateX(-50%)!important;z-index:4!important;pointer-events:none!important;color:#fff!important;background:rgba(0,0,0,.75)!important;border:1px solid rgba(255,255,255,.25)!important;border-radius:4px!important;padding:4px 8px!important;font-size:14px!important;line-height:20px!important;font-weight:600!important;font-variant-numeric:tabular-nums;white-space:nowrap!important}[data-pica-zoom][hidden]{display:none!important}'+
+      '[data-pica-zoom],[data-pica-seek-hint]{position:absolute!important;top:16px!important;left:50%!important;transform:translateX(-50%)!important;z-index:4!important;pointer-events:none!important;color:#fff!important;background:rgba(0,0,0,.75)!important;border:1px solid rgba(255,255,255,.25)!important;border-radius:4px!important;padding:4px 8px!important;font-size:14px!important;line-height:20px!important;font-weight:600!important;font-variant-numeric:tabular-nums;white-space:nowrap!important}[data-pica-zoom][hidden],[data-pica-seek-hint][hidden]{display:none!important}'+
       '@media(max-width:480px){.plyr__controls{padding:10px 8px!important;gap:5px!important}.plyr__controls .plyr__control{padding:7px!important}.plyr__controls .plyr__control svg{width:18px;height:18px}.plyr__controls>[data-pica-progress-row]{gap:4px!important}.plyr__controls [data-pica-transport-row]>.plyr__volume{max-width:94px!important;flex-basis:94px!important}.plyr__controls .plyr__time{font-size:12px!important}}'+
       '@media(max-width:340px){.plyr__controls{gap:3px!important;padding-left:4px!important;padding-right:4px!important}.plyr__controls [data-pica-transport-row]>.plyr__volume{max-width:82px!important;flex-basis:82px!important;margin-left:4px!important}.plyr__controls [data-pica-progress-row]>.plyr__progress__container,.plyr__controls [data-pica-progress-row]>.plyr__progress{min-width:110px!important}.plyr__controls .plyr__time{font-size:10px!important;margin-left:2px!important;margin-right:2px!important}.plyr__controls [data-pica-transport-row]>[data-pica-seek],.plyr__controls [data-pica-transport-row]>[data-plyr="play"],.plyr__controls [data-pica-transport-row]>[data-plyr="rewind"],.plyr__controls [data-pica-transport-row]>[data-plyr="fast-forward"]{width:30px!important;min-width:30px!important;flex-basis:30px!important}}';
     document.head.appendChild(style);
@@ -791,6 +1000,25 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
     }
   };
   state.setupUi=setupUi;
+  state.syncUi=()=>{
+    const next=window.__picaMissAvDocumentState();
+    state.uiBlocked=!!(next.pending || next.foreign || next.challenge || next.error || next.widget);
+    if(state.uiBlocked){state.restoreUi();state.restoreSpeed?.();return;}
+    const currentHost=video.closest('.plyr')||video.parentElement||video;
+    const currentBar=currentHost?.querySelector?.('.plyr__controls');
+    if(state.uiReady && state.uiHost===currentHost && state.layoutStyle &&
+        state.layoutStyle.isConnected!==false && currentBar &&
+        currentBar.querySelector('[data-pica-progress-row]') &&
+        currentBar.querySelector('[data-pica-transport-row]')){
+      state.applyZoom();
+      if(!state.played && !state.suspended && (video.readyState>=2 || engine?.levels?.length)){
+        state.played=true;
+        const pending=video.play();pending?.catch(()=>{});
+      }
+      return;
+    }
+    setupUi();
+  };
   video.addEventListener('error',()=>{state.error='Media playback failed';});
   video.addEventListener('loadedmetadata',setupUi,{once:true});
   try{

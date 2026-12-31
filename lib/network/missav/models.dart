@@ -127,7 +127,7 @@ class MissAvCatalog {
   final String? nextUrl;
 }
 
-class MissAvVideo {
+class MissAvVideo with HistoryMixin {
   const MissAvVideo(
       {required this.brief,
       required this.url,
@@ -145,6 +145,17 @@ class MissAvVideo {
   final String releaseDate;
   final List<MissAvLink> links;
   final List<MissAvVideoBrief> recommendations;
+
+  @override
+  String get title => brief.title;
+  @override
+  String? get subTitle => brief.info;
+  @override
+  String get cover => brief.cover;
+  @override
+  String get target => brief.target;
+  @override
+  HistoryType get historyType => const HistoryType(missavSourceId);
 
   Map<String, dynamic> toJson() => {
         'brief': brief.toJson(),

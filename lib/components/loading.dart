@@ -152,6 +152,7 @@ class _NetworkErrorState extends State<NetworkError> {
         ? '需要进行Cloudflare验证'.tl
         : presentation.action == SourceFailureAction.wait ||
                 presentation.action == SourceFailureAction.verify ||
+                presentation.overrideDetail ||
                 (presentation.fallbackExhausted &&
                     widget.message.contains('fallbackExhausted'))
             ? presentation.message
@@ -183,8 +184,16 @@ class _NetworkErrorState extends State<NetworkError> {
             const SizedBox(
               height: 4,
             ),
+          // Explicit manual retry must not be silently swallowed by a stale
+          // circuit cooldown (for example right after switching proxy).
           if (widget.retry != null && cfe == null)
-            FilledButton(onPressed: widget.retry, child: Text('重试'.tl)),
+            FilledButton(
+              onPressed: () {
+                SourceNetworkPolicy.instance.resetCircuits();
+                widget.retry!.call();
+              },
+              child: Text('重试'.tl),
+            ),
           if (cfe != null)
             FilledButton(
               key: const Key('cloudflare-inline-verify'),
@@ -252,6 +261,7 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
 
   void retry() {
     if (!mounted) return;
+    SourceNetworkPolicy.instance.resetCircuits();
     setState(() {
       isLoading = true;
       error = null;

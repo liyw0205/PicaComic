@@ -10,6 +10,7 @@ import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/rule34video/models.dart';
 import 'package:pica_comic/network/rule34video/rule34video_network.dart';
 import 'package:pica_comic/pages/rule34video/browse_page.dart';
+import 'package:pica_comic/pages/video_browse_shell.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 R34VideoBrief _video(int id, [String? title]) => R34VideoBrief(
@@ -104,6 +105,7 @@ void main() {
       return Res([_video(1), _video(2)], subData: 2);
     };
     await open(tester);
+    expect(find.byType(VideoBrowseShell<R34VideoBrief>), findsOneWidget);
     await tester.tap(find.byKey(const Key('r34-load-more')));
     await tester.pumpAndSettle();
     expect(find.text('Video 1'), findsOneWidget);
@@ -396,10 +398,14 @@ void main() {
           picture.dispose();
         }
       });
-      PaintingBinding.instance.imageCache.putIfAbsent(
-          const CachedImageProvider(url),
-          () => OneFrameImageStreamCompleter(
-              Future.value(ImageInfo(image: image!))));
+      for (var w = 64; w <= 1600; w += 64) {
+        final key = ResizeImage(CachedImageProvider(url),
+            width: w, policy: ResizeImagePolicy.fit);
+        PaintingBinding.instance.imageCache.putIfAbsent(
+            key,
+            () => OneFrameImageStreamCompleter(
+                Future.value(ImageInfo(image: image!.clone()))));
+      }
       network.listLoader = (_, __) async => const Res([
             R34VideoBrief(
                 title: 'Video cover',
@@ -423,11 +429,18 @@ void main() {
           .toList();
       expect(coverImages, isNotEmpty);
       expect(coverImages.every((image) => image.fit == BoxFit.cover), isTrue);
+      // VideoCover must decode at slot width (ResizeImage) rather than decoding
+      // full-resolution covers into the bounded memory cache.
+      expect(coverImages.every((image) => image.image is ResizeImage), isTrue);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       PaintingBinding.instance.imageCache
         ..clear()
         ..clearLiveImages();
+      // Drain any background retry timers triggered by eviction during teardown.
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(seconds: 30));
+      }
     });
   }
 }

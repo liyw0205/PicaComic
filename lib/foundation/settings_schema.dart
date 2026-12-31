@@ -81,6 +81,10 @@ class SettingsSchema {
       iwaraEnabledSettingIndex,
       mcpDebugSettingIndex,
       mcpDebugLanSettingIndex,
+      subtitleSitesEnabledSettingIndex,
+      subtitleSiteSubtitleCatSettingIndex,
+      subtitleSiteAiyi1SettingIndex,
+      subtitleSiteJavzimuSettingIndex,
       ReaderSettingsData.statusIndex,
     ]) {
       range(i, 0, 1);

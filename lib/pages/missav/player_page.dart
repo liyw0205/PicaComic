@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/page_translation/translation_provider.dart';
 import 'package:pica_comic/foundation/video_player_preferences.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -17,6 +19,11 @@ import 'package:pica_comic/network/missav/models.dart';
 import 'package:pica_comic/network/missav/parser.dart';
 import 'package:pica_comic/network/missav/playback_store.dart';
 import 'package:pica_comic/network/missav/subtitle.dart';
+import 'package:pica_comic/network/missav/subtitle_cache.dart';
+import 'package:pica_comic/network/missav/subtitle_source.dart';
+import 'package:pica_comic/network/missav/subtitle_sites.dart';
+import 'package:pica_comic/network/missav/subtitle_sites_ui.dart';
+import 'package:pica_comic/network/missav/subtitle_translation.dart';
 import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/tools/keep_screen_on.dart';
 
@@ -133,6 +140,21 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   MissAvSubtitle? _subtitle;
   bool _subtitleReading = false;
   int _subtitleOffsetMs = 0, _subtitleFontSize = 24, _subtitleTimeMs = 0;
+  MissAvSubtitleCache? _subtitleCache;
+  final MissAvSubtitleSource _subtitleSource = MissAvSubtitleSource();
+  final SubtitleSiteSearchService _subtitleSites = SubtitleSiteSearchService();
+  bool _subtitleAutoAttempted = false;
+  bool _subtitleFetching = false;
+  bool _subtitleTranslating = false;
+  bool _subtitleTranslated = false;
+  bool _subtitleTranslationFailed = false;
+  String? _subtitleLanguage;
+  List<MissAvSubtitleCue>? _subtitleOriginal;
+  String? _subtitleTranslationDigest;
+  String? _subtitleTranslationTarget;
+  CancelToken? _subtitleRequests;
+  Future<void> _subtitleSave = Future<void>.value();
+  int _subtitleJob = 0;
   DateTime _lastCheckpoint = DateTime.fromMillisecondsSinceEpoch(0);
   final Object _screenLease = Object();
   static Object? _screenLeaseOwner;
@@ -153,6 +175,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     WidgetsBinding.instance.addObserver(this);
     _network.source?.requestEpoch.addListener(_sourceChanged);
     MissAvNetwork.sessionChanges.addListener(_sessionChanged);
+    _subtitleCache = MissAvSubtitleCache.forAppData();
     final source = _network.source;
     if (source != null) {
       _playback = MissAvPlaybackStore(source);
@@ -329,8 +352,8 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     try {
       final file = await openFile(acceptedTypeGroups: const [
         XTypeGroup(
-            label: 'SRT / WebVTT',
-            extensions: ['srt', 'vtt'],
+            label: 'SRT / WebVTT / ASS',
+            extensions: ['srt', 'vtt', 'ass', 'ssa'],
             uniformTypeIdentifiers: ['public.text'])
       ]);
       if (file == null ||
@@ -346,12 +369,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       final subtitle =
           MissAvSubtitle.parse(await file.readAsBytes(), file.name);
       if (!mounted || run != _generation || !_network.available) return;
-      setState(() {
-        _subtitle = subtitle;
-      });
-      _subtitlePoll?.cancel();
-      _subtitlePoll = Timer.periodic(const Duration(milliseconds: 250),
-          (_) => unawaited(_readSubtitleTime()));
+      _applySubtitleTrack(subtitle);
     } on FormatException catch (error) {
       if (mounted) showToast(message: error.message);
     } catch (_) {
@@ -364,8 +382,25 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       case 'load':
         unawaited(_pickSubtitle());
         break;
+      case 'online':
+        unawaited(_loadOnlineSubtitleManually());
+        break;
+      case 'sites':
+        unawaited(_pickFromSubtitleSites());
+        break;
+      case 'translate':
+        unawaited(_startSubtitleTranslation());
+        break;
       case 'clear':
+        _cancelSubtitleWork();
         _subtitlePoll?.cancel();
+        _subtitleOriginal = null;
+        _subtitleLanguage = null;
+        _subtitleTranslated = false;
+        _subtitleTranslationFailed = false;
+        _subtitleTranslationDigest = null;
+        _subtitleTranslationTarget = null;
+        _deleteSubtitleCache();
         setState(() => _subtitle = null);
         break;
       case 'offset_back':
@@ -447,6 +482,329 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     final previous = _activeSubtitleText;
     _subtitleTimeMs = position;
     if (_activeSubtitleText != previous) setState(() {});
+  }
+
+  String get _subtitleCacheKey => 'missav:${widget.video.brief.id}';
+
+  void _startSubtitlePoll() {
+    _subtitlePoll?.cancel();
+    _subtitlePoll = Timer.periodic(const Duration(milliseconds: 250),
+        (_) => unawaited(_readSubtitleTime()));
+  }
+
+  void _cancelSubtitleWork() {
+    _subtitleJob++;
+    _subtitleRequests?.cancel('subtitle changed');
+    _subtitleRequests = null;
+    _subtitleTranslating = false;
+  }
+
+  void _applySubtitleTrack(MissAvSubtitle subtitle, {String? language}) {
+    _cancelSubtitleWork();
+    _subtitle = subtitle;
+    _subtitleLanguage = language;
+    _subtitleOriginal = List<MissAvSubtitleCue>.of(subtitle.cues);
+    _subtitleTranslated = false;
+    _subtitleTranslationFailed = false;
+    _subtitleTranslationDigest = null;
+    _subtitleTranslationTarget = null;
+    _startSubtitlePoll();
+    if (mounted) setState(() {});
+    _persistSubtitle();
+    unawaited(_startSubtitleTranslation());
+  }
+
+  void _deleteSubtitleCache() {
+    final cache = _subtitleCache;
+    if (cache == null) return;
+    final key = _subtitleCacheKey;
+    _subtitleSave = _subtitleSave.then((_) async {
+      try {
+        await cache.delete(key);
+      } catch (_) {}
+    });
+  }
+
+  void _persistSubtitle() {
+    final cache = _subtitleCache;
+    final subtitle = _subtitle;
+    final original = _subtitleOriginal;
+    if (cache == null || subtitle == null || original == null) return;
+    final record = MissAvSubtitleCacheRecord(
+      name: subtitle.name,
+      language: _subtitleLanguage,
+      original: original,
+      translated: _subtitleTranslated ? subtitle.cues : null,
+      translationDigest: _subtitleTranslated ? _subtitleTranslationDigest : null,
+      translationTarget: _subtitleTranslated ? _subtitleTranslationTarget : null,
+      updatedAt: DateTime.now(),
+    );
+    final key = _subtitleCacheKey;
+    _subtitleSave = _subtitleSave.then((_) async {
+      try {
+        await cache.save(key, record);
+      } catch (_) {
+        // Caching is best-effort; playback still has the subtitle in memory.
+      }
+    });
+  }
+
+  void _restoreCachedSubtitle(
+      MissAvSubtitleCacheRecord record, TranslationConfig? config) {
+    _cancelSubtitleWork();
+    var cues = record.original;
+    var translated = false;
+    String? digest;
+    String? target;
+    if (config != null && config.valid && record.translated != null) {
+      final currentDigest = subtitleTranslationDigest(config);
+      if (record.matchesTranslation(currentDigest, config.target)) {
+        cues = record.translated!;
+        translated = true;
+        digest = currentDigest;
+        target = config.target;
+      }
+    }
+    _subtitle = MissAvSubtitle(record.name, List.unmodifiable(cues));
+    _subtitleLanguage = record.language;
+    _subtitleOriginal = record.original;
+    _subtitleTranslated = translated;
+    _subtitleTranslationFailed = false;
+    _subtitleTranslationDigest = digest;
+    _subtitleTranslationTarget = target;
+    _startSubtitlePoll();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _startSubtitleTranslation({TranslationConfig? config}) async {
+    if (_subtitle == null ||
+        _subtitleOriginal == null ||
+        _subtitleTranslated ||
+        _subtitleTranslating ||
+        _subtitleCache == null) {
+      return;
+    }
+    final job = ++_subtitleJob;
+    _subtitleRequests?.cancel('subtitle translation replaced');
+    final token = CancelToken();
+    _subtitleRequests = token;
+    final subtitle = _subtitle!;
+    final original = _subtitleOriginal!;
+    final language = _subtitleLanguage;
+    TranslationConfig? resolved = config;
+    if (resolved == null) {
+      try {
+        resolved = await TranslationConfig.load();
+      } catch (_) {
+        resolved = null;
+      }
+    }
+    if (!mounted ||
+        job != _subtitleJob ||
+        token.isCancelled ||
+        !_current(_generation)) {
+      return;
+    }
+    if (resolved == null || !resolved.valid) return;
+    if (subtitleLanguageMatchesTarget(language, subtitle.name, resolved.target)) {
+      return;
+    }
+    final digest = subtitleTranslationDigest(resolved);
+    setState(() {
+      _subtitleTranslating = true;
+      _subtitleTranslationFailed = false;
+    });
+    try {
+      final cues = await translateMissAvSubtitle(
+          cues: original, config: resolved, cancelToken: token);
+      if (!mounted ||
+          job != _subtitleJob ||
+          token.isCancelled ||
+          !_current(_generation)) {
+        return;
+      }
+      setState(() {
+        _subtitle = MissAvSubtitle(subtitle.name, List.unmodifiable(cues));
+        _subtitleTranslated = true;
+        _subtitleTranslating = false;
+        _subtitleTranslationDigest = digest;
+        _subtitleTranslationTarget = resolved!.target;
+      });
+      _persistSubtitle();
+      Log.info('MissAV', 'Subtitle translated: ${original.length} cues');
+    } on TranslationError {
+      if (!mounted || job != _subtitleJob || token.isCancelled) return;
+      setState(() {
+        _subtitleTranslating = false;
+        _subtitleTranslationFailed = true;
+      });
+      Log.warning('MissAV', 'Subtitle translation failed');
+    } catch (_) {
+      if (!mounted || job != _subtitleJob || token.isCancelled) return;
+      setState(() {
+        _subtitleTranslating = false;
+        _subtitleTranslationFailed = true;
+      });
+      Log.warning('MissAV', 'Subtitle translation failed');
+    }
+  }
+
+  Future<void> _autoLoadSubtitle() async {
+    if (_subtitleAutoAttempted || !_ready || !_current(_generation)) return;
+    _subtitleAutoAttempted = true;
+    final cache = _subtitleCache;
+    if (cache == null) return;
+    final run = _generation;
+    final job = _subtitleJob;
+    TranslationConfig? config;
+    try {
+      config = await TranslationConfig.load();
+    } catch (_) {
+      config = null;
+    }
+    if (!mounted ||
+        run != _generation ||
+        job != _subtitleJob ||
+        _subtitle != null) {
+      return;
+    }
+    MissAvSubtitleCacheRecord? record;
+    try {
+      record = await cache.load(_subtitleCacheKey);
+    } catch (_) {
+      record = null;
+    }
+    if (!mounted ||
+        run != _generation ||
+        job != _subtitleJob ||
+        !_current(run) ||
+        _subtitle != null) {
+      return;
+    }
+    if (record != null) {
+      _restoreCachedSubtitle(record, config);
+      unawaited(_startSubtitleTranslation(config: config));
+      return;
+    }
+    final fetched = await _fetchOnlineSubtitle(config?.target, run);
+    if (!mounted ||
+        run != _generation ||
+        job != _subtitleJob ||
+        _subtitle != null) {
+      return;
+    }
+    if (fetched != null) {
+      _applySubtitleTrack(fetched.subtitle, language: fetched.language);
+    }
+  }
+
+  Future<MissAvSubtitleFetchResult?> _fetchOnlineSubtitle(
+      String? target, int run) async {
+    final controller = _controller;
+    if (controller != null) {
+      try {
+        final trackState = decodeMissAvSnapshot(await controller
+            .evaluateJavascript(source: missAvPlayerSubtitleTracks)
+            .timeout(const Duration(seconds: 3)));
+        final tracks = trackState?['tracks'];
+        if (tracks is List) {
+          final choice = pickMissAvSubtitleTrack(tracks, target: target);
+          if (choice != null) {
+            final raw = decodeMissAvSnapshot(await controller
+                .evaluateJavascript(source: missAvReadSubtitleTrack(choice.index,
+                    fromEngine: choice.fromEngine))
+                .timeout(const Duration(seconds: 8)));
+            if (raw != null && _current(run)) {
+              final rawCues = raw['cues'];
+              if (rawCues is List) {
+                final rawLabel = raw['label'];
+                final rawLanguage = raw['language'];
+                final label = rawLabel is String && rawLabel.trim().isNotEmpty
+                    ? rawLabel.trim()
+                    : choice.label;
+                final language =
+                    rawLanguage is String && rawLanguage.trim().isNotEmpty
+                        ? rawLanguage
+                        : choice.language;
+                final subtitle = MissAvSubtitle.fromSeconds(
+                    label.isEmpty ? '在线字幕' : label, rawCues);
+                if (subtitle != null) {
+                  return MissAvSubtitleFetchResult(subtitle, language);
+                }
+              }
+            }
+          }
+        }
+      } catch (_) {
+        // Fall through to the getav fallback.
+      }
+    }
+    if (!_current(run)) return null;
+    final token = CancelToken();
+    _subtitleRequests = token;
+    try {
+      final getav = await _subtitleSource.fetchFromGetav(widget.video.brief.id,
+          target: target, cancelToken: token);
+      if (getav != null || token.isCancelled || !_current(run)) return getav;
+    } catch (_) {
+      if (token.isCancelled || !_current(run)) return null;
+    }
+    // Site-owned subtitles (HLS / getav) did not yield a subtitle; fall back to
+    // enabled third-party subtitle sites. Non-target languages are translated
+    // afterwards by _startSubtitleTranslation using the existing AI config.
+    if (!SubtitleSiteSettings.fromAppData().anySiteEnabled) return null;
+    try {
+      return await _subtitleSites.fetchBest(
+          missAvSubtitleCode(widget.video.brief.id),
+          title: widget.video.brief.title,
+          target: target,
+          cancelToken: token);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _loadOnlineSubtitleManually() async {
+    if (_subtitleFetching) return;
+    _cancelSubtitleWork();
+    final run = _generation;
+    TranslationConfig? config;
+    try {
+      config = await TranslationConfig.load();
+    } catch (_) {
+      config = null;
+    }
+    if (!mounted || run != _generation) return;
+    final job = _subtitleJob;
+    setState(() => _subtitleFetching = true);
+    try {
+      final fetched = await _fetchOnlineSubtitle(config?.target, run);
+      if (!mounted || run != _generation || job != _subtitleJob) return;
+      if (fetched == null) {
+        showToast(message: '未找到在线字幕');
+        return;
+      }
+      _applySubtitleTrack(fetched.subtitle, language: fetched.language);
+    } finally {
+      if (mounted && run == _generation) {
+        setState(() => _subtitleFetching = false);
+      }
+    }
+  }
+
+  Future<void> _pickFromSubtitleSites() async {
+    final run = _generation;
+    String? target;
+    try {
+      target = (await TranslationConfig.load())?.target;
+    } catch (_) {}
+    if (!mounted || run != _generation) return;
+    final fetched = await showSubtitleSitePicker(context,
+        code: missAvSubtitleCode(widget.video.brief.id),
+        title: widget.video.brief.title,
+        target: target);
+    if (!mounted || run != _generation || fetched == null) return;
+    _applySubtitleTrack(fetched.subtitle, language: fetched.language);
   }
 
   void _cycleSpeed() {
@@ -580,6 +938,40 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
                 leading: const Icon(Icons.folder_open),
                 title: Text(_subtitle?.name ?? '加载本地字幕',
                     maxLines: 2, overflow: TextOverflow.ellipsis))),
+        PopupMenuItem(
+            value: 'online',
+            enabled: !_subtitleFetching,
+            child: ListTile(
+                leading: const Icon(Icons.cloud_download_outlined),
+                title: Text(_subtitleFetching ? '正在加载在线字幕…' : '加载在线字幕',
+                    maxLines: 2, overflow: TextOverflow.ellipsis))),
+        PopupMenuItem(
+            value: 'sites',
+            enabled: !_subtitleFetching,
+            child: const ListTile(
+                leading: Icon(Icons.manage_search_outlined),
+                title: Text('从字幕站选择字幕', maxLines: 2, overflow: TextOverflow.ellipsis))),
+        if (_subtitle != null && !_subtitleTranslated)
+          PopupMenuItem(
+              value: 'translate',
+              enabled: !_subtitleTranslating,
+              child: ListTile(
+                  leading: const Icon(Icons.translate),
+                  title: Text(
+                      _subtitleTranslating
+                          ? '正在 AI 翻译字幕…'
+                          : _subtitleTranslationFailed
+                              ? 'AI 翻译失败，重试'
+                              : 'AI 翻译字幕',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis))),
+        if (_subtitle != null && _subtitleTranslated)
+          const PopupMenuItem(
+              enabled: false,
+              value: 'translated',
+              child: ListTile(
+                  leading: Icon(Icons.translate),
+                  title: Text('字幕已由 AI 翻译'))),
         if (_subtitle != null) ...[
           PopupMenuItem(
               value: 'offset_back',
@@ -741,6 +1133,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     _qualities = const [];
     _subtitleTimeMs = 0;
     _subtitleReading = false;
+    if (_subtitle == null) _subtitleAutoAttempted = false;
     Log.info('MissAV', 'Player attached: ${widget.video.brief.id}');
     _documentGate = MissAvDocumentGate();
     _poll?.cancel();
@@ -804,6 +1197,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
           setState(() => _ready = true);
         }
       }
+      if (_ready) unawaited(_autoLoadSubtitle());
       final qualities = (result?['qualities'] as List?)
           ?.whereType<num>()
           .map((value) => value.toInt())
@@ -925,6 +1319,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     unawaited(_saveAndPause());
     ++_generation;
     _poll?.cancel();
+    _cancelSubtitleWork();
     setState(() {
       _error = null;
       _ready = false;
@@ -932,6 +1327,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
       _playingLogged = false;
       _controller = null;
       _browserPrepared = false;
+      _subtitleAutoAttempted = false;
       ++_webviewKey;
     });
     unawaited(_prepareBrowser());
@@ -942,6 +1338,7 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     ++_generation;
     _poll?.cancel();
     _subtitlePoll?.cancel();
+    _cancelSubtitleWork();
     unawaited(_saveAndPause());
     _releaseScreenLease();
     _network.source?.requestEpoch.removeListener(_sourceChanged);

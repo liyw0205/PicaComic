@@ -212,6 +212,68 @@ void main() {
   });
 
   playerTest(
+      'progress bar tap seeks absolutely while long press drags from current position',
+      (tester) async {
+    await open(tester);
+    final sliderFinder = find.byKey(const Key('r34-seek'));
+    final rect = tester.getRect(sliderFinder);
+    await playback.seekTo(const Duration(seconds: 60));
+    await tester.pump();
+    var before = platform.seeks.length;
+    await tester.tapAt(Offset(rect.left + rect.width * 0.25, rect.center.dy));
+    await tester.pump();
+    await waitFor(() => platform.seeks.length > before);
+    expect(platform.seeks.last.$2.inSeconds, closeTo(30, 1));
+
+    await playback.seekTo(const Duration(seconds: 60));
+    await tester.pump();
+    before = platform.seeks.length;
+    final gesture = await tester.startGesture(
+        Offset(rect.left + rect.width * 0.8, rect.center.dy));
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(platform.seeks.length, before,
+        reason: 'holding the bar must not jump to the pressed position');
+    expect(tester.widget<Slider>(sliderFinder).value, closeTo(60000, 500));
+    await gesture.moveBy(Offset(rect.width * 0.2, 0));
+    await tester.pump();
+    expect(tester.widget<Slider>(sliderFinder).value, closeTo(84000, 2000));
+    await gesture.up();
+    await tester.pump();
+    await waitFor(() => platform.seeks.length > before);
+    expect(platform.seeks.last.$2.inSeconds, closeTo(84, 2));
+    expect(tester.widget<Slider>(sliderFinder).value, closeTo(84000, 2000));
+  });
+
+  playerTest(
+      'long press speed scrubs from the held position and restores the speed',
+      (tester) async {
+    await open(tester);
+    await playback.seekTo(const Duration(seconds: 60));
+    await tester.pump();
+    final surface = tester.getRect(find.byKey(const Key('r34-video-gestures')));
+    final seeksBefore = platform.seeks.length;
+    final speedsBefore = platform.speeds.length;
+    final gesture = await tester.startGesture(
+        Offset(surface.left + 20, surface.center.dy));
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(platform.speeds.last.$2, 2);
+    await gesture.moveBy(Offset(surface.width * 0.25, 0));
+    await tester.pump();
+    expect(tester.widget<Slider>(find.byKey(const Key('r34-seek'))).value,
+        closeTo(90000, 2500));
+    await gesture.up();
+    await tester.pump();
+    await waitFor(() => platform.seeks.length > seeksBefore);
+    expect(platform.seeks.last.$2.inSeconds, closeTo(90, 2));
+    await waitFor(() => platform.speeds.length > speedsBefore + 1);
+    expect(platform.speeds.last.$2, closeTo(1, 0.01));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2.0x'), findsNothing);
+  });
+
+  playerTest(
       'menu mute and speed survive reopening, unmute restores the slider',
       (tester) async {
     await open(tester);
