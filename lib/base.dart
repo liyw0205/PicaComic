@@ -419,43 +419,106 @@ class Appdata {
     return values.join(',');
   }
 
+  /// Unique per write. Two writers must never share a temporary file name:
+  /// a cold start can overlap with the previous process that is still saving,
+  /// and with a fixed name one writer renames or deletes the other's pending
+  /// file, so the loser failed with `PathNotFoundException` and the app showed
+  /// a startup error that only went away on 重试.
+  static int _settingsTempSequence = 0;
+  static bool _staleSettingsTempsChecked = false;
+
   Future<void> _writeSettingsAtomically(List<String> snapshot) async {
     final settingsFile = File("${App.dataPath}/settings");
-    final tempFile = File("${settingsFile.path}.tmp");
+    final tempFile =
+        File("${settingsFile.path}.tmp.$pid.${_settingsTempSequence++}");
     final backupFile = File("${settingsFile.path}.bak");
     await settingsFile.parent.create(recursive: true);
     try {
-      final sink = tempFile.openWrite();
-      try {
-        sink.write(jsonEncode(snapshot));
-        await sink.flush();
-      } finally {
-        await sink.close();
+      Object? lastError;
+      StackTrace? lastStackTrace;
+      // A cleanup from another process can still remove the pending file
+      // between the write and the rename. Rewriting once is enough, so the
+      // user no longer has to press 重试.
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          await _replaceSettingsFromTemp(
+              settingsFile, tempFile, backupFile, snapshot);
+          return;
+        } catch (error, stack) {
+          lastError = error;
+          lastStackTrace = stack;
+        }
       }
-
-      // Keep the last known-good file until the complete replacement is
-      // ready. A failed write therefore leaves both the original and backup
-      // readable.
-      // Never replace a known-good backup with a truncated or malformed
-      // primary file left by an earlier interrupted write.
-      if (await _readSettingsFile(settingsFile) != null) {
-        await settingsFile.copy(backupFile.path);
-      }
-      if (Platform.isWindows && await settingsFile.exists()) {
-        await settingsFile.delete();
-      }
-      await tempFile.rename(settingsFile.path);
+      Error.throwWithStackTrace(
+          lastError!, lastStackTrace ?? StackTrace.current);
     } finally {
       if (await tempFile.exists()) {
         try {
           await tempFile.delete();
         } catch (e, s) {
-          // Cleanup must not hide a write or replacement error. The next
-          // write safely truncates this fixed-name temporary file.
+          // Cleanup must not hide a write or replacement error.
           LogManager.addLog(LogLevel.warning, "Settings",
               "Failed to remove temporary settings file.\n${safeNetworkError(e)}\n$s");
         }
       }
+      _removeStaleSettingsTemps(settingsFile);
+    }
+  }
+
+  Future<void> _replaceSettingsFromTemp(File settingsFile, File tempFile,
+      File backupFile, List<String> snapshot) async {
+    final sink = tempFile.openWrite();
+    try {
+      sink.write(jsonEncode(snapshot));
+      await sink.flush();
+    } finally {
+      await sink.close();
+    }
+
+    // Keep the last known-good file until the complete replacement is
+    // ready. A failed write therefore leaves both the original and backup
+    // readable.
+    // Never replace a known-good backup with a truncated or malformed
+    // primary file left by an earlier interrupted write.
+    if (await _readSettingsFile(settingsFile) != null) {
+      await settingsFile.copy(backupFile.path);
+    }
+    if (Platform.isWindows && await settingsFile.exists()) {
+      await settingsFile.delete();
+    }
+    await tempFile.rename(settingsFile.path);
+  }
+
+  /// Removes temporary files left by a process that died mid-write. Only files
+  /// older than the grace period are touched, so a concurrent writer's pending
+  /// temporary file is never removed.
+  void _removeStaleSettingsTemps(File settingsFile) {
+    if (_staleSettingsTempsChecked) return;
+    _staleSettingsTempsChecked = true;
+    try {
+      final fileName = settingsFile.uri.pathSegments.last;
+      final prefix = "$fileName.tmp.";
+      final now = DateTime.now();
+      for (final entity in settingsFile.parent.listSync()) {
+        if (entity is! File) continue;
+        if (!entity.uri.pathSegments.last.startsWith(prefix)) {
+          continue;
+        }
+        Duration age;
+        try {
+          age = now.difference(entity.statSync().modified);
+        } catch (_) {
+          continue;
+        }
+        if (age.inMinutes < 10) continue;
+        try {
+          entity.deleteSync();
+        } catch (_) {
+          // Another process may already have removed it.
+        }
+      }
+    } catch (_) {
+      // Stale cleanup is best effort and must never fail a settings write.
     }
   }
 
@@ -634,8 +697,11 @@ Future<void> clearAppdata() async {
     if (await settingsFile.exists()) {
       await settingsFile.delete();
     }
-    for (final suffix in ['.bak', '.tmp']) {
-      final file = File("${settingsFile.path}$suffix");
+    for (final file in [
+      File("${settingsFile.path}.bak"),
+      ...settingsFile.parent.listSync().whereType<File>().where(
+          (file) => file.uri.pathSegments.last.startsWith('settings.tmp')),
+    ]) {
       if (await file.exists()) {
         await file.delete();
       }

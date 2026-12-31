@@ -500,6 +500,19 @@ void main() {
           base: 'https://www.wnacg.com'),
       'https://img.fixture.test/cover.jpg',
     );
+    // URLs embedded in JavaScript string literals arrive with escaped
+    // slashes; left untouched they became `https:////host/path` and the cover
+    // request failed before it was even sent.
+    expect(
+      HtmangaNetwork.resolveUrl(r'\/\/img.fixture.test\/cover.jpg',
+          base: 'https://www.wnacg.com'),
+      'https://img.fixture.test/cover.jpg',
+    );
+    expect(
+      HtmangaNetwork.resolveUrl('"//img.fixture.test/cover.jpg"',
+          base: 'https://www.wnacg.com'),
+      'https://img.fixture.test/cover.jpg',
+    );
     expect(
       HtmangaNetwork.detailUrls('405320', base: 'https://www.wnacg.com/'),
       [
@@ -697,6 +710,27 @@ void main() {
       </div>
     ''');
     expect(mixed.map((comic) => comic.id), ['900001']);
+
+    // Real mobile markup keeps the cover inside a JS string, so the attribute
+    // value carries escaped slashes; the parsed cover must still be loadable.
+    final escaped = HtmangaNetwork.parseFavoriteFolderComics(r'''
+      <div class="itemBox">
+        <div class="itemImg">
+          <a href="/photos-index-aid-421682.html">
+            <img src="//t4.qy0.ru/data/t/4216/82/17987042449336515.webp"></a>
+        </div>
+        <div class="itemTxt">
+          <div class="title"><p class="subname"><a
+            href="/photos-index-aid-421682.html"> escaped cover</a></p></div>
+          <p class="To_p">創建時間：<span class="fred">2026-12-31 10:00:00</span></p>
+          <a class="PubBtn can" href="javascript:void(0)"
+            onclick="Mui.box.show('/users-fav_del-id-86651692.html')">取消收藏</a>
+        </div>
+      </div>
+    ''');
+    expect(escaped.map((comic) => comic.cover),
+        ['https://t4.qy0.ru/data/t/4216/82/17987042449336515.webp']);
+    expect(Uri.parse(escaped.single.cover).host, 't4.qy0.ru');
 
     final series = HtComicInfo(
       '405320',

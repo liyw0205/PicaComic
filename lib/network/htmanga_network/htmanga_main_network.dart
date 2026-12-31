@@ -57,7 +57,21 @@ class HtmangaNetwork {
   /// Resolve image and link attributes from both protocol-relative and
   /// absolute URLs. The site mixes all three forms across its pages.
   static String resolveUrl(String raw, {String? base}) {
-    final value = raw.trim();
+    var value = raw.trim();
+    if (value.isEmpty) return '';
+    // Some markup embeds URLs inside JavaScript string literals, so the value
+    // can arrive as `\/\/host\/path`. Left as is, that resolves to
+    // `https:////host/path`, which the HTTP client rejects and the cover fails
+    // to load. Wrapping quotes are stripped for the same reason.
+    if (value.contains(r'\/')) {
+      value = value.replaceAll(r'\/', '/');
+    }
+    while (value.startsWith('"') || value.startsWith("'")) {
+      value = value.substring(1);
+    }
+    while (value.endsWith('"') || value.endsWith("'")) {
+      value = value.substring(0, value.length - 1);
+    }
     if (value.isEmpty) return '';
     final parsed = Uri.tryParse(value);
     if (parsed?.hasScheme == true) return value;
