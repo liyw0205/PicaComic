@@ -16,6 +16,7 @@ import 'package:pica_comic/foundation/runtime_metrics.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download_progress.dart';
+import 'package:pica_comic/network/image_url.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
 import 'package:pica_comic/network/eh_network/get_gallery_id.dart';
 import 'package:pica_comic/network/hitomi_network/hitomi_models.dart';
@@ -82,8 +83,16 @@ class ImageManager {
       final subscription = runZoned(
         () => stream.listen(
           controller.add,
-          onError: (Object error, StackTrace stackTrace) =>
-              controller.addError(error, stackTrace),
+          onError: (Object error, StackTrace stackTrace) {
+            // Cancelling an image (a scrolled-away tile, a closed page) is an
+            // expected outcome. Reporting the resulting failure to a controller
+            // that is already gone surfaced it as an uncaught application
+            // error instead.
+            if (controller.isClosed || _cancelledOwners.contains(owner)) {
+              return;
+            }
+            controller.addError(error, stackTrace);
+          },
           onDone: () {
             _cancelledOwners.remove(owner);
             controller.close();
@@ -193,8 +202,9 @@ class ImageManager {
   }
 
   /// 获取图片, 适用于没有任何限制的图片链接
-  Stream<DownloadProgress> getImage(final String url,
+  Stream<DownloadProgress> getImage(String url,
       [Map<String, String>? headers]) async* {
+    url = normalizeImageUrl(url);
     final cancelToken = await _startTask(url);
     var countedEhgtSlot = false;
     CachingFile? caching;
@@ -952,6 +962,8 @@ class ImageManager {
 
   Stream<DownloadProgress> getCustomThumbnail(String url, String sourceKey,
       [Map<String, String>? headers]) async* {
+    // Heal addresses saved by older builds before they are requested.
+    url = normalizeImageUrl(url);
     var cacheKey = "$sourceKey$url";
     final cancelToken = await _startTask(cacheKey);
 

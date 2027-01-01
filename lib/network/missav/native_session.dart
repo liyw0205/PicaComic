@@ -103,18 +103,8 @@ Future<List<Cookie>> clearMissAvNativeSession({
       failureStack ??= stack;
     }
   }
-  if (deleteCookie == null &&
-      !kIsWeb &&
-      defaultTargetPlatform == TargetPlatform.android) {
-    try {
-      await web.CookieManager.instance()
-          .flush()
-          .timeout(const Duration(seconds: 3));
-    } catch (error, stack) {
-      failure ??= error;
-      failureStack ??= stack;
-    }
-  }
+  // The pinned Android plugin flushes inside deleteCookie and setCookie. Its
+  // standalone flush never replies on success. Verify the live store directly.
   if (strict) {
     for (final path in paths) {
       try {
@@ -143,7 +133,12 @@ Future<List<Cookie>> clearMissAvNativeSession({
 }
 
 Future<void> replaceMissAvNativeCookies(List<Cookie> cookies) async {
-  await clearMissAvNativeSession(storedCookies: cookies, resetSession: true);
+  // Keep cf_clearance and the other Cloudflare session cookies in the WebView
+  // store. Wiping them forced a brand-new challenge after every login. Old
+  // account cookies are best-effort to clear because inferred host/path pairs
+  // cannot always be deleted cleanly; the new cookies are verified strictly.
+  await clearMissAvNativeSession(
+      storedCookies: cookies, resetSession: false, strict: false);
   final manager = web.CookieManager.instance();
   for (final cookie in cookies.where(isMissAvCookie)) {
     final saved = await manager
@@ -159,9 +154,6 @@ Future<void> replaceMissAvNativeCookies(List<Cookie> cookies) async {
             isHttpOnly: cookie.httpOnly)
         .timeout(const Duration(seconds: 3));
     if (!saved) throw StateError('MissAV native cookie save failed');
-  }
-  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-    await manager.flush().timeout(const Duration(seconds: 3));
   }
   final remaining = await readMissAvNativeCookies(Uri.https('missav.ai', '/'))
       .timeout(const Duration(seconds: 3));

@@ -154,6 +154,34 @@ Dialogue: 0,0:00:06.50,0:00:06.10,Default,,0,0,0,,反向时间丢弃
     expect(requested.where((u) => u.contains('ufd-725')), isEmpty);
   });
 
+  test('subtitlecat language falls back to row text before ranking',
+      () async {
+    final service =
+        SubtitleSiteSearchService(dioFactory: _factory((host, path, q) {
+      if (host.contains('subtitlecat') && path == '/index.php') {
+        return {
+          'body': '''
+<html><body><table>
+<tr><td>1</td><td><a href="subs/1875/cawb-086-c.html">CAWB-086-C(Transub.cc)</a></td>
+<td>CAWB-086-C(Transub.cc) (translated from Chinese) Size 40 KB</td></tr>
+<tr><td>2</td><td><a href="subs/1876/cawb-086-ja.html">CAWB-086-ja(Banas.cc)</a></td>
+<td>CAWB-086-ja(Banas.cc) (translated from Japanese) Size 44 KB</td></tr>
+</table></body></html>'''
+        };
+      }
+      return {'status': 404, 'body': ''};
+    }));
+
+    final results = await service.search('CAWB-086',
+        target: '简体中文', settings: _settingsAll);
+    expect(results, isNotEmpty);
+    // The Chinese-origin entry has no language token in its anchor text; the
+    // row text still identifies it, otherwise the Japanese entry wins.
+    expect(results.first.detailUrl, contains('/subs/1875/'));
+    expect(results.first.language, 'zh');
+    expect(results.map((c) => c.language), contains('ja'));
+  });
+
   test('aiyi1 search resolves direct CDN .srt and rejects external links',
       () async {
     final service = SubtitleSiteSearchService(dioFactory: _factory((host, path, q) {

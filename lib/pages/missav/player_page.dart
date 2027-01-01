@@ -165,6 +165,11 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
   String? _browserUserAgent;
   bool _browserPrepared = false;
   bool _historyRecorded = false, _historySaving = false;
+
+  /// Mirrors the site player's own controls visibility so the subtitle overlay
+  /// can step aside while the progress bar and transport buttons are on screen.
+  bool _siteControlsVisible = false;
+  Map? _pictureSnapshot;
   MissAvDocumentGate _documentGate = MissAvDocumentGate();
   bool _current(int run) =>
       mounted && run == _generation && _network.available && _active;
@@ -1006,11 +1011,44 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
     return '$sign${(milliseconds.abs() / 1000).toStringAsFixed(1)} 秒';
   }
 
-  Widget _buildSubtitleOverlay(String text) => Positioned(
-      left: 16,
+  static bool _samePicture(Map? a, Map b) =>
+      a != null &&
+      a['left'] == b['left'] &&
+      a['top'] == b['top'] &&
+      a['width'] == b['width'] &&
+      a['height'] == b['height'];
+
+  /// Visible picture band inside the WebView, reported by the page script.
+  /// Falls back to the whole frame when the site has not measured it yet.
+  Rect? get _pictureRect {
+    final raw = _pictureSnapshot;
+    if (raw is! Map) return null;
+    final left = (raw['left'] as num?)?.toDouble();
+    final top = (raw['top'] as num?)?.toDouble();
+    final width = (raw['width'] as num?)?.toDouble();
+    final height = (raw['height'] as num?)?.toDouble();
+    if (left == null || top == null || width == null || height == null) {
+      return null;
+    }
+    if (width <= 0 || height <= 0) return null;
+    return Rect.fromLTWH(left, top, width, height);
+  }
+
+  /// Anchors subtitles a little above the bottom of the *visible picture*, so
+  /// letterboxed embedded playback and cropped fullscreen both stay readable.
+  Widget _buildSubtitleOverlay(String text) {
+    final picture = _pictureRect;
+    // Fullscreen transport bar slides over the picture; keep clear of it.
+    // Embedded playback never hides subtitles.
+    final inset = _fullscreen ? 44.0 : 44.0;
+    return Positioned(
+      left: picture?.left ?? 16,
       right: 16,
-      top: 64,
-      bottom: _fullscreen ? 44 : 20,
+      top: picture == null ? null : picture.top,
+      bottom: picture == null
+          ? (_fullscreen ? 44 : 88)
+          : (MediaQuery.of(context).size.height - picture.bottom + inset)
+              .clamp(0.0, double.infinity),
       child: IgnorePointer(
           child: Align(
               alignment: Alignment.bottomCenter,
@@ -1035,10 +1073,13 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
                                   shadows: const [
                                     Shadow(color: Colors.black, blurRadius: 4)
                                   ]))))))));
+  }
 
   Widget? get _visibleSubtitleOverlay {
     if (!_ready || !_hasMedia || _error != null) return null;
     final text = _activeSubtitleText;
+    // Subtitles sit above the site's transport bar, so they stay readable while
+    // the controls are up — never hide them in either mode.
     return text == null ? null : _buildSubtitleOverlay(text);
   }
 
@@ -1157,6 +1198,9 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
           .timeout(const Duration(seconds: 3)));
       if (!_current(run)) return;
       if (result?['challenge'] == true || result?['widget'] == true) {
+        // Verification runs inside this page; do not stack the edge button.
+        CloudflareChallengeCenter.instance
+            .setPageOwnedChallenge(widget.video.url, true);
         _fail(CloudflareException(widget.video.url).toString());
         return;
       }
@@ -1212,6 +1256,15 @@ class _MissAvPlayerPageState extends State<MissAvPlayerPage>
         _hasMedia = true;
         Log.info(
             'MissAV', 'Player media ready; state=${result?['readyState']}');
+      }
+      final siteControls = result?['controlsVisible'] == true;
+      final picture = result?['picture'];
+      if (_siteControlsVisible != siteControls ||
+          (picture is Map && !_samePicture(_pictureSnapshot, picture))) {
+        setState(() {
+          _siteControlsVisible = siteControls;
+          if (picture is Map) _pictureSnapshot = picture;
+        });
       }
       if (result != null && result['ready'] == true) {
         if (result['paused'] == false) {

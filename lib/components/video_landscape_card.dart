@@ -4,8 +4,21 @@ part of components;
 /// stretching the cover's natural aspect ratio.
 /// Target decode width for video covers at [slotWidth] logical pixels, rounded
 /// up to 64px steps so nearby grid slots share decoded images in imageCache.
+/// Highest device pixel ratio used when decoding list covers.
+///
+/// Phone grids are about 170 logical pixels wide, so a 3x panel decoded every
+/// card at ~512px. At these sizes 2x is visually the same image while decoded
+/// pixels drop by more than half, which is what stops the image cache from
+/// thrashing (and frames from dropping) during fast scrolling.
+const double kVideoCoverMaxDecodeRatio = 2;
+
 int? videoCoverDecodeWidth(double slotWidth, double devicePixelRatio) {
-  final raw = thumbnailCacheDimension(null, slotWidth, devicePixelRatio);
+  final ratio = (devicePixelRatio.isFinite && devicePixelRatio > 0)
+      ? (devicePixelRatio > kVideoCoverMaxDecodeRatio
+          ? kVideoCoverMaxDecodeRatio
+          : devicePixelRatio)
+      : 1.0;
+  final raw = thumbnailCacheDimension(null, slotWidth, ratio);
   return raw == null ? null : ((raw + 63) ~/ 64) * 64;
 }
 

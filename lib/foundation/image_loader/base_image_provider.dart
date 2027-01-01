@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/byte_lru_cache.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
+import 'image_load_backoff.dart';
 import 'image_task_scope.dart';
 
 abstract class BaseImageProvider<T extends BaseImageProvider<T>>
@@ -66,6 +67,13 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
   ) async {
     final cancellation = ImageLoadCancellation();
     try {
+      // A cover that just failed must not be requested again on every rebuild
+      // while the site (or the URL) is still broken.
+      final remaining = ImageLoadBackoff.remaining(key.key);
+      if (remaining > Duration.zero) {
+        throw ImageLoadCooldownException(key.key, remaining);
+      }
+
       int retryTime = 1;
 
       bool stop = false;
@@ -91,12 +99,15 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
             rethrow;
           }
           if (e.toString().contains("Maximum image loading limit reached")) {
+            ImageLoadBackoff.recordFailure(key.key);
             rethrow;
           }
           if (e.toString().contains("Your IP address")) {
+            ImageLoadBackoff.recordFailure(key.key);
             rethrow;
           }
           if (e is BadRequestException) {
+            ImageLoadBackoff.recordFailure(key.key);
             rethrow;
           }
           if (e.toString().contains("handshake")) {
@@ -106,9 +117,10 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
           }
           retryTime <<= 1;
           if (retryTime > (1 << 3) || stop) {
+            if (!stop) ImageLoadBackoff.recordFailure(key.key);
             rethrow;
           }
-          await Future.delayed(Duration(seconds: retryTime));
+          await retryDelay(Duration(seconds: retryTime));
         }
       }
 
@@ -124,6 +136,7 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
         final buffer = await ImmutableBuffer.fromUint8List(data);
         final codec = await _decodeWithTarget(decode, buffer);
         _cache.put(key.key, data);
+        ImageLoadBackoff.clear(key.key);
         return codec;
       } catch (e) {
         final cached = _cache.peek(key.key);
@@ -158,6 +171,11 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
       });
     }
   }
+
+  /// Wait between retries of one load attempt. Tests replace it to avoid
+  /// sleeping through the real backoff.
+  @visibleForTesting
+  static Future<void> Function(Duration) retryDelay = Future<void>.delayed;
 
   static final _pendingLoads = <Object, Object>{};
   static final ByteLruCache _cache = ByteLruCache(limit: 50 * 1024 * 1024);

@@ -889,8 +889,7 @@ class McpDebugServer extends ChangeNotifier {
         },
         {
           'name': 'app_diagnostics',
-          'description':
-              '直接返回诊断报告与请求统计（含各源 readCache 命中率、传输/回退链），'
+          'description': '直接返回诊断报告与请求统计（含各源 readCache 命中率、传输/回退链），'
               '等价于「源健康自检 → 复制诊断报告」，无需剪贴板。'
               'probe=true 时会重新探测各源可达性（会发起网络请求）。',
           'inputSchema': _objectSchema(properties: {
@@ -898,12 +897,15 @@ class McpDebugServer extends ChangeNotifier {
               'type': 'boolean',
               'description': '是否重新执行各源健康探测，默认 false 只读现有统计',
             },
+            'resetFrames': {
+              'type': 'boolean',
+              'description': '先清空帧率采样再返回，便于对一次滑动做干净的 A/B 测量',
+            },
           }),
         },
         {
           'name': 'app_refresh',
-          'description':
-              '触发指定源浏览页的刷新（与用户下拉刷新走同一条路径，会绕过只读缓存）。'
+          'description': '触发指定源浏览页的刷新（与用户下拉刷新走同一条路径，会绕过只读缓存）。'
               'source 取 hanime/jable/iwara/rule34video，或直接给页面注册的 tag。',
           'inputSchema': _objectSchema(properties: {
             'source': _stringProperty('来源 key：hanime/jable/iwara/rule34video'),
@@ -912,15 +914,15 @@ class McpDebugServer extends ChangeNotifier {
         },
         {
           'name': 'app_cloudflare_verify',
-          'description':
-              '对指定来源或 URL 启动 Cloudflare 验证流程并等待结果。'
+          'description': '对指定来源或 URL 启动 Cloudflare 验证流程并等待结果。'
               '能自动通过时直接返回 verified=true；需要人工点选时返回 needsUser=true，'
               '此时请把界面留给用户完成。',
           'inputSchema': _objectSchema(properties: {
-            'source': _stringProperty('来源 key：missav/jable/hanime/iwara/rule34video'),
+            'source':
+                _stringProperty('来源 key：missav/jable/hanime/iwara/rule34video'),
             'url': _stringProperty('直接指定需要验证的 URL'),
-            'timeoutSeconds': _integerProperty('最长等待秒数',
-                minimum: 5, maximum: 180),
+            'timeoutSeconds':
+                _integerProperty('最长等待秒数', minimum: 5, maximum: 180),
           }),
         },
         {
@@ -1847,8 +1849,12 @@ class McpDebugServer extends ChangeNotifier {
     return {'ok': true, 'tag': resolved, 'source': source};
   }
 
-  Future<Map<String, dynamic>> _appDiagnostics(Map<String, dynamic> args) async {
+  Future<Map<String, dynamic>> _appDiagnostics(
+      Map<String, dynamic> args) async {
     final probe = args['probe'] == true;
+    if (args['resetFrames'] == true) {
+      FrameTimingProbe.instance.reset();
+    }
     List<SourceHealthItem>? items;
     if (probe) {
       final enabled = [
@@ -1884,7 +1890,8 @@ class McpDebugServer extends ChangeNotifier {
     if (url == null) {
       return {
         'ok': false,
-        'message': '需要 source(${SourceHealthChecker.targets.keys.join('/')}) 或 url',
+        'message':
+            '需要 source(${SourceHealthChecker.targets.keys.join('/')}) 或 url',
       };
     }
     final timeout =
@@ -1904,9 +1911,7 @@ class McpDebugServer extends ChangeNotifier {
       'verified': finished,
       'needsUser': !finished,
       'stillPending': stillPending,
-      'hint': finished
-          ? '验证已通过，可重新读取该来源'
-          : '等待 $timeout 秒仍未通过，可能需要用户在界面完成点选',
+      'hint': finished ? '验证已通过，可重新读取该来源' : '等待 $timeout 秒仍未通过，可能需要用户在界面完成点选',
     };
   }
 

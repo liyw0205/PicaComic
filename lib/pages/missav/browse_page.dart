@@ -576,6 +576,10 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       }
       if (document == MissAvDocumentState.challenge ||
           snapshot['widget'] == true) {
+        // The challenge is rendered inside the page we are already showing;
+        // a second floating entry would duplicate the same verification UI.
+        CloudflareChallengeCenter.instance
+            .setPageOwnedChallenge(_expectedUrl, true);
         _fail(CloudflareException(_expectedUrl).toString());
         return;
       }
@@ -583,6 +587,14 @@ class _MissAvBrowseBodyState extends State<MissAvBrowseBody> {
       if (url is! String || snapshot['ready'] == 'loading') return;
       final uri = Uri.tryParse(url);
       if (uri == null) return;
+      // The site's own page cleared the challenge (the user verified inside the
+      // WebView). Drop the floating edge button for this origin so it does not
+      // show up again next to the page that already passed verification.
+      CloudflareChallengeCenter.instance.setPageOwnedChallenge(uri.origin, false);
+      if (CloudflareChallengeCenter.instance.isBrowserVerified(uri.origin) ==
+          false) {
+        CloudflareChallengeCenter.instance.suspendForBrowserPage(uri.origin);
+      }
       if (uri.path.endsWith('/login')) {
         _fail('Login expired');
         return;

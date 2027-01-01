@@ -126,14 +126,34 @@ int _languageRank(String? language, String? label, String? target) {
   if (target != null && subtitleLanguageMatchesTarget(language, label, target)) {
     return 1000;
   }
-  final raw = (language ?? '').trim().toLowerCase();
+  final raw = (language ?? '').trim().toLowerCase().replaceAll('_', '-');
   final text = '${language ?? ''} ${label ?? ''}'.toLowerCase();
   if (raw.startsWith('zh') ||
       text.contains('中文') ||
+      text.contains('中字') ||
       text.contains('chinese') ||
       text.contains('简') ||
       text.contains('繁')) {
-    return target == '繁體中文' || target == '简体中文' ? 600 : 500;
+    if (target == '繁體中文' || target == '简体中文') return 600;
+    // No Chinese target: keep a stable order inside the Chinese family instead
+    // of returning one equal score, so the winner does not depend on the order
+    // an API happens to list the Chinese tracks in.
+    final traditional = raw.contains('hant') ||
+        raw.contains('-tw') ||
+        raw.contains('-hk') ||
+        raw.contains('-mo') ||
+        text.contains('繁體') ||
+        text.contains('繁体') ||
+        text.contains('traditional');
+    final simplified = raw.contains('hans') ||
+        raw.contains('-cn') ||
+        raw.contains('-sg') ||
+        text.contains('简体') ||
+        text.contains('簡體') ||
+        text.contains('simplified');
+    if (simplified && !traditional) return 620;
+    if (traditional) return 560;
+    return 600;
   }
   if (raw == 'en' || raw.startsWith('en-') || text.contains('english') || text.contains('英文')) {
     return 400;
@@ -231,7 +251,7 @@ class MissAvSubtitleSource {
       if (!_matchesCode(data, code)) return null;
       final pinned = _videoSourceDomains(data);
       if (pinned.isEmpty) return null;
-      final entries = _candidateSubtitles(data['subtitles']);
+      final entries = _candidateSubtitles(data['subtitles'], target: target);
       for (final entry in entries) {
         final rawUrl = entry['filePath'];
         if (rawUrl is! String) continue;
@@ -282,7 +302,8 @@ class MissAvSubtitleSource {
     return token != null && _normalizeCode(token) == want;
   }
 
-  List<Map<dynamic, dynamic>> _candidateSubtitles(Object? raw) {
+  List<Map<dynamic, dynamic>> _candidateSubtitles(Object? raw,
+      {String? target}) {
     if (raw is! List) return const [];
     final entries = <(Map<dynamic, dynamic>, int)>[];
     for (final value in raw) {
@@ -294,7 +315,7 @@ class MissAvSubtitleSource {
       final language =
           map['language'] is String ? map['language'] as String : null;
       final name = map['name'] is String ? map['name'] as String : null;
-      final base = _languageRank(language, name, null);
+      final base = _languageRank(language, name, target);
       final verified = map['isVerified'] == true ? 100 : 0;
       final quality = map['qualityScore'] is num
           ? (map['qualityScore'] as num).toInt().clamp(0, 1000)

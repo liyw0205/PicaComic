@@ -1010,14 +1010,48 @@ class R34PlayerPageState extends State<R34PlayerPage>
         .join('\n');
   }
 
-  Widget? get _visibleSubtitleOverlay {
+  /// The visible picture rectangle inside [constraints], matching how the
+  /// video is laid out: fullscreen scales to cover (cropping), embedded keeps
+  /// the aspect ratio inside the frame (letterboxing).
+  Rect _pictureRect(Size size, double aspectRatio) {
+    if (!aspectRatio.isFinite || aspectRatio <= 0) return Offset.zero & size;
+    final viewportAspect = size.width / size.height;
+    if (_fullscreen) {
+      // Cover: the shorter side overflows outside the viewport.
+      if (viewportAspect > aspectRatio) {
+        final height = size.width / aspectRatio;
+        return Rect.fromLTWH(0, (size.height - height) / 2, size.width, height);
+      }
+      final width = size.height * aspectRatio;
+      return Rect.fromLTWH((size.width - width) / 2, 0, width, size.height);
+    }
+    // Contain: bars may appear above and below the picture.
+    if (viewportAspect > aspectRatio) {
+      final width = size.height * aspectRatio;
+      return Rect.fromLTWH((size.width - width) / 2, 0, width, size.height);
+    }
+    final height = size.width / aspectRatio;
+    return Rect.fromLTWH(0, (size.height - height) / 2, size.width, height);
+  }
+
+  /// Places subtitles a little above the bottom edge of the *visible picture*,
+  /// not the bottom of the player container. Fullscreen keeps clear of the
+  /// transport bar that slides over the picture.
+  Widget? _visibleSubtitleOverlay(Size size, double aspectRatio) {
     if (!_enabled || _subtitle == null) return null;
     final text = _activeSubtitleText;
     if (text == null) return null;
+    final picture = _pictureRect(size, aspectRatio);
+    // Fullscreen shows the transport bar over the picture; lift subtitles
+    // above it. Embedded never hides them.
+    final inset = _fullscreen ? (_controlsVisible ? 96.0 : 40.0) : 40.0;
+    final usableHeight =
+        (picture.bottom - picture.top - inset).clamp(24.0, size.height);
     return Positioned(
         left: 16,
         right: 16,
-        bottom: _controlsVisible ? 96 : 24,
+        top: picture.top + (picture.height - usableHeight),
+        height: usableHeight,
         child: IgnorePointer(
             child: Align(
                 alignment: Alignment.bottomCenter,
@@ -1459,7 +1493,9 @@ class R34PlayerPageState extends State<R34PlayerPage>
             _playback.loading ||
             (value.isBuffering && !value.hasError))
           const Center(child: CircularProgressIndicator()),
-        if (_visibleSubtitleOverlay case final overlay?) overlay,
+        if (_visibleSubtitleOverlay(constraints.biggest, value.aspectRatio)
+            case final overlay?)
+          overlay,
         if (_playback.canLoadRemoteImages &&
             preview != null &&
             constraints.maxHeight >= 100)

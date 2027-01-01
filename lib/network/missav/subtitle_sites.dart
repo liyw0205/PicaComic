@@ -482,7 +482,12 @@ class SubtitleSiteSearchService {
         title: title.isEmpty ? code : title,
         detailUrl: uri.toString(),
         downloadUrl: '',
-        language: guessSubtitleLanguage(title),
+        // The anchor often has no language token (e.g. `CAWB-086-C(Transub.cc)`),
+        // while the row text says "(translated from Chinese)". Without the row
+        // fallback the candidate scores as unknown and loses to an entry whose
+        // anchor does name its language.
+        language: guessSubtitleLanguage(title) ??
+            guessSubtitleLanguage(pageText),
         sizeBytes: size,
         referer: root,
       ));

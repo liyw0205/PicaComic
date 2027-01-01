@@ -196,4 +196,53 @@ void main() {
     final source = MissAvSubtitleSource(dioFactory: (base) => client);
     expect(await source.fetchFromGetav('ssis-001', target: '简体中文'), isNull);
   });
+
+  test('getav picks the subtitle in the requested language first', () async {
+    final used = <String>[];
+    final adapter = _Adapter((options) {
+      if (options.uri.host == 'getav.net') {
+        return _json({
+          'id': 'ssis-001',
+          'title': 'SSIS-001 title',
+          'videoSources': [
+            {'url': 'https://cdn.surrit.com/video/ssis-001/master.m3u8'}
+          ],
+          // The API lists English first; the target language must still win.
+          'subtitles': [
+            {
+              'language': 'en',
+              'format': 'vtt',
+              'filePath': 'https://cdn.surrit.com/subs/ssis-001.en.vtt',
+              'isVerified': true,
+              'qualityScore': 500
+            },
+            {
+              'language': 'zh',
+              'format': 'vtt',
+              'filePath': 'https://cdn.surrit.com/subs/ssis-001.zh.vtt',
+              'isVerified': true,
+              'qualityScore': 100
+            }
+          ]
+        });
+      }
+      used.add(options.uri.path);
+      return ResponseBody.fromBytes(
+          utf8.encode('WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n文本\n'), 200);
+    });
+    final client = Dio()..httpClientAdapter = adapter;
+    addTearDown(() => client.close(force: true));
+    final source = MissAvSubtitleSource(dioFactory: (base) => client);
+
+    final fetched =
+        await source.fetchFromGetav('ssis-001', target: '简体中文');
+    expect(fetched, isNotNull);
+    expect(fetched!.language, 'zh');
+    expect(used, ['/subs/ssis-001.zh.vtt']);
+
+    used.clear();
+    final english = await source.fetchFromGetav('ssis-001', target: 'English');
+    expect(english!.language, 'en');
+    expect(used, ['/subs/ssis-001.en.vtt']);
+  });
 }

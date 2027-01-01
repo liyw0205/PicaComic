@@ -37,6 +37,11 @@ final missav = ComicSource.named(
   account: AccountConfig.named(
     allowReLogin: false,
     registerWebsite: '${MissAvNetwork.baseUrl}${MissAvNetwork.homePath}',
+    // Reuses the shared account login page (which also offers Cloudflare
+    // verification) instead of a MissAV-only form. The shared form has no
+    // "remember me" toggle, so long-lived sessions are always requested.
+    login: (email, password) =>
+        MissAvNetwork().loginWithPassword(email, password, remember: true),
     loginActions: [
       const AccountLoginAction(
           title: '网页登录', loggedInTitle: '重新网页登录', onLogin: _missavWebLogin),
@@ -53,9 +58,12 @@ final missav = ComicSource.named(
       AccountInfoItem(title: '登录状态', data: () => '已登录'.tl),
       AccountInfoItem(
         title: '登录方式',
-        data: () => ComicSource.find(missavKey)?.data['account'] == 'cookie'
-            ? 'Cookie'.tl
-            : '网页登录'.tl,
+        data: () =>
+            ComicSource.find(missavKey)?.data['account'] == 'cookie'
+                ? 'Cookie'.tl
+                : ComicSource.find(missavKey)?.data['account'] == 'password'
+                    ? '邮箱密码'.tl
+                    : '网页登录'.tl,
       ),
     ],
   ),

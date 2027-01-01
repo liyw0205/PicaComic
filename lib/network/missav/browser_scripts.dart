@@ -430,6 +430,21 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
     _missAvDocumentGuard +
     r'''((initialMuted,initialVolume) => {
   const controlsTimeout=15000;
+  // The visible picture inside the WebView viewport. The site letterboxes or
+  // crops the video depending on its own fullscreen mode, so subtitles must be
+  // anchored to this rect instead of the raw viewport bottom.
+  window.__picaMissAvPicture=video=>{
+    try{
+      const rect=video.getBoundingClientRect();
+      if(!rect||rect.width<=0||rect.height<=0)return null;
+      const vw=video.videoWidth,vh=video.videoHeight;
+      if(!(vw>0&&vh>0))return {left:rect.left,top:rect.top,width:rect.width,height:rect.height};
+      const scale=Math.max(rect.width/vw,rect.height/vh);
+      const w=vw*scale,h=vh*scale;
+      return {left:rect.left+(rect.width-w)/2,top:rect.top+(rect.height-h)/2,
+        width:w,height:h,viewportHeight:window.innerHeight||document.documentElement.clientHeight||0};
+    }catch{return null;}
+  };
   const documentState=window.__picaMissAvDocumentState();
   if(documentState.pending || documentState.foreign || documentState.challenge || documentState.error){
     window.__picaMissAvPlayer?.restoreUi?.();
@@ -447,7 +462,9 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
     speed:video.playbackRate||1,quality:engine?.currentLevel??-1,
     qualities:[...new Set((engine?.levels||[]).map(level=>level.height)
       .filter(height=>Number.isFinite(height)&&height>0))].sort((a,b)=>a-b),
-    width:video.videoWidth,height:video.videoHeight});
+    width:video.videoWidth,height:video.videoHeight,
+    controlsVisible:!!(window.__picaMissAvPlayer&&window.__picaMissAvPlayer.controlsVisible),
+    picture:window.__picaMissAvPicture?.(video)||null});
   const existing=window.__picaMissAvPlayer;
   if(documentState.widget){
     if(existing){existing.restoreUi?.();existing.uiBlocked=true;existing.restoreSpeed?.();}
@@ -519,6 +536,20 @@ String missAvPlayerBootstrap({required bool muted, required double volume}) =>
     });
     state.observer.observe(document.documentElement,{childList:true,characterData:true,subtree:true,
       attributes:true,attributeFilter:['src','data-sitekey']});
+    // Ad overlays mount after the player UI and stay until manually closed.
+    // Watch for them as well: fixed-positioned banners covering the player
+    // corner are hidden the same moment they appear.
+    const adSelector='div.fixed.right-2.bottom-2,div.fixed.bottom-2.right-2,'+
+      'div[id^="ts_"],div[class*="smartpop"]';
+    state.adObserver=new MutationObserver(()=>{
+      for(const node of document.querySelectorAll(adSelector)){
+        const style=getComputedStyle(node);
+        if(style.position!=='fixed' && style.position!=='sticky')continue;
+        if(!node.getClientRects().length)continue;
+        node.style.setProperty('display','none','important');
+      }
+    });
+    state.adObserver.observe(document.documentElement,{childList:true,subtree:true});
   }
   const setupUi=()=>{
     const next=window.__picaMissAvDocumentState();

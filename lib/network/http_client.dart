@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'package:pica_comic/foundation/image_loader/image_load_backoff.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'network_logging.dart';
 import 'package:pica_comic/tools/extensions.dart';
@@ -256,6 +257,7 @@ Future<void> setNetworkProxy() async {
     // A proxy change is an explicit network-path switch. Clear stale circuit
     // cooldowns so the next retry actually reaches the new route.
     SourceNetworkPolicy.instance.resetCircuits();
+    ImageLoadBackoff.reset();
   }
 }
 

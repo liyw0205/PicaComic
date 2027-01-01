@@ -69,6 +69,8 @@ class _MissAvRenderedDetailState extends State<MissAvRenderedDetail> {
       final state = _gate.inspect(snapshot);
       if (state == MissAvDocumentState.challenge ||
           snapshot['widget'] == true) {
+        CloudflareChallengeCenter.instance
+            .setPageOwnedChallenge(_url, true);
         _done = true;
         _poll?.cancel();
         unawaited(controller.stopLoading().catchError((_) {}));

@@ -95,7 +95,8 @@ class JableNetwork implements VideoPlaybackSource {
     );
   }
 
-  static final SourceRequestCoordinator _coordinator = SourceRequestCoordinator();
+  static final SourceRequestCoordinator _coordinator =
+      SourceRequestCoordinator();
 
   /// Retry challenge-shaped page responses before showing a verification page.
   ///
@@ -126,8 +127,8 @@ class JableNetwork implements VideoPlaybackSource {
                 onTimeout: () => const Res.error('Jable 浏览器备用加载超时'),
               );
               if (!viaBrowser.error && (viaBrowser.data).isNotEmpty) {
-                Log.info('Jable',
-                    'Page loaded via browser fallback after retries');
+                Log.info(
+                    'Jable', 'Page loaded via browser fallback after retries');
               }
               return viaBrowser;
             },
@@ -234,6 +235,39 @@ class JableNetwork implements VideoPlaybackSource {
     final ua = verifiedUserAgentFor(uri) ?? webUA;
     final script = cf_session.cloudflareVerificationScript(uri);
     var checking = false;
+    var sessionSaved = false;
+    // Persist cookies and UA as soon as the challenge clears, even before the
+    // page content finishes loading. Otherwise a timed-out fallback leaves the
+    // next Dio attempt challenged and the user has to solve it manually.
+    Future<void> persistSession(InAppWebViewController controller) async {
+      if (sessionSaved) return;
+      try {
+        final rawCookies = await CookieManager.instance()
+            .getCookies(url: WebUri(uri.toString()));
+        final jar = SingleInstanceCookieJar.instance;
+        if (jar != null && rawCookies.isNotEmpty) {
+          final ioCookies = [
+            for (final native in rawCookies)
+              io.Cookie(native.name, native.value?.toString() ?? '')
+                ..domain = native.domain?.toLowerCase() ?? uri.host
+                ..path = native.path ?? '/'
+                ..secure = native.isSecure ?? true
+          ];
+          jar.saveVerifiedCookies(uri, ioCookies,
+              replaceNames: const {'cf_clearance'}, allowMissingNames: true);
+        }
+        final browserUa =
+            await controller.evaluateJavascript(source: 'navigator.userAgent');
+        if (browserUa is String && browserUa.trim().isNotEmpty) {
+          await saveCloudflareUserAgent(uri, browserUa);
+        }
+        sessionSaved = rawCookies.isNotEmpty;
+      } catch (error) {
+        Log.warning('Jable',
+            'Browser fallback session save skipped: ${error.runtimeType}');
+      }
+    }
+
     Future<void> checkPage(InAppWebViewController controller) async {
       if (checking || completer.isCompleted) return;
       checking = true;
@@ -243,6 +277,7 @@ class JableNetwork implements VideoPlaybackSource {
                 .evaluateJavascript(source: script)
                 .timeout(const Duration(seconds: 3)));
         if (!verified) return;
+        await persistSession(controller);
         final html = await controller
             .evaluateJavascript(source: 'document.documentElement.outerHTML')
             .timeout(const Duration(seconds: 5));
@@ -253,40 +288,23 @@ class JableNetwork implements VideoPlaybackSource {
             !(html.contains('video-img-box') || html.contains('list_videos'))) {
           return;
         }
-        // Persist cookies and UA so subsequent Dio page loads pass CF directly.
-        try {
-          final rawCookies = await CookieManager.instance()
-              .getCookies(url: WebUri(uri.toString()));
-          final jar = SingleInstanceCookieJar.instance;
-          if (jar != null && rawCookies.isNotEmpty) {
-            final ioCookies = [
-              for (final native in rawCookies)
-                io.Cookie(native.name, native.value?.toString() ?? '')
-                  ..domain = native.domain?.toLowerCase() ?? uri.host
-                  ..path = native.path ?? '/'
-                  ..secure = native.isSecure ?? true
-            ];
-            jar.saveVerifiedCookies(uri, ioCookies,
-                replaceNames: const {'cf_clearance'}, allowMissingNames: true);
-          }
-          final browserUa = await controller
-              .evaluateJavascript(source: 'navigator.userAgent');
-          if (browserUa is String && browserUa.trim().isNotEmpty) {
-            await saveCloudflareUserAgent(uri, browserUa);
-          }
-        } catch (error) {
-          Log.warning('Jable',
-              'Browser fallback session save skipped: ${error.runtimeType}');
-        }
         await finish(Res(html));
       } catch (_) {
-        // Page is still navigating; onLoadStop / poll will retry.
+        // Page is still navigating; the poll below retries.
       } finally {
         checking = false;
       }
     }
 
     Timer? poll;
+    InAppWebViewController? pageController;
+    // Poll from creation rather than waiting for onLoadStop: a Cloudflare
+    // challenge document can keep loading without ever firing onLoadStop, and
+    // the fallback would then burn the whole timeout without checking.
+    poll = Timer.periodic(const Duration(milliseconds: 800), (_) {
+      final controller = pageController;
+      if (controller != null) unawaited(checkPage(controller));
+    });
     headless = HeadlessInAppWebView(
       initialUrlRequest: URLRequest(url: WebUri(uri.toString())),
       initialSettings: InAppWebViewSettings(
@@ -295,18 +313,19 @@ class JableNetwork implements VideoPlaybackSource {
         thirdPartyCookiesEnabled: true,
         incognito: false,
       ),
+      onWebViewCreated: (controller) {
+        pageController = controller;
+        unawaited(checkPage(controller));
+      },
       onLoadStop: (controller, url) {
         unawaited(checkPage(controller));
-        poll ??= Timer.periodic(const Duration(milliseconds: 800), (_) {
-          unawaited(checkPage(controller));
-        });
       },
     );
     try {
       unawaited(headless.run());
       return await completer.future;
     } finally {
-      poll?.cancel();
+      poll.cancel();
       await headless.dispose().catchError((_) {});
     }
   }

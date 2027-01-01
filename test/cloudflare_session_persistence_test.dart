@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
 
@@ -91,5 +92,53 @@ void main() {
     });
     expect(nativeSyncs, 1);
     jar.dispose();
+  });
+
+  test('one stalled WebView mirror cannot lose the restored HTTP session',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('cf-persist-partial-');
+    addTearDown(() => dir.delete(recursive: true));
+    SharedPreferences.setMockInitialValues({});
+
+    io.Cookie clearance(String host) => io.Cookie('cf_clearance', 'tok-$host')
+      ..domain = '.$host'
+      ..path = '/'
+      ..secure = true
+      ..httpOnly = true;
+
+    final slowHost = 'slow.example.com';
+    final goodHost = 'good.example.com';
+    await savePersistedCloudflareSession(
+        Uri.parse('https://$slowHost'), [clearance(slowHost)], 'TestUA/1.0');
+    await savePersistedCloudflareSession(
+        Uri.parse('https://$goodHost'), [clearance(goodHost)], 'TestUA/1.0');
+
+    final jar = CookieJarSql('${dir.path}/cookies.db');
+    addTearDown(jar.dispose);
+    final attempted = <String>[];
+    final count = await restorePersistedCloudflareSessions(
+      jar: jar,
+      nativeSync: (origin, cookies, _) async {
+        attempted.add(origin.host);
+        if (origin.host == slowHost) {
+          throw TimeoutException('native cookie store stalled');
+        }
+      },
+    );
+
+    // The failure is contained to that origin: every persisted session still
+    // reaches the Dio jar, so HTTP requests keep working without re-passing
+    // the browser check.
+    expect(attempted, hasLength(2));
+    expect(count, 2);
+    for (final host in [slowHost, goodHost]) {
+      expect(
+        jar
+            .loadForRequest(Uri.parse('https://$host/'))
+            .any((c) => c.name == 'cf_clearance' && c.value == 'tok-$host'),
+        isTrue,
+        reason: host,
+      );
+    }
   });
 }

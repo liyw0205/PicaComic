@@ -120,22 +120,43 @@ Future<int> restorePersistedCloudflareSessions({
       // Write into the WebView native store with an explicit expiresDate so
       // the OS/browser treats cf_clearance as a persistent cookie, not a
       // session cookie that vanishes when the app process restarts.
+      //
+      // The native cookie store stalls on some devices. Each write is isolated
+      // so one stalled cookie cannot drop the rest of this origin's session,
+      // and the flush still runs for the cookies that did land. The Dio jar is
+      // already restored at this point, so a failed mirror only affects
+      // WebView-based requests and is reported once per origin.
       final cm = CookieManager.instance();
+      var failed = 0;
       for (final cookie in ioCookies) {
         final domain = cookie.domain ?? '.${origin.host}';
-        await cm.setCookie(
-          url: WebUri('${origin.scheme}://${origin.host}/'),
-          name: cookie.name,
-          value: cookie.value,
-          domain: domain.startsWith('.') ? domain : '.$domain',
-          path: cookie.path ?? '/',
-          expiresDate: expiresMs,
-          isSecure: cookie.secure,
-          isHttpOnly: cookie.httpOnly,
-        ).timeout(const Duration(seconds: 3));
+        try {
+          await cm.setCookie(
+            url: WebUri('${origin.scheme}://${origin.host}/'),
+            name: cookie.name,
+            value: cookie.value,
+            domain: domain.startsWith('.') ? domain : '.$domain',
+            path: cookie.path ?? '/',
+            expiresDate: expiresMs,
+            isSecure: cookie.secure,
+            isHttpOnly: cookie.httpOnly,
+          ).timeout(const Duration(seconds: 3));
+        } catch (error) {
+          failed++;
+        }
       }
       if (defaultTargetPlatform == TargetPlatform.android) {
-        await cm.flush().timeout(const Duration(seconds: 3));
+        try {
+          await cm.flush().timeout(const Duration(seconds: 3));
+        } catch (error) {
+          failed++;
+        }
+      }
+      if (failed > 0) {
+        Log.warning('Cloudflare',
+            'WebView cookie mirror incomplete for ${origin.host} '
+            '($failed/${ioCookies.length + 1}); HTTP requests keep the '
+            'restored session');
       }
     } catch (error) {
       Log.warning('Cloudflare',

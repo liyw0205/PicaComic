@@ -8,6 +8,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/foundation/source_ids.dart';
+import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/network_logging.dart';
 import 'package:pica_comic/pages/ehentai/accounts.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -619,6 +620,30 @@ class _LoginPageState extends State<_LoginPage> {
   String username = "";
   String password = "";
   bool loading = false;
+  bool verifying = false;
+  String? error;
+
+  CloudflareException? get _challenge =>
+      CloudflareException.fromString(error ?? '');
+  String? _challengeOrigin;
+
+  /// The form is already showing its own "继续验证" button for this challenge,
+  /// so the floating edge entry would duplicate the same verification UI.
+  void _markChallenge(String? origin) {
+    if (_challengeOrigin == origin) return;
+    final center = CloudflareChallengeCenter.instance;
+    if (_challengeOrigin != null) {
+      center.setPageOwnedChallenge(_challengeOrigin!, false);
+    }
+    _challengeOrigin = origin;
+    if (origin != null) center.setPageOwnedChallenge(origin, true);
+  }
+
+  @override
+  void dispose() {
+    _markChallenge(null);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -649,6 +674,17 @@ class _LoginPageState extends State<_LoginPage> {
           },
           onSubmitted: (s) => login(),
         ),
+        if (_challenge != null) ...[
+          const SizedBox(height: 16),
+          Text("需要进行Cloudflare验证".tl,
+              style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          TextButton.icon(
+            key: const Key('login-cf-verify'),
+            onPressed: loading || verifying ? null : verify,
+            icon: const Icon(Icons.verified_user_outlined),
+            label: Text(verifying ? "验证中…".tl : "继续验证".tl),
+          ),
+        ],
         const SizedBox(height: 32),
         Button.filled(
           isLoading: loading,
@@ -680,13 +716,14 @@ class _LoginPageState extends State<_LoginPage> {
   }
 
   void login() {
-    if (loading) return;
+    if (loading || verifying) return;
     if (username.isEmpty || password.isEmpty) {
       showToast(message: "不能为空".tl, icon: const Icon(Icons.error_outline));
       return;
     }
     setState(() {
       loading = true;
+      error = null;
     });
     unawaited(_login());
   }
@@ -696,10 +733,14 @@ class _LoginPageState extends State<_LoginPage> {
       final value = await widget.login(username, password);
       if (!mounted) return;
       if (value.error) {
-        showToast(message: value.errorMessage ?? "网络错误".tl);
+        final message = value.errorMessage ?? "网络错误".tl;
+        final challenge = CloudflareException.fromString(message);
         setState(() {
           loading = false;
+          error = challenge == null ? null : message;
         });
+        _markChallenge(challenge == null ? null : challenge.url);
+        if (challenge == null) showToast(message: message);
       } else {
         showToast(message: "登录成功".tl, icon: const Icon(Icons.check));
         if (mounted) {
@@ -712,6 +753,33 @@ class _LoginPageState extends State<_LoginPage> {
       setState(() {
         loading = false;
       });
+    }
+  }
+
+  /// Runs the shared edge verification flow. API paths render as JSON in a
+  /// WebView, so challenges from an `/api/` endpoint are verified on the site
+  /// root instead.
+  Future<void> verify() async {
+    final challenge = _challenge;
+    if (challenge == null || loading || verifying) return;
+    setState(() => verifying = true);
+    var verified = false;
+    try {
+      final parsed = Uri.tryParse(challenge.url);
+      final target = parsed != null && parsed.path.startsWith('/api/')
+          ? CloudflareException(parsed.origin,
+              originalRequest: challenge.originalRequest,
+              challengeHeader: challenge.challengeHeader)
+          : challenge;
+      await passCloudflare(target, () => verified = true);
+    } catch (_) {
+      // Verification failures stay on the form; the retry below is skipped.
+    } finally {
+      if (mounted) setState(() => verifying = false);
+    }
+    if (verified) {
+      _markChallenge(null);
+      if (mounted) login();
     }
   }
 }

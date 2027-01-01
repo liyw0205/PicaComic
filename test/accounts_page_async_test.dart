@@ -153,7 +153,46 @@ void main() {
     expect(find.text('网页登录'), findsOneWidget);
     expect(find.text('Cookie 登录'), findsOneWidget);
     expect(find.text('已登录'), findsNothing);
-    expect(find.text('登录'), findsNothing);
+    // The shared account login form handles email/password (and Cloudflare
+    // verification), so MissAV exposes the standard "登录" entry too.
+    expect(find.text('登录'), findsOneWidget);
+    await clearAccounts(tester);
+  });
+
+  testWidgets('shared login page offers Cloudflare verification for API challenges',
+      (tester) async {
+    var calls = 0;
+    final source = ComicSource.named(
+      name: 'CF account',
+      key: 'cf-account-test',
+      filePath: 'built-in',
+      account: AccountConfig.named(
+        login: (_, __) async {
+          calls++;
+          return Res.error(const CloudflareException(
+                  'https://missav.ai/api/items/dapsnqhh/view')
+              .toString());
+        },
+        logout: () {},
+      ),
+    );
+    await showAccounts(tester, source);
+    await tester
+        .tap(find.byKey(Key('account-card-${source.key}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, '登录'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNWidgets(2));
+    await tester.enterText(find.byType(TextField).at(0), 'user@example.com');
+    await tester.enterText(find.byType(TextField).at(1), 'secret');
+    await tester.tap(find.text('继续'));
+    await tester.pumpAndSettle();
+    expect(calls, 1);
+    // The failure is a CF challenge from an API endpoint, so the page keeps the
+    // form and exposes the shared verification entry instead of a plain toast.
+    expect(find.byKey(const Key('login-cf-verify')), findsOneWidget);
+    expect(find.text('需要进行Cloudflare验证'), findsOneWidget);
+    expect(find.byType(TextField), findsNWidgets(2));
     await clearAccounts(tester);
   });
 

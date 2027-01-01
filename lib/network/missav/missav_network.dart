@@ -146,17 +146,18 @@ class MissAvNetwork {
       Map<String, String> headers = const {},
       Duration? timeout,
       bool isolatedCookies = false,
+      CookieJarSql? loginJar,
       CancelToken? cancelToken}) async {
     if (!available) return const Res.error('漫画源已关闭或已变更');
     if (cancelToken?.isCancelled == true)
       return const Res.error('Request cancelled');
     final url = MissAvParser.siteUrl(path);
     if (url == null) return const Res.error('Invalid MissAV URL');
+    final useBrowser = !isolatedCookies && loginJar == null;
     final blocked =
-        isolatedCookies ? null : browserSessions?.blockedResponse(source!, url);
+        useBrowser ? browserSessions?.blockedResponse(source!, url) : null;
     if (blocked != null) return _browserResponse<T>(blocked);
-    final browser =
-        isolatedCookies ? null : browserSessions?.forSource(source!);
+    final browser = useBrowser ? browserSessions?.forSource(source!) : null;
     if (browser != null) {
       return _browserRequest<T>(browser, method, url,
           data: data,
@@ -166,6 +167,16 @@ class MissAvNetwork {
           cancelToken: cancelToken);
     }
     final options = _options(referer: '$baseUrl/')..headers.addAll(headers);
+    if (loginJar != null) {
+      options.followRedirects = false;
+      if (method == 'POST' && RegExp(r'^/[a-z]{2}/api/login$').hasMatch(path)) {
+        // Localized login returns JSON on success, but may still redirect on
+        // edge/session failures; verify account state afterwards.
+        options.validateStatus = (status) =>
+            status != null &&
+            ((status >= 200 && status < 300) || status == 302);
+      }
+    }
     if (timeout != null) {
       options.connectTimeout = options.receiveTimeout = timeout;
     }
@@ -176,7 +187,7 @@ class MissAvNetwork {
     }
 
     source?.requestEpoch.addListener(invalidate);
-    final jar = SingleInstanceCookieJar.instance;
+    final jar = loginJar ?? SingleInstanceCookieJar.instance;
     if (jar != null && !isolatedCookies) {
       dio.interceptors.add(CookieManagerSql(jar));
     }
@@ -197,7 +208,10 @@ class MissAvNetwork {
       if (status == 401 || status == 419) {
         return Res(null, errorMessage: 'Login expired', subData: status);
       }
-      if (status >= 400) return Res.error('HTTP $status');
+      if (status >= 400) {
+        return Res(null,
+            errorMessage: 'HTTP $status', subData: status, errorCause: null);
+      }
       return Res(response);
     } on CloudflareException catch (error) {
       if (!available) return const Res.error('漫画源已关闭或已变更');
@@ -556,7 +570,11 @@ class MissAvNetwork {
     }
   }
 
-  Future<Res<bool>> getAccountState({List<Cookie>? cookies}) async {
+  Future<Res<bool>> getAccountState({List<Cookie>? cookies}) =>
+      _checkAccount(cookies: cookies);
+
+  Future<Res<bool>> _checkAccount(
+      {List<Cookie>? cookies, CookieJarSql? loginJar}) async {
     final configured = source?.data['missavAccountProbePath'];
     final path = configured is String &&
             RegExp(r'^/api/items/[A-Za-z0-9_-]{1,100}/view$')
@@ -565,6 +583,7 @@ class MissAvNetwork {
         : '/api/actresses/1016525/view';
     final result = await _request<String>('GET', path,
         timeout: const Duration(seconds: 8),
+        loginJar: loginJar,
         isolatedCookies: cookies != null,
         headers: {
           'Accept': 'application/json',
@@ -667,6 +686,189 @@ class MissAvNetwork {
     }
   }
 
+  /// Signs the user in with email/password through the site's own JSON API.
+  ///
+  /// Keep the entire attempt separate from the active account until verified.
+  Future<Res<bool>> loginWithPassword(
+    String email,
+    String password, {
+    bool remember = true,
+    bool Function()? isCurrent,
+    Future<void> Function(List<Cookie>)? replaceNativeCookies,
+  }) async {
+    if (email.trim().isEmpty || password.isEmpty) {
+      return const Res.error('请输入邮箱和密码');
+    }
+    final jar = SingleInstanceCookieJar.instance;
+    if (!available || jar == null) return const Res.error('站点会话不可用');
+    final current = source!;
+    if (!_cookieImports.add(current)) return const Res.error('登录正在处理中');
+    bool active() =>
+        available &&
+        identical(SingleInstanceCookieJar.instance, jar) &&
+        (isCurrent?.call() ?? true);
+    CookieJarSql? candidate;
+    try {
+      if (!active()) return const Res.error('登录已取消');
+      candidate = CookieJarSql(':memory:');
+      candidate.saveCookies(jar
+          .loadCookiesForDomains(missAvCookieDomains)
+          .where(keepMissAvCookie));
+      final result = await _authenticatePassword(
+          candidate, email, password, remember, active);
+      if (result.error) return Res.fromErrorRes(result);
+      if (!active()) return const Res.error('登录已取消');
+      return await _commitLoginSession(
+          result.data, jar, current, 'password', active, replaceNativeCookies);
+    } finally {
+      _cookieImports.remove(current);
+      candidate?.dispose();
+    }
+  }
+
+  Future<Res<List<Cookie>>> _authenticatePassword(
+      CookieJarSql jar,
+      String email,
+      String password,
+      bool remember,
+      bool Function() active) async {
+    final probe = await _checkAccount(loginJar: jar);
+    if (probe.error) return Res.fromErrorRes(probe);
+    if (!active()) return const Res.error('登录已取消');
+    final loginPath = '/$language/api/login';
+    final probeCookies = jar.loadForRequest(Uri.parse('$baseUrl/$language/'));
+    final xsrfCookie =
+        probeCookies.where((c) => c.name == 'XSRF-TOKEN').firstOrNull?.value;
+    String? xsrfToken;
+    try {
+      if (xsrfCookie != null) xsrfToken = Uri.decodeComponent(xsrfCookie);
+    } on FormatException {
+      return const Res.error('登录凭据无效，请重试');
+    }
+    final result = await _request<Object?>('POST', loginPath,
+        data: {
+          'email': email.trim(),
+          'password': password,
+          'remember': remember,
+        },
+        loginJar: jar,
+        headers: {
+          'Accept': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          if (xsrfToken != null) 'X-XSRF-TOKEN': xsrfToken,
+        });
+    if (result.error) {
+      final status = result.subData ?? _statusOf(result.errorMessage);
+      if (status == 422) return const Res.error('邮箱或密码错误');
+      if (status == 429) return const Res.error('尝试次数过多，请稍后再试');
+      if (status == 419) return const Res.error('页面会话已过期，请重试');
+      return Res.fromErrorRes(result);
+    }
+    if (!active()) return const Res.error('登录已取消');
+    // A 302 alone is inconclusive. A JSON response must include a user.
+    final status = result.data.statusCode ?? 0;
+    if (status < 300) {
+      final rawBody = result.data.data;
+      Object? user;
+      if (rawBody is Map) {
+        user = rawBody['user'];
+      } else if (rawBody is String) {
+        try {
+          final decoded = jsonDecode(rawBody);
+          if (decoded is Map) user = decoded['user'];
+        } on FormatException {
+          return const Res.error('登录响应无效');
+        }
+      }
+      if (user is! Map) {
+        // A 200 without a user payload means the form was rejected.
+        return const Res.error('邮箱或密码错误');
+      }
+    }
+    // The login response sets the session cookies via Set-Cookie headers;
+    // verify the account is really authenticated before publishing.
+    final state = await _checkAccount(loginJar: jar);
+    if (state.error) return Res.fromErrorRes(state);
+    if (!state.data) return const Res.error('邮箱或密码错误');
+    final now = DateTime.now();
+    final cookies = jar
+        .loadCookiesForDomains(missAvCookieDomains)
+        .where((c) =>
+            c.value.isNotEmpty &&
+            (c.expires == null || c.expires!.isAfter(now)))
+        .toList();
+    if (remember && !cookies.any((c) => c.name.startsWith('remember_web_'))) {
+      return const Res.error('未收到保持登录凭据，请重新登录或使用网页登录');
+    }
+    return Res(cookies);
+  }
+
+  /// `_request` reports rejected statuses only as an `HTTP <code>` message, so
+  /// read the code back out when the login handler needs it.
+  static int? _statusOf(String? message) {
+    final match = RegExp(r'^HTTP (\d{3})$').firstMatch(message?.trim() ?? '');
+    return match == null ? null : int.tryParse(match.group(1)!);
+  }
+
+  /// Publishes an already-validated cookie set as the active MissAV session.
+  Future<Res<bool>> _commitLoginSession(
+      List<Cookie> cookies,
+      SingleInstanceCookieJar jar,
+      ComicSource current,
+      String method,
+      bool Function() active,
+      Future<void> Function(List<Cookie>)? replaceNativeCookies) async {
+    final epoch = current.requestEpoch.value;
+    try {
+      final original = jar.loadCookiesForDomains(missAvCookieDomains);
+      final replace = replaceNativeCookies ?? replaceMissAvNativeCookies;
+      var nativeOriginal = original;
+      if (replaceNativeCookies == null) {
+        final native = await readMissAvNativeCookies(Uri.parse(baseUrl))
+            .timeout(const Duration(seconds: 3));
+        nativeOriginal = {
+          for (final cookie in [...original, ...native].where(isMissAvCookie))
+            (cookie.name, cookie.domain, cookie.path): cookie,
+        }.values.toList();
+      }
+      final resume = jar.pauseResponseCookiesForDomains(missAvCookieDomains);
+      var committed = false, nativeChanged = false;
+      try {
+        await browserSessions?.invalidateSource(current);
+        if (!active()) return const Res.error('登录已取消');
+        nativeChanged = true;
+        await replace(cookies);
+        if (!active()) return const Res.error('登录已取消');
+        jar.replaceCookiesForDomains(missAvCookieDomains, cookies);
+        committed = await publishWebSession(
+            source: current,
+            cookies: cookies,
+            userAgent: await browserUserAgent() ?? webUA,
+            accountMethod: method,
+            isCurrent: active);
+        if (!committed) return const Res.error('登录状态保存失败');
+        current.invalidateRequests();
+        sessionChanges.value++;
+        return const Res(true);
+      } finally {
+        try {
+          if (!committed &&
+              current.requestEpoch.value == epoch &&
+              !_logouts.containsKey(current)) {
+            jar.replaceCookiesForDomains(missAvCookieDomains, original);
+            if (nativeChanged) await replace(nativeOriginal);
+          }
+        } finally {
+          resume();
+        }
+      }
+    } catch (error) {
+      Log.warning('MissAV', 'Account sync failed: ${error.runtimeType}');
+      return Res.error(
+          method == 'password' ? '登录状态保存失败，请重试' : 'Cookie 登录失败，请重试');
+    }
+  }
+
   Future<Res<bool>> loginWithCookies(String input,
       {bool Function()? isCurrent,
       Future<void> Function(List<Cookie>)? replaceNativeCookies}) async {
@@ -674,7 +876,6 @@ class MissAvNetwork {
     if (!available || jar == null) return const Res.error('站点会话不可用');
     final current = source!;
     if (!_cookieImports.add(current)) return const Res.error('登录正在处理中');
-    final epoch = current.requestEpoch.value;
     bool active() => available && (isCurrent?.call() ?? true);
     try {
       final values = parseMissAvCookieInput(input);
@@ -711,47 +912,8 @@ class MissAvNetwork {
           }
         }
       }
-      final replace = replaceNativeCookies ?? replaceMissAvNativeCookies;
-      var nativeOriginal = original;
-      if (replaceNativeCookies == null) {
-        final native = await readMissAvNativeCookies(Uri.parse(baseUrl))
-            .timeout(const Duration(seconds: 3));
-        nativeOriginal = {
-          for (final cookie in [...original, ...native].where(isMissAvCookie))
-            (cookie.name, cookie.domain, cookie.path): cookie,
-        }.values.toList();
-      }
-      final resume = jar.pauseResponseCookiesForDomains(missAvCookieDomains);
-      var committed = false, nativeChanged = false;
-      try {
-        await browserSessions?.invalidateSource(current);
-        if (!active()) return const Res.error('登录已取消');
-        nativeChanged = true;
-        await replace(cookies);
-        if (!active()) return const Res.error('登录已取消');
-        jar.replaceCookiesForDomains(missAvCookieDomains, cookies);
-        committed = await publishWebSession(
-            source: current,
-            cookies: cookies,
-            userAgent: await browserUserAgent() ?? webUA,
-            accountMethod: 'cookie',
-            isCurrent: active);
-        if (!committed) return const Res.error('登录状态保存失败');
-        current.invalidateRequests();
-        sessionChanges.value++;
-        return const Res(true);
-      } finally {
-        try {
-          if (!committed &&
-              current.requestEpoch.value == epoch &&
-              !_logouts.containsKey(current)) {
-            jar.replaceCookiesForDomains(missAvCookieDomains, original);
-            if (nativeChanged) await replace(nativeOriginal);
-          }
-        } finally {
-          resume();
-        }
-      }
+      return await _commitLoginSession(
+          cookies, jar, current, 'cookie', active, replaceNativeCookies);
     } catch (_) {
       return const Res.error('Cookie 登录失败，请重试');
     } finally {
@@ -960,7 +1122,9 @@ class MissAvNetwork {
     final epoch = source.requestEpoch.value;
     if (jar == null ||
         _logouts.containsKey(source) ||
-        (_cookieImports.contains(source) && accountMethod != 'cookie') ||
+        (_cookieImports.contains(source) &&
+            accountMethod != 'cookie' &&
+            accountMethod != 'password') ||
         !isCurrent() ||
         userAgent.trim().isEmpty ||
         (authenticated &&

@@ -256,6 +256,7 @@ class CloudflareChallengeCenter extends ChangeNotifier {
       return;
     }
     if (_pending.containsKey(key)) return;
+    _browserVerifiedAt.remove(key);
     final normalized = rawUri.origin == key
         ? exception
         : CloudflareException(uri.toString(),
@@ -279,6 +280,67 @@ class CloudflareChallengeCenter extends ChangeNotifier {
     _pending[canonicalCloudflareChallengeUri(uri).origin]
         ?._retries
         .remove(owner);
+  }
+
+  /// Origins whose challenge is currently being rendered *inside* the site's
+  /// own page. The edge button would duplicate that UI, so it hides instead.
+  final _pageOwnedChallenges = <String>{};
+
+  /// Declares that [origin] shows Cloudflare's challenge inside the page body
+  /// (site-rendered verification), so the floating edge entry must not appear
+  /// alongside it. Passing false removes the mark once the page is through.
+  void setPageOwnedChallenge(String origin, bool owned) {
+    final parsed = Uri.tryParse(origin);
+    final key = parsed == null
+        ? origin
+        : canonicalCloudflareChallengeUri(parsed).origin;
+    final changed = owned
+        ? _pageOwnedChallenges.add(key)
+        : _pageOwnedChallenges.remove(key);
+    if (changed) notifyListeners();
+  }
+
+  bool isPageOwnedChallenge(String origin) {
+    final parsed = Uri.tryParse(origin);
+    final key = parsed == null
+        ? origin
+        : canonicalCloudflareChallengeUri(parsed).origin;
+    return _pageOwnedChallenges.contains(key);
+  }
+
+  /// Origins verified inside a site's own browser page during this session.
+  /// The floating edge button hides for them because the page already owns the
+  /// challenge UI; only a fresh API challenge (new [enqueue]) re-arms it.
+  final _browserVerifiedAt = <String, DateTime>{};
+
+  /// Marks [origin] as verified by an in-page browser flow (not the edge
+  /// button). Returns false when the origin is unknown.
+  bool suspendForBrowserPage(String origin) {
+    final parsed = Uri.tryParse(origin);
+    final key = parsed == null
+        ? origin
+        : canonicalCloudflareChallengeUri(parsed).origin;
+    var matched = false;
+    for (final entry in _pending.entries.toList()) {
+      if (entry.key == key || entry.key == origin) {
+        matched = true;
+        _pending.remove(entry.key);
+      }
+    }
+    _browserVerifiedAt[key] = DateTime.now();
+    while (_browserVerifiedAt.length > 32) {
+      _browserVerifiedAt.remove(_browserVerifiedAt.keys.first);
+    }
+    if (matched) notifyListeners();
+    return matched;
+  }
+
+  bool isBrowserVerified(String origin) {
+    final parsed = Uri.tryParse(origin);
+    final key = parsed == null
+        ? origin
+        : canonicalCloudflareChallengeUri(parsed).origin;
+    return _browserVerifiedAt.containsKey(key);
   }
 
   void complete(String origin) {
@@ -365,7 +427,9 @@ class CloudflareChallengeCenter extends ChangeNotifier {
   }
 
   bool _isVisibleAndUnverified(CloudflareChallenge challenge) =>
-      scope.allows(challenge);
+      scope.allows(challenge) &&
+      !_pageOwnedChallenges.contains(challenge.key) &&
+      !isPageOwnedChallenge(challenge.key);
 }
 
 final _cloudflareVerificationCoordinator = CloudflareVerificationCoordinator();
